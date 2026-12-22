@@ -1,0 +1,112 @@
+name: Build iOS
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: build-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build unsigned IPA
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Toolchain versions
+        run: |
+          xcodebuild -version
+          swift --version
+          xcodebuild -showsdks | grep -E 'iphoneos|iphonesimulator' || true
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Resolve Swift Package dependencies
+        run: |
+          set -o pipefail
+          xcodebuild -project Tachianime.xcodeproj -scheme Tachianime -resolvePackageDependencies 2>&1 | tee resolve.log
+
+      - name: Build app (Release, iphoneos, unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Tachianime.xcodeproj \
+            -scheme Tachianime \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tee build.log
+
+      - name: Publish compiler diagnostics
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+
+          log = ''
+          for name in ('build.log', 'resolve.log'):
+              if os.path.exists(name):
+                  log += open(name, errors='replace').read() + '\n'
+
+          count = 0
+          pat = re.compile(r'^(.*?):(\d+):(\d+): (?:fatal )?error: (.*)$')
+          for raw in log.splitlines():
+              line = raw.strip()
+              m = pat.match(line)
+              if m:
+                  msg = f"{m.group(1)}:{m.group(2)}:{m.group(3)}: error: {m.group(4)}"
+              elif ': error:' in line or line.startswith('error:') or 'The following build commands failed' in line:
+                  msg = line
+              else:
+                  continue
+              msg = msg.replace('%', '%25').replace('\r', ' ')[:900]
+              print(f"::error title=Swift build::{msg}")
+              count += 1
+              if count >= 45:
+                  break
+          print(f"diagnostics published: {count}")
+
+          tail = '\n'.join(log.splitlines()[-160:])
+          summary_path = os.environ.get('GITHUB_STEP_SUMMARY')
+          if summary_path:
+              with open(summary_path, 'a') as f:
+                  f.write('### Build log tail\n```\n' + tail[-14000:] + '\n```\n')
+          PY
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/Tachianime.app"
+          test -d "$APP_PATH"
+          rm -rf Payload Tachianime-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry Tachianime-unsigned.ipa Payload
+          ls -lh Tachianime-unsigned.ipa
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tachianime-unsigned-ipa
+          path: Tachianime-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,20 @@
+# Xcode / XcodeGen generated
+Tachianime.xcodeproj/
+Tachianime/Info.plist
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+
+# Swift Package Manager
+.build/
+.swiftpm/
+Package.resolved
+
+# macOS
+.DS_Store
+
+# Logs and local artifacts
+*.log
+Payload/
+*.ipa
