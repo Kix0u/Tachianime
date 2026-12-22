@@ -394,6 +394,7 @@ private struct S6BackupContent: View {
         lines.append("Catégories : \(summary.categories)")
         lines.append("Historique : \(summary.history) entrée(s)")
         lines.append("Extensions : \(summary.extensions) · Dépôts : \(summary.repositories)")
+        lines.append("Recherches sauvegardées : \(summary.savedSearches)")
         lines.append("Trackers : \(summary.trackerLinks) lien(s)")
         lines.append("Téléchargements : \(summary.downloads)")
         lines.append("Réglages : \(summary.settings)")
