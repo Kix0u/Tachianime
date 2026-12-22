@@ -1,0 +1,582 @@
+#!/usr/bin/env python3
+"""Static validation for the Tachianime repository.
+
+Checks:
+  1. Project identity: no reference to unrelated anime applications or their sites.
+  2. Valid JSON files.
+  3. JavaScript syntax (node --check).
+  4. Unfinished markers (TODO, FIXME, "not implemented", "unimplemented") in Swift / JS.
+  5. Duplicate top-level Swift type declarations (non-private, across the module).
+  6. Balanced delimiters in Swift files (comments and string literals ignored).
+  7. Required paths and repository layout.
+  8. CI workflow and XcodeGen contract tokens.
+  9. Bundled extension repository sanity.
+
+Usage: python3 tools/validate_repo.py [--root PATH]
+Exit code 0 when no failure is found, 1 otherwise.
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+SKIP_DIRS = {
+    ".git", ".build", ".swiftpm", "build", "DerivedData", "node_modules",
+    "Payload", "xcuserdata", "Tachianime.xcodeproj",
+}
+
+# Names are split so that this validator never matches itself.
+_IDENTITY_WORDS = [
+    "an" + "ikku",
+    "tachi" + "manga",
+    "ani" + "yomi",
+    "tachi" + "yomi",
+    "komi" + "kku",
+    "mi" + "hon",
+]
+IDENTITY_PATTERNS = [
+    re.compile(r"(?<![A-Za-z0-9])" + re.escape(word) + r"(?![A-Za-z0-9])", re.IGNORECASE)
+    for word in _IDENTITY_WORDS
+]
+_IDENTITY_URLS = [
+    "komi" + "kku-app", "ani" + "kku-app", "tachi" + "manga.app",
+    "ani" + "yomi.org", "tachi" + "yomi.org", "mi" + "hon.app",
+]
+IDENTITY_URL_PATTERNS = [re.compile(re.escape(part), re.IGNORECASE) for part in _IDENTITY_URLS]
+
+IDENTITY_SUFFIXES = {".md", ".swift", ".js", ".yml", ".yaml", ".json", ".plist", ".txt"}
+IDENTITY_NAMES = {"README.md", "project.yml"}
+IDENTITY_PREFIXES = ("docs/", ".github/")
+
+MARKER_PATTERNS = [
+    ("TODO", re.compile(r"\bTODO\b")),
+    ("FIXME", re.compile(r"\bFIXME\b")),
+    ("not implemented", re.compile(r"not\s+implemented", re.IGNORECASE)),
+    ("unimplemented", re.compile(r"\bunimplemented\b", re.IGNORECASE)),
+]
+
+REQUIRED_PATHS = [
+    "project.yml",
+    "README.md",
+    "LICENSE",
+    ".github/workflows/build-ios.yml",
+    "Tachianime/TachianimeApp.swift",
+    "Tachianime/Assets.xcassets/AppIcon.appiconset/Contents.json",
+    "Tachianime/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+    "Tachianime/Assets.xcassets/AccentColor.colorset/Contents.json",
+    "Tachianime/Assets.xcassets/LaunchBackground.colorset/Contents.json",
+    "TachianimeKit/Package.swift",
+    "docs/ARCHITECTURE.md",
+    "docs/BUILD.md",
+    "docs/EXTENSIONS.md",
+    "TachianimeKit/Sources/TachianimeKit/App/TachianimeRootView.swift",
+    "TachianimeKit/Sources/TachianimeKit/App/RootTabView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/App/AppEnvironment.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Settings/AppSettings.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Models/CoreModels.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Models/ExtensionModels.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Models/JSONValue.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Models/TrackerModels.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Models/DownloadModels.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Models/BackupModels.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Models/PlaybackModels.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Database/AppDatabase.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Database/Migrations.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Database/RecordConformances.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Stores/LibraryStore.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/ExtensionManager.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/ExtensionRuntime.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/HTMLBridge.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/HeadlessWebView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Player/PlayerViewModel.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Player/AVPlayerEngine.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Player/MPVPlayerEngine.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Player/AniSkipService.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Services/Trackers/TrackerManager.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Services/Downloads/DownloadManager.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Services/Downloads/HLSDownloader.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Services/Backup/BackupService.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/DesignSystem/DesignSystem.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Library/LibraryView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Details/AnimeDetailView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Player/PlayerScreen.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Browse/BrowseHomeView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Search/GlobalSearchView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Extensions/ExtensionStoreView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Feed/FeedView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Downloads/DownloadsView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/History/HistoryView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Stats/StatisticsView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Settings/SettingsView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Trackers/TrackerSettingsView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Trackers/TrackingSheetView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Backup/BackupView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Resources/ExtensionRepo/index.min.json",
+    "TachianimeKit/Sources/TachianimeKit/Resources/ExtensionRepo/openarchive.js",
+    "TachianimeKit/Sources/TachianimeKit/Resources/ExtensionRepo/blenderopen.js",
+]
+
+WORKFLOW_TOKENS = [
+    "macos-latest",
+    "workflow_dispatch",
+    "pull_request",
+    "branches: [main]",
+    "brew install xcodegen",
+    "xcodegen generate",
+    "-resolvePackageDependencies",
+    "-configuration Release",
+    "-sdk iphoneos",
+    'CODE_SIGN_IDENTITY=""',
+    "CODE_SIGN_REQUIRED=NO",
+    "CODE_SIGNING_ALLOWED=NO",
+    "Payload",
+    "Tachianime-unsigned.ipa",
+    "actions/upload-artifact",
+]
+
+PROJECT_TOKENS = [
+    'iOS: "17.0"',
+    'SWIFT_VERSION: "5.0"',
+    "TachianimeKit",
+    "schemes:",
+    "Tachianime:",
+    "tachianime",
+    "UIBackgroundModes",
+    "NSAppTransportSecurity",
+    "NSPhotoLibraryUsageDescription",
+    "CFBundleURLSchemes",
+]
+
+SWIFT_KEYWORDS = {
+    "func", "var", "let", "subscript", "init", "deinit", "override", "final",
+    "private", "public", "fileprivate", "internal", "open", "static", "required",
+    "convenience", "dynamic", "mutating", "nonmutating", "lazy", "weak", "unowned",
+}
+
+
+def rel(root, path):
+    return os.path.relpath(path, root).replace(os.sep, "/")
+
+
+def walk_files(root):
+    result = []
+    for current, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
+        for name in sorted(files):
+            result.append(os.path.join(current, name))
+    return result
+
+
+def read_text(path):
+    with open(path, "rb") as handle:
+        data = handle.read()
+    if b"\x00" in data[:4096]:
+        return None
+    return data.decode("utf-8", errors="replace")
+
+
+# ---------------------------------------------------------------------------
+# Swift scanning
+# ---------------------------------------------------------------------------
+
+def mask_swift(source):
+    """Replaces comments and string literal contents with spaces (newlines kept).
+
+    Returns (masked_text, errors, top_level_types).
+    """
+    n = len(source)
+    out = list(source)
+    errors = []
+
+    def blank(start, end):
+        for k in range(start, min(end, n)):
+            if out[k] != "\n":
+                out[k] = " "
+
+    def skip_block_comment(pos):
+        depth = 1
+        j = pos + 2
+        while j < n and depth > 0:
+            if source.startswith("/*", j):
+                depth += 1
+                j += 2
+            elif source.startswith("*/", j):
+                depth -= 1
+                j += 2
+            else:
+                j += 1
+        if depth > 0:
+            errors.append((line_of(source, pos), "commentaire bloc non fermé"))
+        return j
+
+    def skip_line_comment(pos):
+        j = source.find("\n", pos)
+        return n if j == -1 else j
+
+    def skip_interpolation(pos):
+        # pos points just after the opening parenthesis.
+        depth = 1
+        j = pos
+        while j < n and depth > 0:
+            ch = source[j]
+            if ch == "/" and j + 1 < n and source[j + 1] == "/":
+                j = skip_line_comment(j)
+                continue
+            if ch == "/" and j + 1 < n and source[j + 1] == "*":
+                j = skip_block_comment(j)
+                continue
+            if ch == "(":
+                depth += 1
+                j += 1
+                continue
+            if ch == ")":
+                depth -= 1
+                j += 1
+                continue
+            if ch == '"' or ch == "#":
+                k = j
+                hashes = 0
+                while k < n and source[k] == "#":
+                    hashes += 1
+                    k += 1
+                if k < n and source[k] == '"':
+                    j = skip_string(k, hashes)
+                    continue
+            j += 1
+        return j
+
+    def skip_string(quote_pos, hashes):
+        multiline = source.startswith('"""', quote_pos)
+        opener_len = 3 if multiline else 1
+        delim = ('"""' if multiline else '"') + ("#" * hashes)
+        j = quote_pos + opener_len
+        raw = hashes > 0
+        while j < n:
+            if source.startswith(delim, j):
+                return j + len(delim)
+            ch = source[j]
+            if not multiline and ch == "\n":
+                errors.append((line_of(source, quote_pos), "chaîne non fermée"))
+                return j
+            if raw:
+                if ch == "\\" and source.startswith("\\" + ("#" * hashes) + "(", j):
+                    j = skip_interpolation(j + 1 + hashes + 1)
+                    continue
+                j += 1
+            else:
+                if ch == "\\":
+                    nxt = source[j + 1] if j + 1 < n else ""
+                    if nxt == "(":
+                        j = skip_interpolation(j + 2)
+                        continue
+                    j += 2
+                    continue
+                j += 1
+        errors.append((line_of(source, quote_pos), "chaîne non fermée"))
+        return n
+
+    i = 0
+    while i < n:
+        ch = source[i]
+        if ch == "/" and i + 1 < n and source[i + 1] == "/":
+            j = skip_line_comment(i)
+            blank(i, j)
+            i = j
+            continue
+        if ch == "/" and i + 1 < n and source[i + 1] == "*":
+            j = skip_block_comment(i)
+            blank(i, j)
+            i = j
+            continue
+        if ch == '"' or ch == "#":
+            k = i
+            hashes = 0
+            while k < n and source[k] == "#":
+                hashes += 1
+                k += 1
+            if k < n and source[k] == '"':
+                end = skip_string(k, hashes)
+                blank(i, end)
+                i = end
+                continue
+        i += 1
+
+    masked = "".join(out)
+    top_level_types = collect_top_level_types(masked)
+    return masked, errors, top_level_types
+
+
+def line_of(text, offset):
+    return text.count("\n", 0, offset) + 1
+
+
+def collect_top_level_types(masked):
+    """Returns list of (name, kind, line, is_private) for depth-0 declarations."""
+    decl_re = re.compile(
+        r"^[ \t]*(?P<mods>(?:(?:@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?|public|private|fileprivate|internal|open|final|indirect|nonisolated|package)\s+)*)"
+        r"(?P<kind>struct|class|enum|actor|protocol)\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
+    )
+    result = []
+    depth = 0
+    for lineno, line in enumerate(masked.split("\n"), start=1):
+        if depth == 0:
+            match = decl_re.match(line)
+            if match:
+                name = match.group("name")
+                if name not in SWIFT_KEYWORDS:
+                    mods = match.group("mods").split()
+                    is_private = ("private" in mods) or ("fileprivate" in mods)
+                    result.append((name, match.group("kind"), lineno, is_private))
+        depth += line.count("{") - line.count("}")
+    return result
+
+
+def check_delimiters(masked, original):
+    pairs = {"}": "{", ")": "(", "]": "["}
+    stack = []
+    errors = []
+    for idx, ch in enumerate(masked):
+        if ch in "{([":
+            stack.append((ch, idx))
+        elif ch in "})]":
+            if not stack:
+                errors.append((line_of(original, idx), "délimiteur fermant inattendu '%s'" % ch))
+                continue
+            opening, open_idx = stack.pop()
+            if opening != pairs[ch]:
+                errors.append((
+                    line_of(original, idx),
+                    "délimiteur '%s' fermé par '%s' (ouvert ligne %d)" % (opening, ch, line_of(original, open_idx)),
+                ))
+    for opening, open_idx in stack[-5:]:
+        errors.append((line_of(original, open_idx), "délimiteur '%s' non fermé" % opening))
+    return errors
+
+
+# ---------------------------------------------------------------------------
+# Main validation
+# ---------------------------------------------------------------------------
+
+def main():
+    parser = argparse.ArgumentParser(description="Validate the Tachianime repository.")
+    parser.add_argument("--root", default=None, help="Repository root (default: parent of tools/).")
+    args = parser.parse_args()
+
+    root = os.path.abspath(args.root or os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    files = walk_files(root)
+    rel_files = [rel(root, path) for path in files]
+
+    failures = []
+    warnings = []
+
+    def fail(category, message):
+        failures.append((category, message))
+
+    # 1. Identity -----------------------------------------------------------
+    identity_scanned = 0
+    for path, rel_path in zip(files, rel_files):
+        if rel_path == "tools/validate_repo.py":
+            continue
+        name = os.path.basename(path)
+        ext = os.path.splitext(name)[1].lower()
+        eligible = (
+            name in IDENTITY_NAMES
+            or (rel_path.startswith(IDENTITY_PREFIXES) and ext in IDENTITY_SUFFIXES)
+            or (ext in {".swift", ".js"} and "TachianimeKit/" in rel_path)
+        )
+        if not eligible:
+            continue
+        text = read_text(path)
+        if text is None:
+            continue
+        identity_scanned += 1
+        for lineno, line in enumerate(text.split("\n"), start=1):
+            for pattern in IDENTITY_PATTERNS + IDENTITY_URL_PATTERNS:
+                match = pattern.search(line)
+                if match:
+                    fail("identite", "%s:%d : référence interdite « %s »" % (rel_path, lineno, match.group(0)))
+                    break
+
+    # 2. JSON ---------------------------------------------------------------
+    json_files = [p for p in files if p.lower().endswith(".json")]
+    for path in json_files:
+        rel_path = rel(root, path)
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                json.load(handle)
+        except Exception as exc:  # noqa: BLE001 - report every parse error
+            fail("json", "%s : JSON invalide (%s)" % (rel_path, exc))
+
+    # 3. JavaScript ---------------------------------------------------------
+    js_files = [p for p in files if p.lower().endswith(".js")]
+    node = shutil.which("node")
+    if js_files and not node:
+        fail("javascript", "node est introuvable : impossible de vérifier la syntaxe JavaScript")
+    elif node:
+        for path in js_files:
+            rel_path = rel(root, path)
+            proc = subprocess.run(
+                [node, "--check", path],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=60,
+            )
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout).strip().splitlines()
+                message = " | ".join(detail[:4]) if detail else "code de sortie %d" % proc.returncode
+                fail("javascript", "%s : %s" % (rel_path, message))
+
+    # 4. Unfinished markers + 5/6. Swift analysis ----------------------------
+    swift_files = [p for p in files if p.lower().endswith(".swift")]
+    type_locations = {}
+    for path, rel_path in zip(files, rel_files):
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in {".swift", ".js"}:
+            continue
+        text = read_text(path)
+        if text is None:
+            continue
+
+        for marker_name, pattern in MARKER_PATTERNS:
+            for lineno, line in enumerate(text.split("\n"), start=1):
+                if pattern.search(line):
+                    fail("marqueurs", "%s:%d : marqueur inachevé « %s »" % (rel_path, lineno, marker_name))
+
+        if ext != ".swift":
+            continue
+
+        masked, mask_errors, top_types = mask_swift(text)
+        for lineno, message in mask_errors:
+            if "chaîne non fermée" in message:
+                warnings.append(("swift", "%s:%d : %s" % (rel_path, lineno, message)))
+            else:
+                fail("swift", "%s:%d : %s" % (rel_path, lineno, message))
+
+        for lineno, message in check_delimiters(masked, text):
+            fail("swift", "%s:%d : %s" % (rel_path, lineno, message))
+
+        for name, kind, lineno, is_private in top_types:
+            type_locations.setdefault(name, []).append((rel_path, kind, lineno, is_private))
+
+    for name, entries in sorted(type_locations.items()):
+        visible = [entry for entry in entries if not entry[3]]
+        if len(visible) >= 2:
+            where = ", ".join("%s:%d" % (entry[0], entry[2]) for entry in visible)
+            fail("swift", "type de premier niveau dupliqué « %s » : %s" % (name, where))
+
+    # 7. Required paths -----------------------------------------------------
+    path_set = set(rel_files)
+    for required in REQUIRED_PATHS:
+        if required not in path_set:
+            fail("structure", "fichier requis absent : %s" % required)
+
+    # 8. CI / project contract ---------------------------------------------
+    workflow_path = os.path.join(root, ".github", "workflows", "build-ios.yml")
+    if os.path.isfile(workflow_path):
+        workflow_text = read_text(workflow_path) or ""
+        for token in WORKFLOW_TOKENS:
+            if token not in workflow_text:
+                fail("ci", "workflow : jeton attendu absent « %s »" % token)
+        yaml_checked = False
+        ruby = shutil.which("ruby")
+        if ruby:
+            yaml_checked = True
+            proc = subprocess.run(
+                [ruby, "-ryaml", "-e", "YAML.load_file(ARGV[0])", workflow_path],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=30,
+            )
+            if proc.returncode != 0:
+                message = " ".join((proc.stderr or proc.stdout).split())[:300]
+                fail("ci", "workflow YAML invalide : %s" % message)
+        if not yaml_checked:
+            try:
+                import yaml  # type: ignore
+
+                yaml_checked = True
+                with open(workflow_path, "r", encoding="utf-8") as handle:
+                    yaml.safe_load(handle)
+            except ImportError:
+                pass
+            except Exception as exc:  # noqa: BLE001
+                yaml_checked = True
+                fail("ci", "workflow YAML invalide : %s" % str(exc).splitlines()[0][:300])
+        if not yaml_checked:
+            warnings.append(("ci", "ni ruby ni PyYAML : validation syntaxique YAML du workflow ignorée"))
+
+    project_path = os.path.join(root, "project.yml")
+    if os.path.isfile(project_path):
+        project_text = read_text(project_path) or ""
+        for token in PROJECT_TOKENS:
+            if token not in project_text:
+                fail("ci", "project.yml : jeton attendu absent « %s »" % token)
+        if "TachianimeKit" not in project_text or "package: TachianimeKit" not in project_text:
+            fail("ci", "project.yml : la dépendance du paquet local TachianimeKit est incomplète")
+
+    # 9. Bundled extension repository --------------------------------------
+    repo_dir = os.path.join(root, "TachianimeKit", "Sources", "TachianimeKit", "Resources", "ExtensionRepo")
+    index_path = os.path.join(repo_dir, "index.min.json")
+    if os.path.isfile(index_path):
+        try:
+            with open(index_path, "r", encoding="utf-8") as handle:
+                index = json.load(handle)
+            extensions = index.get("extensions")
+            if not isinstance(extensions, list) or len(extensions) < 2:
+                fail("extensions", "index.min.json doit lister au moins deux extensions de démonstration")
+            else:
+                for ext in extensions:
+                    for key in ("id", "name", "script"):
+                        if not ext.get(key):
+                            fail("extensions", "index.min.json : extension sans champ « %s » (%r)" % (key, ext.get("id")))
+                    script = str(ext.get("script", ""))
+                    if script.startswith("bundled://"):
+                        script_file = os.path.join(repo_dir, script[len("bundled://"):])
+                        if not os.path.isfile(script_file):
+                            fail("extensions", "script embarqué introuvable : %s" % script)
+                        else:
+                            js_text = read_text(script_file) or ""
+                            if "registerExtension" not in js_text:
+                                fail("extensions", "%s n'appelle pas registerExtension" % script)
+        except Exception as exc:  # noqa: BLE001
+            fail("extensions", "index.min.json illisible : %s" % exc)
+
+    # Report ----------------------------------------------------------------
+    swift_count = len(swift_files)
+    print("Tachianime — validation statique du dépôt")
+    print("Racine : %s" % root)
+    print(
+        "Fichiers analysés : %d Swift, %d JS, %d JSON, %d documents d'identité"
+        % (swift_count, len(js_files), len(json_files), identity_scanned)
+    )
+    print("")
+
+    if failures:
+        print("ÉCHECS (%d)" % len(failures))
+        for category, message in failures:
+            print("  [%s] %s" % (category, message))
+        print("")
+    if warnings:
+        print("AVERTISSEMENTS (%d)" % len(warnings))
+        for category, message in warnings:
+            print("  [%s] %s" % (category, message))
+        print("")
+
+    if not failures and not warnings:
+        print("OK — aucune anomalie détectée.")
+    elif not failures:
+        print("OK — aucune anomalie bloquante (%d avertissement(s))." % len(warnings))
+    else:
+        print("ÉCHEC — %d anomalie(s) bloquante(s), %d avertissement(s)." % (len(failures), len(warnings)))
+
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

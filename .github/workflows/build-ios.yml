@@ -33,7 +33,10 @@ jobs:
         run: brew install xcodegen
 
       - name: Generate Xcode project
-        run: xcodegen generate
+        run: |
+          set -euo pipefail
+          xcodegen generate
+          xcodebuild -project Tachianime.xcodeproj -list
 
       - name: Resolve Swift Package dependencies
         run: |
@@ -69,17 +72,26 @@ jobs:
                   log += open(name, errors='replace').read() + '\n'
 
           count = 0
-          pat = re.compile(r'^(.*?):(\d+):(\d+): (?:fatal )?error: (.*)$')
+          seen = set()
+          pat_column = re.compile(r'^(.*?):(\d+):(\d+): (?:fatal )?error: (.*)$')
+          pat_line = re.compile(r'^(.*?):(\d+): (?:fatal )?error: (.*)$')
           for raw in log.splitlines():
               line = raw.strip()
-              m = pat.match(line)
+              m = pat_column.match(line)
               if m:
                   msg = f"{m.group(1)}:{m.group(2)}:{m.group(3)}: error: {m.group(4)}"
-              elif ': error:' in line or line.startswith('error:') or 'The following build commands failed' in line:
-                  msg = line
               else:
-                  continue
+                  m = pat_line.match(line)
+                  if m:
+                      msg = f"{m.group(1)}:{m.group(2)}: error: {m.group(3)}"
+                  elif ': error:' in line or line.startswith('error:') or 'The following build commands failed' in line or 'Undefined symbols for architecture' in line:
+                      msg = line
+                  else:
+                      continue
               msg = msg.replace('%', '%25').replace('\r', ' ')[:900]
+              if msg in seen:
+                  continue
+              seen.add(msg)
               print(f"::error title=Swift build::{msg}")
               count += 1
               if count >= 45:
@@ -93,15 +105,31 @@ jobs:
                   f.write('### Build log tail\n```\n' + tail[-14000:] + '\n```\n')
           PY
 
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            resolve.log
+            build.log
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Package unsigned IPA
         run: |
+          set -euo pipefail
           APP_PATH="build/Build/Products/Release-iphoneos/Tachianime.app"
           test -d "$APP_PATH"
+          test -x "$APP_PATH/Tachianime"
+          test -f "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist"
           rm -rf Payload Tachianime-unsigned.ipa
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
           zip -qry Tachianime-unsigned.ipa Payload
           ls -lh Tachianime-unsigned.ipa
+          unzip -l Tachianime-unsigned.ipa | head -20
 
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4

@@ -1,0 +1,185 @@
+# Compilation et installation de Tachianime
+
+Ce guide couvre la compilation locale sur macOS, la compilation automatique par GitHub Actions, la récupération de l'IPA non signé et son installation sur iPhone ou iPad avec SideStore ou AltStore.
+
+## 1. Prérequis
+
+| Outil | Version | Remarque |
+| --- | --- | --- |
+| macOS | 14 ou plus récent | Nécessaire pour Xcode et le SDK iOS. |
+| Xcode | 16 ou plus récent | Xcode 26+ recommandé : il fournit le SDK iOS 26 utilisé par les blocs `#available(iOS 26.0, *)` (Liquid Glass). Le déploiement reste iOS 17.0. |
+| XcodeGen | dernière version | `brew install xcodegen`. |
+| Accès réseau | — | Résolution des paquets Swift (GRDB, Nuke, SwiftSoup, ZIPFoundation, MPVKit) et téléchargement des binaires MPVKit. |
+| Compte Apple | facultatif en local | Un compte développeur gratuit suffit pour installer sur son propre appareil depuis Xcode. |
+
+La cible de déploiement est **iOS 17.0**. Les familles d'appareils prises en charge sont iPhone et iPad.
+
+## 2. Structure générée
+
+- `project.yml` est la source de vérité XcodeGen : cible `Tachianime`, schéma partagé `Tachianime`, Info.plist généré dans `Tachianime/Info.plist`, dépendance du paquet local `TachianimeKit`.
+- `TachianimeKit/Package.swift` déclare les dépendances SPM et la cible `TachianimeKit` (code + ressources `Resources/ExtensionRepo`).
+- `Tachianime.xcodeproj`, `Tachianime/Info.plist` et `TachianimeKit/Package.resolved` sont générés : ils ne sont pas versionnés.
+
+## 3. Compilation locale
+
+### 3.1 Préparer le projet
+
+```bash
+brew install xcodegen
+xcodegen generate
+xcodebuild -project Tachianime.xcodeproj -scheme Tachianime -resolvePackageDependencies
+```
+
+La résolution des paquets télécharge notamment les xcframeworks MPVKit (plusieurs centaines de mégaoctets) : la première résolution peut prendre plusieurs minutes.
+
+Pour ouvrir le projet dans Xcode :
+
+```bash
+open Tachianime.xcodeproj
+```
+
+Sélectionnez ensuite votre appareil et lancez l'application. Pour une installation sur un appareil réel depuis Xcode, choisissez votre équipe dans l'onglet *Signing & Capabilities* (ou ajoutez `DEVELOPMENT_TEAM` à votre convenance) ; le bundle est `app.tachianime.ios`.
+
+### 3.2 Compiler sans signature (Release, iphoneos)
+
+```bash
+xcodebuild \
+  -project Tachianime.xcodeproj \
+  -scheme Tachianime \
+  -configuration Release \
+  -sdk iphoneos \
+  -destination 'generic/platform=iOS' \
+  -derivedDataPath build \
+  CODE_SIGN_IDENTITY="" \
+  CODE_SIGN_REQUIRED=NO \
+  CODE_SIGNING_ALLOWED=NO \
+  CODE_SIGNING_REQUIRED=NO \
+  build
+```
+
+Le produit se trouve dans `build/Build/Products/Release-iphoneos/Tachianime.app`.
+
+### 3.3 Empaqueter l'IPA non signé
+
+Un IPA est une archive ZIP contenant un dossier `Payload/` avec l'application :
+
+```bash
+rm -rf Payload Tachianime-unsigned.ipa
+mkdir -p Payload
+cp -R build/Build/Products/Release-iphoneos/Tachianime.app Payload/
+zip -qry Tachianime-unsigned.ipa Payload
+ls -lh Tachianime-unsigned.ipa
+```
+
+Vérifications utiles :
+
+```bash
+test -x build/Build/Products/Release-iphoneos/Tachianime.app/Tachianime
+/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/Build/Products/Release-iphoneos/Tachianime.app/Info.plist
+# → app.tachianime.ios
+unzip -l Tachianime-unsigned.ipa | head
+```
+
+### 3.4 Vérifications statiques du dépôt
+
+```bash
+python3 tools/validate_repo.py
+```
+
+Le script contrôle l'identité du projet (aucune référence à d'autres applications), la validité des JSON, la syntaxe des scripts JavaScript avec `node --check`, l'absence de marqueurs `TODO` / `FIXME` / `not implemented`, les doublons de types Swift de premier niveau, l'équilibre des délimiteurs et la présence des fichiers requis. Il renvoie un code de sortie non nul en cas d'écart.
+
+## 4. Compilation automatique : GitHub Actions
+
+Le workflow `.github/workflows/build-ios.yml` s'exécute :
+
+- à chaque `push` sur `main` ;
+- à chaque `pull_request` vers `main` ;
+- manuellement via **Actions → Build iOS → Run workflow** (`workflow_dispatch`).
+
+### 4.1 Étapes du workflow
+
+1. `actions/checkout@v4`.
+2. Affichage des versions (`xcodebuild -version`, `swift --version`, SDK disponibles).
+3. `brew install xcodegen`.
+4. `xcodegen generate` puis `xcodebuild -list` (vérifie la présence du schéma `Tachianime`).
+5. `xcodebuild -project Tachianime.xcodeproj -scheme Tachianime -resolvePackageDependencies`.
+6. Compilation `Release`, SDK `iphoneos`, destination `generic/platform=iOS`, avec `CODE_SIGN_IDENTITY=""`, `CODE_SIGN_REQUIRED=NO`, `CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, `-derivedDataPath build`.
+7. En cas d'échec : publication des diagnostics du compilateur sous forme d'annotations (`::error`) et de l'extrait de journal dans le résumé du job, puis envoi des journaux `build.log` / `resolve.log` dans l'artefact `build-logs` (conservé 7 jours).
+8. Empaquetage : `Payload/Tachianime.app` → `Tachianime-unsigned.ipa`, avec contrôle du binaire et de l'`Info.plist`.
+9. Publication de l'artefact **`Tachianime-unsigned-ipa`** (fichier `Tachianime-unsigned.ipa`, conservé 30 jours).
+
+Le job s'exécute sur `macos-latest` et utilise le SDK iPhoneOS le plus récent installé avec Xcode. Les blocs `#available(iOS 26.0, *)` sont compilés dès que le SDK le permet ; sinon le code reste compilable car ils sont optionnels à l'exécution, mais le SDK doit au minimum être iOS 17.
+
+### 4.2 Récupérer l'IPA
+
+- **Depuis GitHub** : ouvrir l'exécution du workflow (onglet *Actions* ou page de la *Pull request*), descendre jusqu'à la section *Artifacts* et télécharger `Tachianime-unsigned-ipa`. L'archive contient `Tachianime-unsigned.ipa`.
+- **Avec GitHub CLI** :
+
+```bash
+gh run list --workflow "Build iOS" --limit 5
+gh run download <run-id> -n Tachianime-unsigned-ipa
+```
+
+- **Relancer manuellement** : `gh workflow run "Build iOS"` ou via l'interface GitHub.
+
+L'IPA n'est pas signé : iOS refuse de l'installer directement depuis Fichiers. Il faut passer par un installateur sur l'appareil (SideStore ou AltStore) ou le re-signer avec votre propre certificat.
+
+## 5. Installation avec SideStore ou AltStore
+
+SideStore et AltStore installent et re-signent les IPA sur l'appareil avec un compte Apple. Les deux nécessitent une configuration initiale (AltServer sur ordinateur ou serveur de jumelage SideStore) ; reportez-vous à leur documentation pour cette étape, qui ne dépend pas de Tachianime.
+
+### 5.1 Préparer l'appareil
+
+1. Transférez `Tachianime-unsigned.ipa` sur l'iPhone (AirDrop, iCloud Drive, email, câble…).
+2. Vérifiez qu'iOS 17.0 ou plus récent est installé (Réglages → Général → Informations).
+3. Activez le **mode Développeur** si l'application installée le demande : Réglages → Confidentialité et sécurité → Mode développeur, puis redémarrez et confirmez. Cette option n'apparaît qu'après le premier lancement d'une application signée avec un compte développeur.
+
+### 5.2 Installer avec SideStore
+
+1. Ouvrez SideStore et connectez votre compte Apple si ce n'est pas déjà fait.
+2. Onglet **Mes apps** → bouton **+** → sélectionnez `Tachianime-unsigned.ipa`.
+3. Confirmez l'installation. SideStore signe l'application et l'ajoute à l'écran d'accueil.
+4. Au premier lancement, si iOS affiche un avertissement de développeur non approuvé : Réglages → Général → VPN et gestion de l'appareil → approuvez le certificat de développeur correspondant.
+5. Autorisez le renouvellement en arrière-plan (SideStore → Réglages) pour que la signature soit prolongée automatiquement.
+
+### 5.3 Installer avec AltStore
+
+1. Connectez l'ordinateur exécutant AltServer au même réseau Wi-Fi (ou utilisez l'installation filaire).
+2. Sur l'iPhone, ouvrez AltStore → **My Apps** → **+** → choisissez `Tachianime-unsigned.ipa`.
+3. Saisissez votre identifiant Apple ; AltStore signe et installe l'application.
+4. Laissez AltServer actif sur le réseau (ou utilisez le renouvellement via un serveur de jumelage) pour prolonger la signature tous les 7 jours.
+
+### 5.4 Durée de signature
+
+| Compte Apple | Durée de signature | Nombre d'applications |
+| --- | --- | --- |
+| Gratuit | 7 jours (à renouveler) | 3 applications au total, dont SideStore ou AltStore |
+| Apple Developer Program (payant) | 1 an | Jusqu'à 100 identifiants d'appareil |
+
+SideStore et AltStore gèrent le renouvellement automatique pendant que l'appareil est connecté au serveur de jumelage ou au réseau d'AltServer.
+
+## 6. Premiers pas après installation
+
+1. Au premier lancement, Tachianime crée sa base locale et installe automatiquement les deux extensions de démonstration du dépôt embarqué.
+2. Onglet **Explorer** → choisissez une extension → parcourez les populaires, les derniers ajouts ou lancez une recherche.
+3. Ouvrez une fiche et ajoutez l'animé à la bibliothèque, puis lancez un épisode.
+4. Pour un tracker, allez dans **Réglages → Trackers → Comptes et synchronisation** et renseignez les identifiants OAuth (voir le README, section « Trackers »).
+5. Pour les sauvegardes : **Réglages → Données → Sauvegardes**.
+
+## 7. Dépannage
+
+| Symptôme | Piste |
+| --- | --- |
+| `xcodebuild: error: The project ... does not contain a scheme named "Tachianime"` | Relancer `xcodegen generate` : le schéma partagé est défini dans `project.yml`. |
+| Résolution SPM très lente ou interrompue | MPVKit télécharge de nombreux xcframeworks. Relancer `xcodebuild -resolvePackageDependencies` ; vérifier l'espace disque (plusieurs Go pour `build/`). |
+| Erreur de compilation sur `glassEffect` ou `tabBarMinimizeBehavior` | Ces API sont gardées par `#available(iOS 26.0, *)` ; erreur possible si le SDK installé est antérieur à iOS 26 pour `if #available(iOS 26.0, *)` (Xcode 16 accepte la syntaxe mais pas les symboles). Utiliser Xcode 26 ou plus récent sur `macos-latest`. |
+| Échec de signature dans SideStore / AltStore | L'IPA est volontairement non signé ; vérifier le compte Apple, l'espace disponible (au moins 3 identifiants d'app gratuits) et la connexion au serveur de jumelage / AltServer. |
+| Téléchargements en attente | Vérifier la connexion réseau ; si « Wi-Fi uniquement » est activé, se connecter à un réseau Wi-Fi. |
+| Téléchargements qui ne se terminent pas après un passage en arrière-plan | Vérifier que l'adaptateur `TachianimeAppDelegate` est bien branché dans l'application (voir `docs/ARCHITECTURE.md`, section Sécurité et limites). |
+| iCloud indisponible dans l'écran Sauvegardes | L'IPA non signé n'a pas d'entitlement iCloud. Utiliser « Exporter » puis la feuille de partage vers iCloud Drive / Fichiers. |
+| Connexion tracker refusée | Vérifier l'identifiant client, le secret éventuel et l'URL de redirection `tachianime://oauth/callback` déclarée chez le fournisseur. Certains fournisseurs refusent les clients publics : lire le message d'erreur affiché. |
+| Écran noir en lecture MPV | Vérifier que l'appareil n'est pas dans un état limitant Metal ; relancer la lecture ou choisir une autre source / qualité. Les erreurs détaillées apparaissent dans l'interface. |
+
+## 8. Notes de licence
+
+Tachianime est publié sous licence MIT. Le produit SPM `MPVKit` (LGPL v3) embarque libmpv, FFmpeg et libass ; sa redistribution dans une application compilée doit respecter les obligations de la LGPL v3 (voir le dépôt MPVKit et `TachianimeKit/Package.swift`). Les autres dépendances (GRDB.swift, Nuke, SwiftSoup, ZIPFoundation) sont sous licence MIT.

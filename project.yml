@@ -26,6 +26,20 @@ packages:
   TachianimeKit:
     path: TachianimeKit
 
+schemes:
+  Tachianime:
+    build:
+      targets:
+        Tachianime: all
+    run:
+      config: Debug
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
+
 targets:
   Tachianime:
     type: application
