@@ -196,7 +196,7 @@ struct MigrationSourcesTabView: View {
     private func rowCard(_ row: MigrationSourcesRow) -> some View {
         GlassCard(padding: 12, cornerRadius: 18) {
             NavigationLink {
-                MassMigrationView()
+                MassMigrationView(animes: env.library.entries.filter { $0.anime.sourceId == row.sourceId }.map(\.anime))
             } label: {
                 HStack(spacing: 12) {
                     S6ExtensionIcon(

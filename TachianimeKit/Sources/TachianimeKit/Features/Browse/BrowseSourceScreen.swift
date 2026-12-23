@@ -451,7 +451,7 @@ struct BrowseSourceScreen: View {
     @ViewBuilder
     private func resultLink<Card: View>(_ item: Anime, @ViewBuilder card: () -> Card) -> some View {
         NavigationLink {
-            AnimeDetailView(anime: item)
+            AnimeDetailScreen(anime: item)
         } label: {
             card()
         }

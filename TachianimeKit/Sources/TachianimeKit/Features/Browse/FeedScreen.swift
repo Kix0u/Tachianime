@@ -352,7 +352,7 @@ private struct FeedAggregatedSectionView: View {
                     LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(section.anime) { anime in
                             NavigationLink {
-                                AnimeDetailView(anime: anime)
+                                AnimeDetailScreen(anime: anime)
                             } label: {
                                 S6AnimeCard(
                                     anime: anime,

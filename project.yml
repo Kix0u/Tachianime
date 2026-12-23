@@ -160,6 +160,7 @@ targets:
           NSAllowsArbitraryLoadsForMedia: true
           NSAllowsArbitraryLoadsInWebContent: true
         ITSAppUsesNonExemptEncryption: false
+        NSPhotoLibraryAddUsageDescription: "Tachianime enregistre les pochettes d'animés dans votre photothèque lorsque vous le demandez."
         CFBundleURLTypes:
           - CFBundleURLName: app.tachianime.oauth
             CFBundleURLSchemes:

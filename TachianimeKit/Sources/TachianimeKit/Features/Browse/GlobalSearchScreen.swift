@@ -363,7 +363,7 @@ private struct GlobalSearchGroupSection: View {
                     LazyHStack(alignment: .top, spacing: 12) {
                         ForEach(group.anime) { anime in
                             NavigationLink {
-                                AnimeDetailView(anime: anime)
+                                AnimeDetailScreen(anime: anime)
                             } label: {
                                 S6AnimeCard(
                                     anime: anime,
