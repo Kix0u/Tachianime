@@ -5,6 +5,11 @@ import SwiftUI
 @MainActor
 final class AppEnvironment: ObservableObject {
     let database: AppDatabase
+    let databaseManager: DatabaseManager
+    let animeRepository: AnimeRepository
+    let episodeRepository: EpisodeRepository
+    let categoryRepository: CategoryRepository
+    let updatesRepository: UpdatesRepository
     let settings: AppSettings
     let extensions: ExtensionManager
     let trackers: TrackerManager
@@ -16,13 +21,25 @@ final class AppEnvironment: ObservableObject {
 
     init(database: AppDatabase = AppDatabase.makeDefault()) {
         self.database = database
+        let databaseManager = DatabaseManager(database: database)
+        self.databaseManager = databaseManager
+        self.animeRepository = AnimeRepository(databaseManager: databaseManager)
+        self.episodeRepository = EpisodeRepository(databaseManager: databaseManager)
+        self.categoryRepository = CategoryRepository(databaseManager: databaseManager)
+        self.updatesRepository = UpdatesRepository(databaseManager: databaseManager)
         let settings = AppSettings.shared
         self.settings = settings
         let extensions = ExtensionManager(database: database, settings: settings)
         self.extensions = extensions
         let trackers = TrackerManager(database: database, settings: settings)
         self.trackers = trackers
-        let library = LibraryStore(database: database, settings: settings, trackers: trackers, extensions: extensions)
+        let library = LibraryStore(
+            database: database,
+            settings: settings,
+            trackers: trackers,
+            extensions: extensions,
+            databaseManager: databaseManager
+        )
         self.library = library
         let downloads = DownloadManager(database: database, settings: settings)
         self.downloads = downloads

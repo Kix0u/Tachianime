@@ -18,6 +18,7 @@ final class LibraryStore: ObservableObject {
     let settings: AppSettings
     let trackers: TrackerManager
     let extensions: ExtensionManager
+    private let databaseManager: DatabaseManager?
 
     // In-memory mirrors rebuilt by reload().
     private var animeCache: [String: Anime] = [:]
@@ -26,11 +27,18 @@ final class LibraryStore: ObservableObject {
     private var episodeById: [String: Episode] = [:]
     private var linkCache: [String: [TrackerLink]] = [:]
 
-    init(database: AppDatabase, settings: AppSettings, trackers: TrackerManager, extensions: ExtensionManager) {
+    init(
+        database: AppDatabase,
+        settings: AppSettings,
+        trackers: TrackerManager,
+        extensions: ExtensionManager,
+        databaseManager: DatabaseManager? = nil
+    ) {
         self.database = database
         self.settings = settings
         self.trackers = trackers
         self.extensions = extensions
+        self.databaseManager = databaseManager
         reload()
     }
 
@@ -103,6 +111,20 @@ final class LibraryStore: ObservableObject {
                 selectedCategoryId = nil
             }
             statistics = computeStatistics()
+
+            // Keep the normalized GRDB tables in sync so the reactive repositories and the
+            // Library / Updates screens always observe fresh data.
+            if let databaseManager {
+                LibraryProjection.sync(
+                    databaseManager: databaseManager,
+                    database: database,
+                    animes: allAnime,
+                    episodes: allEpisodes,
+                    categories: fetchedCategories,
+                    history: fetchedHistory,
+                    trackerLinks: allLinks
+                )
+            }
         } catch {
             print("[Tachianime] Library reload failed: \(error)")
         }

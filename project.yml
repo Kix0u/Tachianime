@@ -1,6 +1,21 @@
 # Tachianime — XcodeGen project definition.
 # Swift 6 toolchain (swift-tools-version 6.0, Swift 5 language mode), C11 target CDalvikVM and
-# SPM dependencies (GRDB.swift, MPVKit, Nuke, SwiftSoup, ZIPFoundation) live in TachianimeKit/Package.swift.
+# the application code live in the local Swift package TachianimeKit.
+#
+# SPM dependencies are declared here (linked to the Tachianime app target) and, with identical
+# version requirements, in TachianimeKit/Package.swift so the module code can import them:
+#   GRDB.swift, SwiftProtobuf, ZIPFoundation, SwiftSoup, Kanna, Alamofire, CryptoSwift,
+#   Nuke (Nuke + NukeUI), UIImageColors, KeychainAccess.
+# MPVKit (exact 1.1.1) stays declared in TachianimeKit/Package.swift only.
+#
+# Notes on two packages of the requested set:
+#   - KSPlayer (kingslay/KSPlayer) is declared below and resolved, but NOT linked to any target:
+#     tags 5.6.2/main ship Sources/KSPlayer.xcframework with only tvos-arm64, macos-arm64_x86_64 and
+#     ios-arm64_x86_64-simulator slices (no ios-arm64 device slice), which breaks the iphoneos
+#     Release build; tag 2.3.4 builds from source and pulls kingslay/FFmpegKit binaries that
+#     collide with the FFmpeg libraries already bundled by MPVKit 1.1.1.
+#   - SwiftyTorrent (XITRIX/SwiftyTorrent) is not declared: the repository URL returns HTTP 404
+#     (no longer exists) and has no Package.swift, so there is no official SPM product to link.
 name: Tachianime
 options:
   bundleIdPrefix: app.tachianime
@@ -29,6 +44,41 @@ settings:
 packages:
   TachianimeKit:
     path: TachianimeKit
+  GRDB:
+    url: https://github.com/groue/GRDB.swift.git
+    from: 7.0.0
+  # Declared and resolved only: see the XCFramework slice note in the header.
+  KSPlayer:
+    url: https://github.com/kingslay/KSPlayer.git
+    exactVersion: 5.6.2
+  SwiftProtobuf:
+    url: https://github.com/apple/swift-protobuf.git
+    from: 1.28.0
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation.git
+    from: 0.9.19
+  SwiftSoup:
+    url: https://github.com/scinfu/SwiftSoup.git
+    from: 2.8.0
+  Kanna:
+    url: https://github.com/tid-kijyun/Kanna.git
+    from: 6.0.0
+  # 5.11+ manifests require swift-tools-version 6.4; 5.10.2 matches the Swift 6.3 runner.
+  Alamofire:
+    url: https://github.com/Alamofire/Alamofire.git
+    exactVersion: 5.10.2
+  CryptoSwift:
+    url: https://github.com/krzyzanowskim/CryptoSwift.git
+    from: 1.8.0
+  Nuke:
+    url: https://github.com/kean/Nuke.git
+    from: 13.0.0
+  UIImageColors:
+    url: https://github.com/jathu/UIImageColors.git
+    from: 2.0.0
+  KeychainAccess:
+    url: https://github.com/kishikawakatsumi/KeychainAccess.git
+    from: 4.2.0
 
 schemes:
   Tachianime:
@@ -53,6 +103,28 @@ targets:
     dependencies:
       - package: TachianimeKit
         product: TachianimeKit
+      - package: GRDB
+        product: GRDB
+      - package: SwiftProtobuf
+        product: SwiftProtobuf
+      - package: ZIPFoundation
+        product: ZIPFoundation
+      - package: SwiftSoup
+        product: SwiftSoup
+      - package: Kanna
+        product: Kanna
+      - package: Alamofire
+        product: Alamofire
+      - package: CryptoSwift
+        product: CryptoSwift
+      - package: Nuke
+        product: Nuke
+      - package: Nuke
+        product: NukeUI
+      - package: UIImageColors
+        product: UIImageColors
+      - package: KeychainAccess
+        product: KeychainAccess
     info:
       path: Tachianime/Info.plist
       properties:

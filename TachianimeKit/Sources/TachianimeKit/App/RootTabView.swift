@@ -61,7 +61,7 @@ struct RootTabView: View {
             .tag(AppTab.library)
 
             NavigationStack(path: $updatesPath) {
-                tabRoot { FeedView() }
+                tabRoot { UpdatesView() }
                     .navigationDestination(for: UpdatesRoute.self) { route in
                         switch route {
                         case .downloads:
