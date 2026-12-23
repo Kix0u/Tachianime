@@ -1,3 +1,6 @@
+# Tachianime — XcodeGen project definition.
+# Swift 6 toolchain (swift-tools-version 6.0, Swift 5 language mode), C11 target CDalvikVM and
+# SPM dependencies (GRDB.swift, MPVKit, Nuke, SwiftSoup, ZIPFoundation) live in TachianimeKit/Package.swift.
 name: Tachianime
 options:
   bundleIdPrefix: app.tachianime
@@ -15,6 +18,7 @@ configs:
 
 settings:
   base:
+    # Swift 6 compiler toolchain, Swift 5 language mode (validated by the CI workflow).
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     MARKETING_VERSION: "1.0.0"

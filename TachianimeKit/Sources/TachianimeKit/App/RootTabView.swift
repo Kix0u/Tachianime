@@ -2,16 +2,44 @@ import SwiftUI
 
 private enum AppTab: Hashable {
     case library
+    case updates
+    case history
     case browse
-    case feed
-    case downloads
-    case settings
+    case more
 }
 
-/// Five-tab shell. The system renders the Liquid Glass tab bar on iOS 26 and the
-/// standard tab bar on iOS 17–25.
+/// Destinations pushed from the "Mises à jour" tab without a value-based link.
+enum UpdatesRoute: Hashable {
+    case downloads
+}
+
+/// Destinations pushed from the "Explorer" tab on reselection.
+enum BrowseRoute: Hashable {
+    case globalSearch
+}
+
+/// Destinations pushed from the "Plus" tab.
+enum MoreRoute: Hashable {
+    case downloads
+    case categories
+    case statistics
+    case backup
+    case trackers
+    case history
+    case settings
+    case playerSettings
+    case about
+}
+
+/// Five-tab shell matching the reference navigation order:
+/// Bibliothèque, Mises à jour, Historique, Explorer, Plus.
+/// The system renders the Liquid Glass tab bar on iOS 26; on iOS 17–25 the tab bar
+/// uses an `.ultraThinMaterial` background and the shared surfaces fall back to materials.
 struct RootTabView: View {
     @State private var selection: AppTab = .library
+    @State private var updatesPath = NavigationPath()
+    @State private var browsePath = NavigationPath()
+    @State private var morePath = NavigationPath()
 
     var body: some View {
         if #available(iOS 26.0, *) {
@@ -23,46 +51,121 @@ struct RootTabView: View {
     }
 
     private var tabs: some View {
-        TabView(selection: $selection) {
+        TabView(selection: tabSelection) {
             NavigationStack {
-                LibraryView()
+                tabRoot { LibraryView() }
             }
             .tabItem {
                 Label("Bibliothèque", systemImage: "books.vertical.fill")
             }
             .tag(AppTab.library)
 
+            NavigationStack(path: $updatesPath) {
+                tabRoot { FeedView() }
+                    .navigationDestination(for: UpdatesRoute.self) { route in
+                        switch route {
+                        case .downloads:
+                            DownloadsView()
+                        }
+                    }
+            }
+            .tabItem {
+                Label("Mises à jour", systemImage: "sparkles")
+            }
+            .tag(AppTab.updates)
+
             NavigationStack {
-                BrowseHomeView()
+                tabRoot { HistoryView() }
+            }
+            .tabItem {
+                Label("Historique", systemImage: "clock.arrow.circlepath")
+            }
+            .tag(AppTab.history)
+
+            NavigationStack(path: $browsePath) {
+                tabRoot { BrowseHomeView() }
+                    .navigationDestination(for: BrowseRoute.self) { route in
+                        switch route {
+                        case .globalSearch:
+                            GlobalSearchView()
+                        }
+                    }
             }
             .tabItem {
                 Label("Explorer", systemImage: "safari.fill")
             }
             .tag(AppTab.browse)
 
-            NavigationStack {
-                FeedView()
+            NavigationStack(path: $morePath) {
+                tabRoot { MoreView() }
+                    .navigationDestination(for: MoreRoute.self) { route in
+                        moreDestination(route)
+                    }
             }
             .tabItem {
-                Label("Feed", systemImage: "dot.radiowaves.left.and.right")
+                Label("Plus", systemImage: "ellipsis.circle.fill")
             }
-            .tag(AppTab.feed)
+            .tag(AppTab.more)
+        }
+    }
 
-            NavigationStack {
-                DownloadsView()
+    /// Tracks the selected tab and triggers the reference reselect actions on a second tap.
+    private var tabSelection: Binding<AppTab> {
+        Binding(
+            get: { selection },
+            set: { tab in
+                if tab == selection {
+                    reselect(tab)
+                } else {
+                    selection = tab
+                }
             }
-            .tabItem {
-                Label("Téléchargements", systemImage: "arrow.down.circle.fill")
-            }
-            .tag(AppTab.downloads)
+        )
+    }
 
-            NavigationStack {
-                SettingsView()
-            }
-            .tabItem {
-                Label("Réglages", systemImage: "gearshape.fill")
-            }
-            .tag(AppTab.settings)
+    private func reselect(_ tab: AppTab) {
+        switch tab {
+        case .updates:
+            updatesPath = NavigationPath()
+            updatesPath.append(UpdatesRoute.downloads)
+        case .browse:
+            browsePath = NavigationPath()
+            browsePath.append(BrowseRoute.globalSearch)
+        case .more:
+            morePath = NavigationPath()
+            morePath.append(MoreRoute.settings)
+        case .library, .history:
+            break
+        }
+    }
+
+    @ViewBuilder
+    private func tabRoot<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content()
+        } else {
+            content()
+                .toolbarBackground(.ultraThinMaterial, for: .tabBar)
+        }
+    }
+
+    @ViewBuilder
+    private func moreDestination(_ route: MoreRoute) -> some View {
+        switch route {
+        case .downloads:
+            DownloadsView()
+        case .categories:
+            CategoryManagementView()
+        case .statistics:
+            StatisticsView()
+        case .backup:
+            BackupView()
+        case .trackers:
+            TrackerSettingsView()
+        case .history:
+            HistoryView()
+        case .settings, .playerSettings, .about:
+            SettingsView()
         }
     }
 }

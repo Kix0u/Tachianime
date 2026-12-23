@@ -21,8 +21,8 @@ Ce document décrit l'organisation interne de l'application : couches, base de d
                                               │
                     ┌─────────────────────────▼──────────────────────────┐
                     │  TachianimeRootView  (AppEnvironment, thème, tint) │
-                    │  RootTabView : Bibliothèque · Explorer · Feed ·    │
-                    │                Téléchargements · Réglages          │
+                    │  RootTabView : Bibliothèque · Mises à jour ·      │
+                    │                Historique · Explorer · Plus        │
                     └───┬───────────┬───────────┬───────────┬────────────┘
                         │           │           │           │
           ┌─────────────▼─┐ ┌───────▼──────┐ ┌──▼────────┐ ┌▼──────────────┐
@@ -247,15 +247,15 @@ Les identifiants client (ID) sont enregistrés dans `UserDefaults` (préfixe `ta
 
 ### 8.1 Navigation
 
-`RootTabView` contient cinq onglets, chacun dans son propre `NavigationStack` :
+`RootTabView` reproduit l'ordre des cinq onglets de l'application de référence, chacun dans son propre `NavigationStack` :
 
-1. **Bibliothèque** — `LibraryView`, fiche `AnimeDetailView`, historique, statistiques, gestion des catégories, fusion, migration en masse.
-2. **Explorer** — `BrowseHomeView`, `ExtensionBrowseView`, `ExtensionStoreView`, `GlobalSearchView`.
-3. **Feed** — `FeedView` (sections agrégées, recherches sauvegardées).
-4. **Téléchargements** — `DownloadsView`.
-5. **Réglages** — `SettingsView`, `TrackerSettingsView`, `BackupView`.
+1. **Bibliothèque** (`books.vertical.fill`) — `LibraryView`, fiche `AnimeDetailView`, fusion, migration en masse, catégories, historique et statistiques.
+2. **Mises à jour** (`sparkles`) — `FeedView` (sections agrégées, recherches sauvegardées), point de base de l'écran de mises à jour ; une seconde pression sur l'onglet ouvre `DownloadsView`.
+3. **Historique** (`clock.arrow.circlepath`) — `HistoryView` et reprise directe des épisodes.
+4. **Explorer** (`safari.fill`) — `BrowseHomeView`, `ExtensionBrowseView`, `ExtensionStoreView`, `GlobalSearchView` ; une seconde pression ouvre la recherche globale.
+5. **Plus** (`ellipsis.circle.fill`) — `MoreView`, hub vers la file de téléchargement (`DownloadsView`), les catégories, les statistiques, les sauvegardes (`BackupView`), les trackers (`TrackerSettingsView`), l'historique et les paramètres (`SettingsView`) ; une seconde pression ouvre `SettingsView`.
 
-Le lecteur est présenté en plein écran via `.fullScreenCover(item:)` avec `PlaybackRequest` (`PlayerScreen(anime:episode:playlist:)`). La feuille de suivi `TrackingSheetView(anime:)` est présentée depuis la fiche ; la recherche globale peut être ouverte avec une requête ou un genre initial.
+La barre d'onglets reste la barre système : Liquid Glass natif sur iOS 26 avec `.tabBarMinimizeBehavior(.onScrollDown)`, et fond `.ultraThinMaterial` sur iOS 17 à 25. Le lecteur est présenté en plein écran via `.fullScreenCover(item:)` avec `PlaybackRequest` (`PlayerScreen(anime:episode:playlist:)`). La feuille de suivi `TrackingSheetView(anime:)` est présentée depuis la fiche ; la recherche globale peut être ouverte avec une requête ou un genre initial.
 
 ### 8.2 Design system et Liquid Glass
 
@@ -263,7 +263,7 @@ Le lecteur est présenté en plein écran via `.fullScreenCover(item:)` avec `Pl
 
 - Sur iOS 26 et plus, `.glassSurface` applique `glassEffect(.regular, in:)` (et `.interactive()` pour les contrôles) et la barre d'onglets utilise `.tabBarMinimizeBehavior(.onScrollDown)`.
 - Sur iOS 17 à 25, les mêmes composants utilisent `.ultraThinMaterial`, des contours fins et des coins continus.
-- La barre d'onglets reste la barre système : pas de barre personnalisée, donc Liquid Glass natif sur iOS 26 et apparence standard ailleurs.
+- La barre d'onglets reste la barre système : pas de barre personnalisée, donc Liquid Glass natif sur iOS 26 et fond `.ultraThinMaterial` sur iOS 17 à 25.
 
 ### 8.3 Thème dynamique
 
@@ -271,7 +271,7 @@ Le lecteur est présenté en plein écran via `.fullScreenCover(item:)` avec `Pl
 
 ### 8.4 Réglages
 
-`AppSettings` centralise : apparence (thème, accent, thème dynamique, colonnes, badges), lecture (seuil de visionnage, reprise, AniSkip, saut auto intro/outro, épisode suivant, vitesse, mode d'image, gestes, double-tap, qualité préférée, écran allumé), contenu (masquer NSFW, actualisation du feed), téléchargements (Wi-Fi uniquement, suppression après visionnage), trackers (synchro auto) et données (sauvegardes, historique, statistiques, réinitialisation). Toutes les clés sont exportées dans les sauvegardes.
+Les réglages sont accessibles depuis l'onglet **Plus** (`MoreView` → `SettingsView`) ; `SettingsView` regroupe aussi les liens vers `TrackerSettingsView`, `BackupView`, `HistoryView` et `StatisticsView`. `AppSettings` centralise : apparence (thème, accent, thème dynamique, colonnes, badges), lecture (seuil de visionnage, reprise, AniSkip, saut auto intro/outro, épisode suivant, vitesse, mode d'image, gestes, double-tap, qualité préférée, écran allumé), contenu (masquer NSFW, actualisation du feed), téléchargements (Wi-Fi uniquement, suppression après visionnage), trackers (synchro auto) et données (sauvegardes, historique, statistiques, réinitialisation). Toutes les clés sont exportées dans les sauvegardes.
 
 ## 9. Flux de données clés
 

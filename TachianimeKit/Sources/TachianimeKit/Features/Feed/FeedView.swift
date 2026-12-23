@@ -58,7 +58,7 @@ private struct S6FeedContent: View {
             .padding(16)
         }
         .background(TachianimeBackground())
-        .navigationTitle("Feed")
+        .navigationTitle("Mises à jour")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button {

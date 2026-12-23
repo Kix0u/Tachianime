@@ -26,7 +26,7 @@ import sys
 
 SKIP_DIRS = {
     ".git", ".build", ".swiftpm", "build", "DerivedData", "node_modules",
-    "Payload", "xcuserdata", "Tachianime.xcodeproj",
+    "Payload", "xcuserdata", "Tachianime.xcodeproj", "_reference_anikku",
 }
 
 # Names are split so that this validator never matches itself.

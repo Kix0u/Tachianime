@@ -20,3 +20,6 @@ Payload/
 *.ipa
 __pycache__/
 *.pyc
+
+# Local reference source used for the porting audit (never pushed)
+_reference_anikku/

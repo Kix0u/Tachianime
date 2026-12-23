@@ -76,7 +76,7 @@ TachianimeKit/Sources/
     │   ├── DesignSystem/ Composants réutilisables, Liquid Glass avec repli iOS 17–25
     │   └── Utilities/   Correspondance de titres (migration)
     ├── Features/        Vues SwiftUI par domaine (Library, Details, Player, Browse, Search,
-    │                    Extensions, Feed, Downloads, History, Stats, Trackers, Backup, Settings, Artwork)
+    │                    Extensions, Feed, More, Downloads, History, Stats, Trackers, Backup, Settings, Artwork)
     └── Resources/       Dépôt d'extensions embarqué (index.min.json + 2 scripts JS)
 ```
 
@@ -202,7 +202,7 @@ Un compte Apple gratuit signe l'application pour 7 jours ; un compte développeu
 
 ## Trackers : configuration OAuth
 
-Tachianime ne peut pas embarquer d'identifiants OAuth secrets. Pour chaque service, créez votre propre application développeur, puis renseignez ses identifiants dans **Réglages → Trackers → Comptes et synchronisation** :
+Tachianime ne peut pas embarquer d'identifiants OAuth secrets. Pour chaque service, créez votre propre application développeur, puis renseignez ses identifiants dans **Plus → Trackers** (ou **Plus → Paramètres → Trackers** → Comptes et synchronisation) :
 
 | Service | URL de redirection à déclarer | Remarques |
 | --- | --- | --- |
@@ -218,7 +218,7 @@ Une fois connecté, liez un animé à un tracker depuis sa fiche (**Suivi**), pu
 
 ## Sauvegardes
 
-**Réglages → Données → Sauvegardes** permet de :
+**Plus → Sauvegardes et stockage** (ou **Plus → Paramètres → Données → Sauvegardes**) permet de :
 
 - exporter la bibliothèque, les catégories, les épisodes, l'historique, les extensions installées (scripts JavaScript et archives APK pour les sauvegardes `.zip`), les dépôts, les recherches sauvegardées, les liens de tracking et les réglages dans un fichier `.tachibackup.json` ou une archive `.tachibackup.zip` (contenant `backup.json`, `manifest.json`, `extensions/*.js` et `extensions/apk/*.apk`) ;
 - partager ce fichier via la feuille iOS (Fichiers, iCloud Drive, AirDrop…) ;

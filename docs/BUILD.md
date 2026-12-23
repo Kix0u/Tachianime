@@ -180,8 +180,8 @@ SideStore et AltStore gèrent le renouvellement automatique pendant que l'appare
 1. Au premier lancement, Tachianime crée sa base locale et installe automatiquement les deux extensions de démonstration du dépôt embarqué.
 2. Onglet **Explorer** → choisissez une extension → parcourez les populaires, les derniers ajouts ou lancez une recherche.
 3. Ouvrez une fiche et ajoutez l'animé à la bibliothèque, puis lancez un épisode.
-4. Pour un tracker, allez dans **Réglages → Trackers → Comptes et synchronisation** et renseignez les identifiants OAuth (voir le README, section « Trackers »).
-5. Pour les sauvegardes : **Réglages → Données → Sauvegardes**.
+4. Pour un tracker, allez dans **Plus → Trackers** (ou **Plus → Paramètres → Trackers → Comptes et synchronisation**) et renseignez les identifiants OAuth (voir le README, section « Trackers »).
+5. Pour les sauvegardes : **Plus → Sauvegardes et stockage** (ou **Plus → Paramètres → Données → Sauvegardes**).
 
 ## 7. Dépannage
 
