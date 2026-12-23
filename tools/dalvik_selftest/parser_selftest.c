@@ -270,6 +270,15 @@ int main(int argc, char **argv) {
         static const uint8_t uleb_empty[] = {0x00};
         pos = 0;
         CHECK(test_read_uleb(uleb_empty, 0, &pos, &value) == 0, "uleb128 empty input rejected");
+        static const uint8_t uleb_max[] = {0xFF, 0xFF, 0xFF, 0xFF, 0x0F};
+        pos = 0;
+        CHECK(test_read_uleb(uleb_max, sizeof(uleb_max), &pos, &value) &&
+                  value == 0xFFFFFFFFu && pos == 5,
+              "uleb128 max 32-bit accepted");
+        static const uint8_t uleb_sixth[] = {0x80, 0x80, 0x80, 0x80, 0x80, 0x00};
+        pos = 0;
+        CHECK(!test_read_uleb(uleb_sixth, sizeof(uleb_sixth), &pos, &value),
+              "uleb128 trailing continuation byte rejected");
     }
     {
         static const uint8_t sleb_sample[] = {0x9B, 0xF1, 0x59};
@@ -289,6 +298,28 @@ int main(int argc, char **argv) {
         static const uint8_t sleb_cut[] = {0x80, 0x80};
         pos = 0;
         CHECK(!dex_read_sleb128(sleb_cut, sizeof(sleb_cut), &pos, &value), "sleb128 truncated");
+        static const uint8_t sleb_min[] = {0x80, 0x80, 0x80, 0x80, 0x78};
+        pos = 0;
+        CHECK(dex_read_sleb128(sleb_min, sizeof(sleb_min), &pos, &value) &&
+                  value == INT32_MIN && pos == 5,
+              "sleb128 INT32_MIN accepted");
+        static const uint8_t sleb_all_ones[] = {0xFF, 0xFF, 0xFF, 0xFF, 0x7F};
+        pos = 0;
+        CHECK(dex_read_sleb128(sleb_all_ones, sizeof(sleb_all_ones), &pos, &value) &&
+                  value == -1 && pos == 5,
+              "sleb128 5-byte -1 accepted");
+        static const uint8_t sleb_bad_extension[] = {0xFF, 0xFF, 0xFF, 0xFF, 0x0F};
+        pos = 0;
+        CHECK(!dex_read_sleb128(sleb_bad_extension, sizeof(sleb_bad_extension), &pos, &value),
+              "sleb128 bad 5th-byte sign extension rejected");
+        static const uint8_t sleb_bad_positive[] = {0x80, 0x80, 0x80, 0x80, 0x08};
+        pos = 0;
+        CHECK(!dex_read_sleb128(sleb_bad_positive, sizeof(sleb_bad_positive), &pos, &value),
+              "sleb128 INT32_MIN missing sign bits rejected");
+        static const uint8_t sleb_trailing[] = {0x80, 0x80, 0x80, 0x80, 0x80, 0x00};
+        pos = 0;
+        CHECK(!dex_read_sleb128(sleb_trailing, sizeof(sleb_trailing), &pos, &value),
+              "sleb128 trailing continuation byte rejected");
     }
     {
         static const uint8_t p1_minus_one[] = {0x00};
@@ -316,7 +347,7 @@ int main(int argc, char **argv) {
     CHECK(dv_dex_class_count(dex) == 4, "four classes");
     CHECK(strcmp(dv_dex_class_descriptor(dex, 0), "LTest;") == 0, "class descriptor");
     CHECK(strcmp(dv_dex_class_super(dex, 0), "Ljava/lang/Object;") == 0, "superclass");
-    CHECK(dv_dex_class_method_count(dex, 0) == 22, "22 methods");
+    CHECK(dv_dex_class_method_count(dex, 0) == 24, "24 methods");
     CHECK(dv_dex_find_class(dex, "LTest;") == 0, "find class");
     CHECK(dv_dex_find_class(dex, "LMissing;") == -1, "missing class");
 

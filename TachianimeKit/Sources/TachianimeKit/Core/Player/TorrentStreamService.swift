@@ -255,6 +255,18 @@ private final class TorrentStreamHTTPServer: @unchecked Sendable {
         try await send(Data(headers.utf8), on: connection)
 
         guard method == "GET", length > 0 else { return }
+        // The torrent client creates the destination file lazily once the first pieces are
+        // written. Wait briefly for it so the announced Content-Length is honoured instead of
+        // closing the connection without a body.
+        if !FileManager.default.fileExists(atPath: fileURL.path) {
+            var waited = 0.0
+            while !FileManager.default.fileExists(atPath: fileURL.path) {
+                if Task.isCancelled || queue.sync(execute: { self.stopped }) { return }
+                try await Task.sleep(nanoseconds: 120_000_000)
+                waited += 0.12
+                if waited > 30 { return }
+            }
+        }
         guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return }
         defer { try? handle.close() }
 

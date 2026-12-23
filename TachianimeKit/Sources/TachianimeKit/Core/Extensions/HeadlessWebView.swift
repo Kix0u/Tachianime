@@ -149,7 +149,8 @@ private final class Session: NSObject, WKNavigationDelegate, WKUIDelegate {
         let view = WKWebView(frame: frame, configuration: configuration)
         view.navigationDelegate = self
         view.uiDelegate = self
-        view.customUserAgent = options.userAgent?.isEmpty == false ? options.userAgent : HeadlessWebViewSolver.defaultUserAgent
+        let resolvedUserAgent = options.userAgent?.isEmpty == false ? (options.userAgent ?? HeadlessWebViewSolver.defaultUserAgent) : HeadlessWebViewSolver.defaultUserAgent
+        view.customUserAgent = resolvedUserAgent
         view.allowsBackForwardNavigationGestures = false
         view.allowsLinkPreview = false
         view.isUserInteractionEnabled = false
@@ -174,7 +175,7 @@ private final class Session: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView = view
 
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: max(options.timeout, 10))
-        request.setValue(HeadlessWebViewSolver.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(resolvedUserAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("fr-FR,fr;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
         for (name, value) in options.headers where !name.isEmpty {
             if name.lowercased() == "user-agent" {

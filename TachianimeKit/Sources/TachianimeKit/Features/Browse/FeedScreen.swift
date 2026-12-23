@@ -161,7 +161,8 @@ struct FeedScreen: View {
                     TagChip(text: "Toutes les sources", isSelected: selectedExtensionId == nil)
                 }
                 .buttonStyle(.plain)
-                ForEach(sourceChips, id: \.id) { item in
+                ForEach(sourceChips.indices, id: \.self) { index in
+                    let item = sourceChips[index]
                     Button {
                         selectedExtensionId = item.id
                     } label: {

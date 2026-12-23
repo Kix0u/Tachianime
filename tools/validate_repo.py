@@ -27,7 +27,7 @@ import sys
 
 SKIP_DIRS = {
     ".git", ".build", ".swiftpm", "build", "DerivedData", "node_modules",
-    "Payload", "xcuserdata", "Tachianime.xcodeproj", "_reference_anikku",
+    "Payload", "xcuserdata", "Tachianime.xcodeproj", "_reference_anikku", ".review_tmp",
 }
 
 # Names are split so that this validator never matches itself.
@@ -189,6 +189,9 @@ WORKFLOW_TOKENS = [
     "-configuration Release",
     "-sdk iphoneos",
     'CODE_SIGN_IDENTITY=""',
+    "ARCHS=arm64",
+    "-Werror",
+    "iPhoneOS SDK",
     "CODE_SIGNING_ALLOWED=NO",
     "CODE_SIGNING_REQUIRED=NO",
     "Payload",
@@ -215,6 +218,8 @@ PROJECT_TOKENS = [
     "tachianime",
     "UIBackgroundModes",
     "NSAppTransportSecurity",
+    "NSAllowsArbitraryLoads: true",
+    "NSFaceIDUsageDescription",
     "ITSAppUsesNonExemptEncryption",
     "CFBundleURLSchemes",
     "SWIFT_OBJC_BRIDGING_HEADER",
@@ -602,6 +607,14 @@ def main():
                 fail("ci", "project.yml : jeton attendu absent « %s »" % token)
         if "TachianimeKit" not in project_text or "package: TachianimeKit" not in project_text:
             fail("ci", "project.yml : la dépendance du paquet local TachianimeKit est incomplète")
+        # Granular ATS keys disable NSAllowsArbitraryLoads on iOS 10+, which blocks plain-HTTP sources.
+        active_project_lines = [
+            line for line in project_text.splitlines() if not line.lstrip().startswith("#")
+        ]
+        active_project_text = "\n".join(active_project_lines)
+        for forbidden in ("NSAllowsArbitraryLoadsForMedia", "NSAllowsArbitraryLoadsInWebContent", "NSAllowsLocalNetworking"):
+            if forbidden in active_project_text:
+                fail("ci", "project.yml : la clé ATS %s désactive NSAllowsArbitraryLoads sur iOS 10+" % forbidden)
 
     package_path = os.path.join(root, "TachianimeKit", "Package.swift")
     if os.path.isfile(package_path):

@@ -12,9 +12,9 @@
 
 ### Bibliothèque
 
-- Grille adaptative de 2 à 4 colonnes ou liste compacte, avec badges d'épisodes non vus, de téléchargements, de source, de favori et d'épingle.
+- Quatre dispositions : grille compacte, grille confortable, grille sans couverture et liste ; colonnes configurables de 2 à 6 en portrait et de 3 à 8 en paysage ; badges d'épisodes non vus, de téléchargements, de langue, de source, de suivi, de favori, d'épingle et bouton Continuer, activables individuellement.
 - Catégories personnalisables : création, renommage, suppression, réorganisation, catégorie par défaut.
-- Filtres avancés (tous, non vus, téléchargés, en cours, terminés, trackés, favoris, épinglés) et tris multiples (alphabétique, dernier épisode vu, date d'ajout, dernière mise à jour, nombre d'épisodes non vus).
+- Recherche instantanée, filtres tri-état (téléchargés, non vus, commencés, terminés, trackés, par service de suivi) et tris multiples (alphabétique, dernier épisode vu, date d'ajout, dernière mise à jour, épisodes non vus, total d'épisodes, score tracker, dernière sortie).
 - **Fusion d'animés** : plusieurs fiches provenant de sources différentes sont regroupées en une seule entrée unifiée, avec la possibilité de les séparer à tout moment.
 - **Migration en masse** : correspondance automatique des titres entre deux sources, conservation de la progression, des épisodes vus et des liens de tracking.
 - **Thème dynamique** : une palette de couleurs est extraite de la pochette pour teinter la fiche de l'animé.
@@ -56,7 +56,7 @@
 - **File de téléchargement** : liste groupée par animé avec pochette, progression, vitesse instantanée, tri, réorganisation par glisser-déposer, actions par élément (déplacer en haut / en bas, annuler, annuler tout pour cet animé), bouton global Démarrer / Mettre en pause et « Tout annuler ».
 - **Progression de lecture** : sauvegarde périodique en GRDB (épisodes et historique avec horodatage et durée cumulée), marquage automatique « Vu » au seuil configuré (85 % par défaut), synchro des trackers liés, mode Incognito et suppression du téléchargé.
 - **Historique et statistiques** : historique chronologique avec reprise directe, temps de visionnage total, épisodes vus, animés complétés, répartition par genre, par score et activité mensuelle.
-- **Sauvegardes** : export / import local `.json` ou `.zip` (bibliothèque, catégories, épisodes, historique, extensions, dépôts, recherches sauvegardées, liens de tracking, réglages), partage via la feuille iOS, enregistrement compatible iCloud Drive. Les archives `.zip` embarquent les paquets APK des extensions (`extensions/apk/<id>.apk`). Les jetons des trackers ne sont jamais exportés.
+- **Sauvegardes** : export et import de la bibliothèque, des catégories, des épisodes, de l'historique, des extensions installées (paquets APK inclus), des dépôts, des recherches sauvegardées, des liens de tracking et des réglages au format `.tachibk` (Protobuf compressé en gzip, écrit avec SwiftProtobuf) ou `.json` lisible ; import des archives `.proto.gz` et `.zip` héritées ; partage via la feuille iOS, sauvegardes locales et iCloud Drive. Les jetons des trackers ne sont jamais exportés.
 
 ---
 
@@ -80,11 +80,13 @@ TachianimeKit/Sources/
     │   ├── ExtensionShims/ Shims natifs iOS (okhttp3, jsoup, androidx.preference, crypto, WebView…)
     │   ├── Player/      PlayerViewModel, VideoPlayerEngine (KSPlayer), TorrentStreamService, PlaybackProgressCoordinator, AniSkipService, AVPlayerEngine (repli)
     │   ├── Downloads/   DownloadManager (GRDB, URLSession arrière-plan, torrents), HLSDownloader (pistes audio/sous-titres)
-    │   ├── Services/    Trackers (OAuth2 + clients), Backup (JSON/ZIP/iCloud)
+    │   ├── Trackers/    TrackerManager, clients OAuth2 (AniList, MyAnimeList, Kitsu, Simkl, Shikimori), trousseau
+    │   ├── Backup/      BackupService, BackupCreator, BackupRestorer, BackupCodec, modèles Protobuf (.tachibk)
+    │   ├── Services/    Emplacements de compatibilité (réexport des services Trackers, Downloads et Backup)
     │   ├── DesignSystem/ Composants réutilisables, Liquid Glass avec repli iOS 17–25
-    │   └── Utilities/   Correspondance de titres (migration)
-    └── Features/        Vues SwiftUI par domaine (Library, Details, PlayerUI, Downloads, Browse, Search,
-                         Extensions, Feed, Updates, More, Downloads, History, Stats, Trackers,
+    │   └── Utilities/   Correspondance de titres (migration), diagnostics
+    └── Features/        Vues SwiftUI par domaine (Library, Details, AnimeDetail, MergeMigrate, PlayerUI, Downloads,
+                         Browse, Search, Extensions, Feed, Updates, More, MoreSettings, History, Stats, Trackers,
                          Backup, Settings, Artwork)
 ```
 
@@ -145,7 +147,7 @@ Le moteur Dalvik (`TachianimeKit/Sources/CDalvikVM`) est une bibliothèque C11 i
 
 ## Compilation
 
-Prérequis : macOS avec Xcode 16 ou plus récent (Xcode 26 recommandé pour compiler les effets Liquid Glass), XcodeGen, accès réseau pour les paquets Swift.
+Prérequis : macOS avec Xcode 26 ou plus récent (le SDK iOS 26 est nécessaire pour compiler les blocs `#available(iOS 26.0, *)` et les effets Liquid Glass ; le déploiement reste iOS 17.0), XcodeGen, accès réseau pour les paquets Swift.
 
 ```bash
 brew install xcodegen
@@ -214,11 +216,11 @@ Tachianime ne peut pas embarquer d'identifiants OAuth secrets. Pour chaque servi
 
 | Service | URL de redirection à déclarer | Remarques |
 | --- | --- | --- |
-| AniList | `tachianime://oauth/callback` | Flux implicite : seul le Client ID est nécessaire (AniList → Settings → Developer). |
-| MyAnimeList | `tachianime://oauth/callback` | Flux code d'autorisation + PKCE (`plain`) ; Client ID (Client Secret facultatif pour les clients publics PKCE). |
-| Kitsu | `tachianime://oauth/callback` | Flux code d'autorisation ; Client ID et Client Secret. Certaines applications Kitsu ne permettent pas ce flux pour les clients publics : l'erreur renvoyée par l'API est alors affichée. |
-| Simkl | `tachianime://oauth/callback` | Flux code d'autorisation + PKCE (`S256`) ; Client ID. |
-| Shikimori | `tachianime://oauth/callback` | Flux code d'autorisation + PKCE (`S256`) ; Client ID et Client Secret. |
+| AniList | `tachianime://oauth/anilist` | Flux implicite : seul le Client ID est nécessaire (AniList → Settings → Developer). |
+| MyAnimeList | `tachianime://oauth/myanimelist` | Flux code d'autorisation + PKCE (`plain`) ; Client ID (Client Secret facultatif pour les clients publics PKCE). |
+| Kitsu | `tachianime://oauth/kitsu` | Flux code d'autorisation ; Client ID et Client Secret. Certaines applications Kitsu ne permettent pas ce flux pour les clients publics : l'erreur renvoyée par l'API est alors affichée. |
+| Simkl | `tachianime://oauth/simkl` | Flux code d'autorisation + PKCE (`S256`) ; Client ID. |
+| Shikimori | `tachianime://oauth/shikimori` | Flux code d'autorisation + PKCE (`S256`) ; Client ID et Client Secret. |
 
 Une fois connecté, liez un animé à un tracker depuis sa fiche (**Suivi**), puis activez ou non la synchronisation automatique. Les jetons d'accès et de rafraîchissement, ainsi que les secrets client, sont conservés dans le trousseau iOS (`app.tachianime.trackers`) et ne figurent jamais dans les sauvegardes.
 
@@ -228,10 +230,10 @@ Une fois connecté, liez un animé à un tracker depuis sa fiche (**Suivi**), pu
 
 **Plus → Sauvegardes et stockage** (ou **Plus → Paramètres → Données → Sauvegardes**) permet de :
 
-- exporter la bibliothèque, les catégories, les épisodes, l'historique, les extensions installées (archives APK pour les sauvegardes `.zip`), les dépôts, les recherches sauvegardées, les liens de tracking et les réglages dans un fichier `.tachibackup.json` ou une archive `.tachibackup.zip` (contenant `backup.json`, `manifest.json` et `extensions/apk/*.apk`) ;
+- exporter la bibliothèque, les catégories, les épisodes, l'historique, les extensions installées (paquets APK inclus dans les archives `.tachibk`), les dépôts, les recherches sauvegardées, les liens de tracking et les réglages dans une archive `.tachibk` (Protobuf compressé en gzip) ou un fichier `.json` lisible ;
 - partager ce fichier via la feuille iOS (Fichiers, iCloud Drive, AirDrop…) ;
-- importer une sauvegarde depuis l'application Fichiers, avec remplacement des données et rechargement immédiat de tous les écrans ; une extension APK dont l'archive est absente ou illisible est ignorée et signalée dans le résumé d'import ;
-- enregistrer et restaurer des sauvegardes dans iCloud Drive lorsque le conteneur iCloud est disponible (sinon, l'export via la feuille de partage vers iCloud Drive reste possible sans entitlement).
+- importer une sauvegarde depuis l'application Fichiers (`.tachibk`, `.proto.gz`, `.json` ou archive `.zip` héritée), avec remplacement des données et rechargement immédiat de tous les écrans ; une extension APK dont l'archive est absente ou illisible est ignorée et signalée dans le résumé d'import ;
+- enregistrer, restaurer et supprimer des sauvegardes locales ou dans iCloud Drive lorsque le conteneur iCloud est disponible, avec sauvegarde automatique planifiable (intervalle de 1 à 30 jours) ; l'export via la feuille de partage vers iCloud Drive reste possible sans entitlement.
 
 ---
 

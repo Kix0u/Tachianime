@@ -80,7 +80,9 @@ final class DalvikSession: @unchecked Sendable {
     private var host: DalvikShimHost?
     private var vm: DalvikVM?
     private var extractedAPK: ExtractedAPK?
-    private var inspectDexes: [(dex: OpaquePointer, data: Data)] = []
+    /// The C inspection parser keeps raw pointers into the DEX image, so each inspected
+    /// image lives in an owned buffer that is released with its parser handle.
+    private var inspectDexes: [(dex: OpaquePointer, buffer: UnsafeMutableRawPointer)] = []
     private var classes: [String: DalvikClassInfo] = [:]
     private var sourceRefs: [UInt32] = []
     private var sourceRef: UInt32 = 0
@@ -115,6 +117,7 @@ final class DalvikSession: @unchecked Sendable {
     deinit {
         for item in inspectDexes {
             dv_dex_free(item.dex)
+            item.buffer.deallocate()
         }
     }
 
@@ -144,6 +147,7 @@ final class DalvikSession: @unchecked Sendable {
         classes.removeAll()
         for item in inspectDexes {
             dv_dex_free(item.dex)
+            item.buffer.deallocate()
         }
         inspectDexes.removeAll()
         vm = nil
@@ -197,31 +201,36 @@ final class DalvikSession: @unchecked Sendable {
         installLanguageShims(registry: registry)
         installSourceShims(registry: registry, host: host)
         for file in extracted.dexFiles {
-            try vm.addDEX(file.data)
             let inspect = try Self.loadInspectDEX(file.data)
-            inspectDexes.append((inspect, file.data))
+            inspectDexes.append((inspect.dex, inspect.buffer))
+            try vm.addDEX(file.data)
         }
         indexClasses()
         try prepareSource()
     }
 
-    private static func loadInspectDEX(_ data: Data) throws -> OpaquePointer {
+    private static func loadInspectDEX(_ data: Data) throws -> (dex: OpaquePointer, buffer: UnsafeMutableRawPointer) {
+        let size = data.count
+        let byteCount = max(size, 1)
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: byteCount, alignment: MemoryLayout<UInt8>.alignment)
+        let bytes = buffer.bindMemory(to: UInt8.self, capacity: byteCount)
+        if size > 0 {
+            data.copyBytes(to: bytes, count: size)
+        }
         var dex: OpaquePointer?
         var errorBuffer = [CChar](repeating: 0, count: 512)
-        let status = data.withUnsafeBytes { raw -> Int32 in
-            let base = raw.bindMemory(to: UInt8.self).baseAddress
-            return errorBuffer.withUnsafeMutableBufferPointer { buffer in
-                dv_dex_load(base, data.count, &dex, buffer.baseAddress, buffer.count)
-            }
+        let status = errorBuffer.withUnsafeMutableBufferPointer { errorPointer -> Int32 in
+            dv_dex_load(UnsafePointer(bytes), size, &dex, errorPointer.baseAddress, errorPointer.count)
         }
         guard status == 0, let dex else {
+            buffer.deallocate()
             let text = errorBuffer.withUnsafeBufferPointer { pointer -> String in
                 guard let base = pointer.baseAddress else { return "" }
                 return String(cString: base)
             }
             throw DalvikError.invalidDEX(text.isEmpty ? "fichier DEX illisible." : text)
         }
-        return dex
+        return (dex, buffer)
     }
 
     // MARK: DEX inspection

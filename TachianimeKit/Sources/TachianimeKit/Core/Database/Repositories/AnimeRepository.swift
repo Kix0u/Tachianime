@@ -227,7 +227,7 @@ final class AnimeRepository: Sendable {
 
         // History (last seen date per anime)
         var lastSeenByAnime: [Int64: Int64] = [:]
-        let historyRows = try Row.fetchAll(db, sql: "SELECT episodeId, lastSeen FROM history")
+        let historyRows = try Row.fetchAll(db, sql: "SELECT episodeId, lastSeen FROM library_history")
         for row in historyRows {
             let episodeId: Int64 = row["episodeId"]
             let lastSeenMillis: Int64? = row["lastSeen"]

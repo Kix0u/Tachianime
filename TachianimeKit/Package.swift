@@ -32,7 +32,7 @@ let package = Package(
         // Alamofire 5.11+ manifests require swift-tools-version 6.4; 5.10.2 matches the CI toolchain.
         .package(url: "https://github.com/Alamofire/Alamofire.git", exact: "5.10.2"),
         .package(url: "https://github.com/krzyzanowskim/CryptoSwift.git", from: "1.8.0"),
-        .package(url: "https://github.com/jathu/UIImageColors.git", from: "2.0.0"),
+        .package(url: "https://github.com/jathu/UIImageColors.git", from: "2.2.0"),
         .package(url: "https://github.com/kishikawakatsumi/KeychainAccess.git", from: "4.2.0")
     ],
     targets: [

@@ -275,7 +275,17 @@ private func dvlHandleCharsKt(_ vm: DalvikVM, _ classDesc: String, _ method: Str
     let a = DVLSupport.stripDefaultTail(method, args)
     let value = a.first ?? .int32(0)
     let code = value.kind == DVKind.object ? DVLSupport.unboxInt(vm, value.ref) : value.intValue
-    let scalar = Character(dvlCharacterString(code))
+    let characterString = dvlCharacterString(code)
+    guard let scalar = characterString.first else {
+        switch base {
+        case "isDigit", "isLetter", "isLetterOrDigit", "isWhitespace", "isSpaceChar", "isUpperCase", "isLowerCase": return .bool(false)
+        case "digitToInt", "digitToIntOrNull":
+            if base == "digitToInt" { throw DalvikError.runtime("Caractère non numérique.") }
+            return .nullObject
+        case "toString", "uppercaseChar", "toUpperCase", "lowercaseChar", "toLowerCase": return .object(vm.newString(""))
+        default: return .int32(0)
+        }
+    }
     switch base {
     case "isDigit": return .bool(scalar.isNumber)
     case "isLetter": return .bool(scalar.isLetter)

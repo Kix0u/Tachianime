@@ -18,6 +18,8 @@ Package.resolved
 *.log
 Payload/
 *.ipa
+ipa-contents.txt
+.review_tmp/
 __pycache__/
 *.pyc
 

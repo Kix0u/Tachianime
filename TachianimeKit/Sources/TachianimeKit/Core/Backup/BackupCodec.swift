@@ -13,6 +13,9 @@ import SwiftProtobuf
 /// linker flag is required.
 enum BackupCodec {
     static let gzipMagic: [UInt8] = [0x1f, 0x8b]
+    /// Upper bound of the decompressed payload, so a hostile gzip header (ISIZE) cannot
+    /// request a multi-gigabyte allocation.
+    static let maxDecompressedBytes = 128 * 1024 * 1024
 
     // MARK: - Detection
 
@@ -64,6 +67,11 @@ enum BackupCodec {
             // Legacy backups only contain fields unknown to the modern root message.
             if let legacy = try? TachibkLegacyBackup(serializedBytes: raw), legacy.hasKnownContent {
                 return normalise(legacy)
+            }
+            // A real empty backup only carries the known `isLegacy` field. Any leftover
+            // unknown field means the payload is not a backup of this schema.
+            if !modern.unknownFields.data.isEmpty {
+                throw BackupError.invalidArchive
             }
             return modern
         }
@@ -136,6 +144,9 @@ enum BackupCodec {
         }
 
         let capacity = Int(expectedSize)
+        guard capacity <= maxDecompressedBytes else {
+            throw BackupError.invalidArchive
+        }
         var destination = Data(count: capacity)
         let decoded: Int = compressed.withUnsafeBufferPointer { source in
             destination.withUnsafeMutableBytes { target -> Int in

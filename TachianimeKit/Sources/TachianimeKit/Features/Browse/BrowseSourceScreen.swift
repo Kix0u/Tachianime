@@ -203,6 +203,7 @@ struct BrowseSourceScreen: View {
         }
         .sheet(isPresented: $showPreferences) {
             ExtensionPreferencesView(extensionId: extensionId, extensionName: record?.name ?? "Extension")
+                .environmentObject(env)
         }
         .alert("Enregistrer la recherche", isPresented: $showSaveSearch) {
             TextField("Nom de la recherche", text: $saveSearchName)
@@ -535,7 +536,8 @@ struct BrowseSourceScreen: View {
             return
         }
         let hasEnabledSource = record.sources.isEmpty || record.sources.contains {
-            BrowsePreferences.isSourceEnabled(extensionId: extensionId, sourceId: $0.id)
+            let sourceId = $0.id.isEmpty ? extensionId : $0.id
+            return BrowsePreferences.isSourceEnabled(extensionId: extensionId, sourceId: sourceId)
         }
         guard hasEnabledSource else {
             anime = []

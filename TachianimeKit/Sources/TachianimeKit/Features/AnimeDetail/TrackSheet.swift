@@ -35,6 +35,7 @@ private struct TrackSheetContent: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var library: LibraryStore
 
+    @EnvironmentObject private var env: AppEnvironment
     @Environment(\.dismiss) private var dismiss
     @State private var searchTarget: TrackSearchTarget?
     @State private var noticeMessage: String?
@@ -94,6 +95,7 @@ private struct TrackSheetContent: View {
                     noticeMessage = "Correspondance remplacée par « \(result.title) » sur \(target.tracker.displayName)."
                 }
             }
+            .environmentObject(env)
         }
     }
 

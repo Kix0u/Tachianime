@@ -54,6 +54,12 @@ static int cur_sleb(dex_cursor *c, int32_t *out) {
     for (int i = 0; i < 5; i++) {
         if (c->pos >= c->size) return 0;
         uint8_t b = c->data[c->pos++];
+        if (i == 4) {
+            if ((b & 0x80) != 0) return 0;
+            uint8_t upper = (uint8_t)(b & 0x70);
+            int negative = (b & 0x08) != 0;
+            if ((negative && upper != 0x70) || (!negative && upper != 0)) return 0;
+        }
         result |= (uint32_t)(b & 0x7f) << shift;
         shift += 7;
         if ((b & 0x80) == 0) {

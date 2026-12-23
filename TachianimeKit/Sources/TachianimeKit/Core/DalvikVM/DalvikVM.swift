@@ -144,7 +144,9 @@ final class DalvikVM: @unchecked Sendable {
     let handle: OpaquePointer
     let registry: DalvikShimRegistry
     private let lock = NSRecursiveLock()
-    private var dexHandles: [(dex: OpaquePointer, data: Data)] = []
+    /// The C parser keeps raw pointers into the DEX image, so every image lives in an
+    /// owned buffer that stays at a fixed address until the VM and the parser release it.
+    private var dexHandles: [(dex: OpaquePointer, buffer: UnsafeMutableRawPointer)] = []
     private var nativeObjects: [UInt32: AnyObject] = [:]
 
     init(registry: DalvikShimRegistry = DalvikShimRegistry()) throws {
@@ -172,6 +174,7 @@ final class DalvikVM: @unchecked Sendable {
         dv_vm_destroy(handle)
         for item in dexHandles {
             dv_dex_free(item.dex)
+            item.buffer.deallocate()
         }
     }
 
@@ -193,27 +196,33 @@ final class DalvikVM: @unchecked Sendable {
     // MARK: DEX loading
 
     func addDEX(_ data: Data) throws {
+        let size = data.count
+        let byteCount = max(size, 1)
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: byteCount, alignment: MemoryLayout<UInt8>.alignment)
+        let bytes = buffer.bindMemory(to: UInt8.self, capacity: byteCount)
+        if size > 0 {
+            data.copyBytes(to: bytes, count: size)
+        }
         var dex: OpaquePointer?
         var errorBuffer = [CChar](repeating: 0, count: 1024)
-        let status = data.withUnsafeBytes { raw -> Int32 in
-            let base = raw.bindMemory(to: UInt8.self).baseAddress
-            return errorBuffer.withUnsafeMutableBufferPointer { buffer in
-                dv_dex_load(base, data.count, &dex, buffer.baseAddress, buffer.count)
-            }
+        let status = errorBuffer.withUnsafeMutableBufferPointer { errorPointer -> Int32 in
+            dv_dex_load(UnsafePointer(bytes), size, &dex, errorPointer.baseAddress, errorPointer.count)
         }
         guard status == 0, let dex else {
+            buffer.deallocate()
             throw DalvikError.invalidDEX(Self.errorMessage(errorBuffer))
         }
         var addError = [CChar](repeating: 0, count: 1024)
-        let addStatus = addError.withUnsafeMutableBufferPointer { buffer in
-            dv_vm_add_dex(handle, dex, buffer.baseAddress, buffer.count)
+        let addStatus = addError.withUnsafeMutableBufferPointer { errorPointer in
+            dv_vm_add_dex(handle, dex, errorPointer.baseAddress, errorPointer.count)
         }
         guard addStatus == 0 else {
             dv_dex_free(dex)
+            buffer.deallocate()
             throw DalvikError.invalidDEX(Self.errorMessage(addError))
         }
         lock.lock()
-        dexHandles.append((dex, data))
+        dexHandles.append((dex, buffer))
         lock.unlock()
     }
 

@@ -153,7 +153,8 @@ CLASS_SPECS = [
          direct=["add", "fact", "useNative", "sumArray", "tryDiv", "returnString",
                  "<init>", "switchPacked", "switchSparse", "throwCatch", "rangeSum",
                  "filled", "longMath", "doubleMath", "castFail", "bumpCounter",
-                 "invokeInterface", "instanceValue", "cmpFloat", "cmpDouble"],
+                 "invokeInterface", "instanceValue", "cmpFloat", "cmpDouble",
+                 "negIntMin", "negLongMin"],
          virtual=["getX", "setX"],
          static_fields=["counter"], instance_fields=["x"]),
     dict(name="LBase;", super="Ljava/lang/Object;", flags=0x0001, interfaces=["LAdder;"],
@@ -192,6 +193,8 @@ METHOD_PROTOS = {
     ("LTest;", "castFail"): ("I", "I", ()),
     ("LTest;", "bumpCounter"): ("I", "I", ()),
     ("LTest;", "invokeInterface"): ("I", "I", ()),
+    ("LTest;", "negIntMin"): ("I", "I", ()),
+    ("LTest;", "negLongMin"): ("J", "J", ()),
     ("LBase;", "<init>"): ("V", "V", ()),
     ("LBase;", "value"): ("I", "I", ()),
     ("LBase;", "add"): ("III", "I", ("I", "I")),
@@ -441,6 +444,18 @@ def code_invoke_interface(idx, base_type, init_base, iface_add):
     return dict(regs=4, ins=0, units=units)
 
 
+def code_neg_int_min():
+    # const v0, 0x80000000 ; neg-int v0, v0 ; return v0
+    units = op31c(0x14, 0, 0x0000) + [0x8000] + [0x007B] + [0x000F]
+    return dict(regs=2, ins=0, units=units)
+
+
+def code_neg_long_min():
+    # const-wide v0, 0x8000000000000000 ; neg-long v0, v0 ; return-wide v0
+    units = const_wide_51l(0, 0x8000000000000000) + [0x007D] + [0x0010]
+    return dict(regs=2, ins=0, units=units)
+
+
 def code_ctor():
     return dict(regs=1, ins=1, units=[0x000E])
 
@@ -580,6 +595,8 @@ def build():
             midx[("LBase;", "<init>")],
             midx[("LAdder;", "add")],
         ),
+        ("LTest;", "negIntMin"): code_neg_int_min(),
+        ("LTest;", "negLongMin"): code_neg_long_min(),
         ("LBase;", "<init>"): code_ctor(),
         ("LBase;", "value"): code_base_value(),
         ("LBase;", "add"): code_base_add(),

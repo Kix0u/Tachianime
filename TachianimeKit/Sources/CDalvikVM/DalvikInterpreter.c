@@ -192,6 +192,7 @@ static int ic_uleb(interp_cursor *c, uint32_t *out) {
     for (int i = 0; i < 5; i++) {
         if (c->pos >= c->size) return 0;
         uint8_t b = c->data[c->pos++];
+        if (i == 4 && (b & 0xF0) != 0) return 0;
         result |= (uint32_t)(b & 0x7f) << shift;
         if ((b & 0x80) == 0) {
             *out = result;
@@ -209,6 +210,12 @@ static int ic_sleb(interp_cursor *c, int32_t *out) {
     for (int i = 0; i < 5; i++) {
         if (c->pos >= c->size) return 0;
         b = c->data[c->pos++];
+        if (i == 4) {
+            if ((b & 0x80) != 0) return 0;
+            uint8_t upper = (uint8_t)(b & 0x70);
+            int negative = (b & 0x08) != 0;
+            if ((negative && upper != 0x70) || (!negative && upper != 0)) return 0;
+        }
         result |= (uint32_t)(b & 0x7f) << shift;
         shift += 7;
         if ((b & 0x80) == 0) {
@@ -235,17 +242,19 @@ static int frame_handle_exception(iframe *f) {
         uint32_t start = ir_u4(try_item);
         uint16_t count = ir_u2(try_item + 4);
         uint16_t handler_off = ir_u2(try_item + 6);
-        if (f->pc < start || f->pc >= start + (uint32_t)count) continue;
-
+        if ((uint64_t)f->pc < (uint64_t)start ||
+            (uint64_t)f->pc >= (uint64_t)start + (uint64_t)count) continue;
+        size_t available = (size_t)(f->data_end - f->handlers_base);
+        if ((size_t)handler_off >= available) continue;
         const uint8_t *handler_ptr = f->handlers_base + handler_off;
-        if (handler_ptr < f->handlers_base || handler_ptr >= f->data_end) continue;
         interp_cursor cursor;
         cursor.data = handler_ptr;
         cursor.size = (size_t)(f->data_end - handler_ptr);
         cursor.pos = 0;
         int32_t size = 0;
         if (!ic_sleb(&cursor, &size)) continue;
-        uint32_t typed = (uint32_t)(size < 0 ? -size : size);
+        int64_t signed_size = (int64_t)size;
+        uint32_t typed = (uint32_t)(signed_size < 0 ? -signed_size : signed_size);
         if (typed > 4096) continue;
 
         int matched = 0;
@@ -430,9 +439,9 @@ static int exec_lit(iframe *f, int op, uint32_t dst, uint32_t src, int32_t lit) 
 
 static void exec_unary(iframe *f, uint8_t op, uint32_t dst, uint32_t src) {
     switch (op) {
-        case 0x7b: reg_set(f, dst, (uint32_t)(-(int32_t)reg_get(f, src))); break;
+        case 0x7b: reg_set(f, dst, (uint32_t)0 - reg_get(f, src)); break;
         case 0x7c: reg_set(f, dst, ~reg_get(f, src)); break;
-        case 0x7d: reg_set_wide(f, dst, (uint64_t)(-(int64_t)reg_get_wide(f, src))); break;
+        case 0x7d: reg_set_wide(f, dst, (uint64_t)0 - reg_get_wide(f, src)); break;
         case 0x7e: reg_set_wide(f, dst, ~reg_get_wide(f, src)); break;
         case 0x7f: reg_set_float(f, dst, -reg_get_float(f, src)); break;
         case 0x80: reg_set_double(f, dst, -reg_get_double(f, src)); break;
@@ -601,19 +610,20 @@ int vm_execute_method(dv_vm *vm, dv_dex *dex, const char *declaring_class,
         return vm_raise_message(vm, "Taille de cadre Dalvik invalide.");
     }
     const uint8_t *insns = code + 16;
-    const uint8_t *cursor = insns + (size_t)insns_size * 2;
+    uint64_t cursor_off = (uint64_t)code_off + 16 + (uint64_t)insns_size * 2;
     if (tries_size > 0 && (insns_size & 1)) {
-        cursor += 2;
+        cursor_off += 2;
     }
     const uint8_t *tries = NULL;
     if (tries_size > 0) {
-        if ((size_t)(cursor - dex->data) + (size_t)tries_size * 8 > dex->size) {
+        if (cursor_off > (uint64_t)dex->size ||
+            (uint64_t)tries_size * 8 > (uint64_t)dex->size - cursor_off) {
             return vm_raise_message(vm, "Table de gestion d'exceptions invalide.");
         }
-        tries = cursor;
-        cursor += (size_t)tries_size * 8;
+        tries = dex->data + (size_t)cursor_off;
+        cursor_off += (uint64_t)tries_size * 8;
     }
-    const uint8_t *handlers_base = cursor;
+    const uint8_t *handlers_base = dex->data + (size_t)cursor_off;
     const uint8_t *data_end = dex->data + dex->size;
 
     uint32_t *regs = (uint32_t *)calloc(registers_size ? registers_size : 1, sizeof(uint32_t));
@@ -1461,7 +1471,7 @@ int vm_execute_method(dv_vm *vm, dv_dex *dex, const char *declaring_class,
                 int range = (op >= 0x74);
                 int kind_code = range ? (int)(op - 0x74) : (int)(op - 0x6e);
                 /* 0 virtual, 1 super, 2 direct, 3 static, 4 interface */
-                uint32_t method_idx = insn_at(&f, cur + 1);
+                uint32_t invoke_method_idx = insn_at(&f, cur + 1);
                 uint32_t slots[256];
                 uint32_t count = 0;
                 if (range) {
@@ -1479,27 +1489,27 @@ int vm_execute_method(dv_vm *vm, dv_dex *dex, const char *declaring_class,
                     slots[4] = (unit >> 8) & 0xf;
                 }
                 next = cur + 3;
-                const char *mclass = dex_method_class_desc(f.dex, method_idx);
-                const char *mname = dex_method_name(f.dex, method_idx);
-                const char *msig = dex_method_signature(f.dex, method_idx);
-                uint32_t mproto = dex_method_proto_idx(f.dex, method_idx);
+                const char *mclass = dex_method_class_desc(f.dex, invoke_method_idx);
+                const char *mname = dex_method_name(f.dex, invoke_method_idx);
+                const char *msig = dex_method_signature(f.dex, invoke_method_idx);
+                uint32_t mproto = dex_method_proto_idx(f.dex, invoke_method_idx);
                 if (!mclass || !mname || !msig) RAISE_AND_MAYBE_CATCH("Methode Dalvik introuvable.");
-                int is_static = (kind_code == 3);
-                if (!is_static && count == 0) RAISE_AND_MAYBE_CATCH("Appel Dalvik sans recepteur.");
+                int invoke_is_static = (kind_code == 3);
+                if (!invoke_is_static && count == 0) RAISE_AND_MAYBE_CATCH("Appel Dalvik sans recepteur.");
                 int pcount = dex_proto_param_count(f.dex, mproto);
                 dv_value *call_args = NULL;
                 int call_argc = 0;
                 if (pcount > 0) {
                     call_args = (dv_value *)calloc((size_t)pcount, sizeof(dv_value));
                     if (!call_args) RAISE_AND_MAYBE_CATCH("OutOfMemoryError");
-                    if (decode_call_args(&f, mproto, slots, (int)count, is_static ? 0 : 1,
+                    if (decode_call_args(&f, mproto, slots, (int)count, invoke_is_static ? 0 : 1,
                                          call_args, &call_argc) != 0) {
                         free(call_args);
                         PROPAGATE_EXCEPTION();
                     }
                 }
-                uint32_t recv = is_static ? 0 : reg_get(&f, slots[0]);
-                if (!is_static && recv == 0) {
+                uint32_t recv = invoke_is_static ? 0 : reg_get(&f, slots[0]);
+                if (!invoke_is_static && recv == 0) {
                     free(call_args);
                     RAISE_AND_MAYBE_CATCH("NullPointerException");
                 }

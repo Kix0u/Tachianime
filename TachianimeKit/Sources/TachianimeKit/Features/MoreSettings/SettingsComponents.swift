@@ -1,6 +1,8 @@
 import SwiftUI
 
 /// Builds a two-way binding from a writable key path on `AppSettings`.
+/// `AppSettings` is main-actor isolated, so the helper is too; every call site is a SwiftUI view.
+@MainActor
 func tachiSettingsBinding<Value>(
     _ settings: AppSettings,
     _ keyPath: ReferenceWritableKeyPath<AppSettings, Value>

@@ -2,7 +2,7 @@ import Foundation
 import GRDB
 
 /// Mirrors the canonical library rows into the normalized GRDB tables (`animes`, `episodes`,
-/// `categories`, `animes_categories`, `history`, `tracks`, `extension_repos`,
+/// `categories`, `animes_categories`, `library_history`, `tracks`, `extension_repos`,
 /// `installed_extensions`, `merged_animes`, `saved_searches`).
 ///
 /// Called from `LibraryStore.reload()` after every library change. The reconciliation runs in a
@@ -304,10 +304,10 @@ enum LibraryProjection {
                 timeSeen: Int64(max(0, episode.lastPosition).rounded())
             )
         }
-        try db.execute(sql: "DELETE FROM history")
+        try db.execute(sql: "DELETE FROM library_history")
         for (episodeId, lastSeen) in historyLastSeen {
             try db.execute(
-                sql: "INSERT INTO history (episodeId, lastSeen, timeSeen) VALUES (?, ?, ?)",
+                sql: "INSERT INTO library_history (episodeId, lastSeen, timeSeen) VALUES (?, ?, ?)",
                 arguments: [episodeId, lastSeen, historyTimeSeen[episodeId] ?? 0]
             )
         }

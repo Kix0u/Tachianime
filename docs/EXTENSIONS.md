@@ -10,7 +10,7 @@ Tachianime exécute **directement les archives APK** publiées dans les dépôts
 URL de dépôt → index.min.json (cache SQLite + repli hors ligne)
   → téléchargement APK → extraction ZIP des classes.dex / classesN.dex, i18n et icône
   → analyse DEX → VM Dalvik C11 → shims natifs iOS
-  → sources, filtres, préférences → épisodes et flux vidéo → lecteur (AVPlayer / MPV)
+  → sources, filtres, préférences → épisodes et flux vidéo → lecteur (KSPlayer / AVPlayer)
 ```
 
 - **Démarrage vierge** : aucun dépôt ni extension n'est pré-enregistré dans l'application. L'utilisateur ajoute ses propres URLs de dépôts dans **Explorer → Extensions → Dépôts**.
@@ -138,7 +138,7 @@ Les shims sont enregistrés par `installPlatformShims(registry:host:)` (qui appe
 | `kotlin.*`, `kotlin.collections.*`, `kotlin.text.*`, `kotlin.ranges.*`, `kotlin.jvm.*` | `LangKotlinShims.swift`, `LangKotlinExtraShims.swift`, `LangCollectionShims.swift` | `Unit`, `Pair`, `Triple`, `Result`, séquences, `IntRange`/`LongRange`, `Regex`, fonctions d'extension `String`/`Collection`/`List` (`isNullOrBlank`, `trim`, `split`, `toIntOrNull`, `filter`, `map`, `firstOrNull`, `joinToString`, `plus`, `getOrElse`…), `Lazy`, types fonction `Function0`…`Function2`. |
 | Classes de source | `ExtensionSourceShims.swift` | `AnimeSource`, `AnimeHttpSource`, `ParsedAnimeHttpSource`, `ConfigurableAnimeSource`, `AnimeSourceFactory`, modèles de filtres, `AnimeFilterList`, `AnimesPage`, requêtes par défaut et hooks de recherche. |
 
-Les URL et en-têtes (Référent, User-Agent, cookies) issus des requêtes d'extension sont conservés dans les `VideoSource` renvoyés à l'interface et transmis au lecteur AVPlayer/MPV.
+Les URL et en-têtes (Référent, User-Agent, cookies) issus des requêtes d'extension sont conservés dans les `VideoSource` renvoyés à l'interface et transmis au lecteur KSPlayer/AVPlayer.
 
 ---
 

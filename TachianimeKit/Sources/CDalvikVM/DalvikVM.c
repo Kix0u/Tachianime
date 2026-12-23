@@ -258,19 +258,29 @@ static const char *array_class_for_kind(int32_t kind) {
 uint32_t vm_alloc_array(dv_vm *vm, const char *class_desc, int32_t kind, uint32_t length) {
     if (!vm) return 0;
     if (length > (uint32_t)(SIZE_MAX / sizeof(dv_value)) - 1) return 0;
+    size_t count = length ? (size_t)length : 1;
+    dv_value *elements = (dv_value *)calloc(count, sizeof(dv_value));
+    if (!elements) return 0;
+    uint8_t *bytes = NULL;
+    if (kind == DV_KIND_BYTE) {
+        bytes = (uint8_t *)calloc(count, 1);
+        if (!bytes) {
+            free(elements);
+            return 0;
+        }
+    }
     dv_obj *obj = alloc_obj(vm, class_desc ? class_desc : array_class_for_kind(kind), DV_OBJ_ARRAY);
-    if (!obj) return 0;
+    if (!obj) {
+        free(elements);
+        free(bytes);
+        return 0;
+    }
     obj->array_kind = kind;
     obj->array_len = length;
-    size_t count = length ? length : 1;
-    obj->elements = (dv_value *)calloc(count, sizeof(dv_value));
-    if (!obj->elements) return 0;
+    obj->elements = elements;
+    obj->bytes = bytes;
     for (uint32_t i = 0; i < length; i++) {
         obj->elements[i].kind = kind;
-    }
-    if (kind == DV_KIND_BYTE) {
-        obj->bytes = (uint8_t *)calloc(count, 1);
-        if (!obj->bytes) return 0;
     }
     return vm->heap_count;
 }

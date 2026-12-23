@@ -2,7 +2,7 @@ import Foundation
 import GRDB
 
 /// Persists the playback position in real time (legacy `episode` / `history` tables plus the
-/// normalized GRDB `episodes` / `history` tables), marks an episode as seen when the configured
+/// normalized GRDB `episodes` / `library_history` tables), marks an episode as seen when the configured
 /// threshold is crossed, lets `LibraryStore` queue the linked-tracker sync and removes a finished
 /// download when the matching option is enabled.
 ///
@@ -157,7 +157,7 @@ final class PlaybackProgressCoordinator {
 
         lastPersistDate = Date()
 
-        // Normalized GRDB tables (`episodes` and `history`).
+        // Normalized GRDB tables (`episodes` and `library_history`).
         guard let normalizedEpisodeID else { return }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let seconds = Int64(values.position.rounded())
@@ -186,11 +186,11 @@ final class PlaybackProgressCoordinator {
                 )
                 try db.execute(
                     sql: """
-                    INSERT INTO history (episodeId, lastSeen, timeSeen)
+                    INSERT INTO library_history (episodeId, lastSeen, timeSeen)
                     VALUES (?, ?, ?)
                     ON CONFLICT(episodeId) DO UPDATE SET
                         lastSeen = excluded.lastSeen,
-                        timeSeen = MAX(history.timeSeen, excluded.timeSeen)
+                        timeSeen = MAX(library_history.timeSeen, excluded.timeSeen)
                     """,
                     arguments: [normalizedEpisodeID, nowMs, timeSeenValue]
                 )
@@ -220,7 +220,7 @@ final class PlaybackProgressCoordinator {
                 let episodeID: Int64 = episodeRow["id"]
                 let timeSeen = try Int64.fetchOne(
                     db,
-                    sql: "SELECT timeSeen FROM history WHERE episodeId = ?",
+                    sql: "SELECT timeSeen FROM library_history WHERE episodeId = ?",
                     arguments: [episodeID]
                 ) ?? 0
                 return (episodeID, max(0, timeSeen))

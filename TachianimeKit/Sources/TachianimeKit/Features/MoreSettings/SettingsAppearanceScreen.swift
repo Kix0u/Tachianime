@@ -6,6 +6,13 @@ import SwiftUI
 struct SettingsAppearanceScreen: View {
     @EnvironmentObject private var env: AppEnvironment
 
+    // Shared with LibraryView and LibraryFilterSheet so the choice takes effect immediately.
+    @AppStorage(LibrarySettingsKey.displayMode) private var displayModeRaw = LibraryDisplayMode.compactGrid.rawValue
+    @AppStorage(LibrarySettingsKey.columnsPortrait) private var columnsPortrait = 3
+    @AppStorage(LibrarySettingsKey.columnsLandscape) private var columnsLandscape = 5
+    @AppStorage(LibrarySettingsKey.showCategoryTabs) private var showCategoryTabs = true
+    @AppStorage(LibrarySettingsKey.showItemCount) private var showItemCount = true
+
     private var settings: AppSettings { env.settings }
     private var accent: Color { Color(hex: settings.accentHex) }
 
@@ -110,32 +117,47 @@ struct SettingsAppearanceScreen: View {
 
     private var libraryDisplaySection: some View {
         Section {
-            Picker("Disposition de la bibliothèque", selection: tachiSettingsBinding(settings, \.libraryLayout)) {
-                ForEach(LibraryLayout.allCases) { layout in
-                    Label(layout.title, systemImage: layout.systemImage).tag(layout)
+            Picker("Disposition de la bibliothèque", selection: $displayModeRaw) {
+                ForEach(LibraryDisplayMode.allCases) { mode in
+                    Label(mode.title, systemImage: mode.systemImage).tag(mode.rawValue)
                 }
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Colonnes de la grille : \(settings.libraryColumns)")
-                    .font(.subheadline)
-                Picker("Colonnes de la grille", selection: tachiSettingsBinding(settings, \.libraryColumns)) {
-                    ForEach(2...4, id: \.self) { count in
-                        Text("\(count)").tag(count)
-                    }
+            Stepper(value: $columnsPortrait, in: LibraryPreferences.portraitColumnRange) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Colonnes en portrait : \(columnsPortrait)")
+                        .font(.subheadline)
+                    Text("De \(LibraryPreferences.portraitColumnRange.lowerBound) à \(LibraryPreferences.portraitColumnRange.upperBound) colonnes sur la grille.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
             }
-            .padding(.vertical, 2)
+
+            Stepper(value: $columnsLandscape, in: LibraryPreferences.landscapeColumnRange) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Colonnes en paysage : \(columnsLandscape)")
+                        .font(.subheadline)
+                    Text("De \(LibraryPreferences.landscapeColumnRange.lowerBound) à \(LibraryPreferences.landscapeColumnRange.upperBound) colonnes sur la grille.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
 
             TachiSettingsToggleRow(
-                title: "Afficher les badges",
-                subtitle: "Pastilles de non-lus, de téléchargements, de langue et de source sur les cartes.",
-                isOn: tachiSettingsBinding(settings, \.libraryShowBadges)
+                title: "Onglets de catégories",
+                subtitle: "Affiche la barre des catégories au-dessus de la bibliothèque.",
+                isOn: $showCategoryTabs
+            )
+
+            TachiSettingsToggleRow(
+                title: "Compteur d'éléments",
+                subtitle: "Affiche le nombre d'animés dans le titre et les onglets de catégories.",
+                isOn: $showItemCount
             )
         } header: {
             Text("Affichage de la bibliothèque")
+        } footer: {
+            TachiSettingsFootnote("La disposition, les colonnes et les onglets sont partagés avec la feuille « Filtres, tri et affichage » de la bibliothèque. Les badges individuels et les filtres s'y règlent aussi.")
         }
     }
 }

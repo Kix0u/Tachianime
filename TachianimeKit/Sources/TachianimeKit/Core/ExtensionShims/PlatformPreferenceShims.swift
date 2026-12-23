@@ -472,7 +472,10 @@ enum DalvikPreferencesSupport {
             }
             let fieldKey = key.isEmpty ? "info-\(counter)" : key
             counter += 1
-            let summary = child.summary.map { prefResolvedSummary(state: child, host: childHost ?? host, summary: $0) }
+            let summary = child.summary.map { raw -> String in
+                guard let resolvedHost = childHost ?? host else { return raw }
+                return prefResolvedSummary(state: child, host: resolvedHost, summary: raw)
+            }
             let trimmedSection = section?.trimmingCharacters(in: .whitespacesAndNewlines)
             let fieldSection = (trimmedSection?.isEmpty == false) ? trimmedSection : nil
             fields.append(ExtensionPreferenceField(

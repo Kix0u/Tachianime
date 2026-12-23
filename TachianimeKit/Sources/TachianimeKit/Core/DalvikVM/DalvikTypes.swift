@@ -102,11 +102,27 @@ struct DVValue: Equatable, Sendable {
     var isVoid: Bool { kind == DVKind.void }
     var isNullObject: Bool { kind == DVKind.object && ref == 0 }
 
+    /// Saturating float/double to Int32 conversion (never traps on NaN, infinity or overflow).
+    private static func safeInt32(_ value: Double) -> Int32 {
+        if value.isNaN { return 0 }
+        if value >= Double(Int32.max) { return Int32.max }
+        if value <= Double(Int32.min) { return Int32.min }
+        return Int32(value)
+    }
+
+    /// Saturating float/double to Int64 conversion (never traps on NaN, infinity or overflow).
+    private static func safeInt64(_ value: Double) -> Int64 {
+        if value.isNaN { return 0 }
+        if value >= 9_223_372_036_854_775_808.0 { return Int64.max }
+        if value <= -9_223_372_036_854_775_808.0 { return Int64.min }
+        return Int64(value)
+    }
+
     var intValue: Int32 {
         switch kind {
         case DVKind.long: return Int32(truncatingIfNeeded: j)
-        case DVKind.float: return Int32(f)
-        case DVKind.double: return Int32(d)
+        case DVKind.float: return Self.safeInt32(Double(f))
+        case DVKind.double: return Self.safeInt32(d)
         case DVKind.boolean, DVKind.byte, DVKind.char, DVKind.short, DVKind.int: return i
         case DVKind.object: return Int32(truncatingIfNeeded: ref)
         default: return i
@@ -116,8 +132,8 @@ struct DVValue: Equatable, Sendable {
     var longValue: Int64 {
         switch kind {
         case DVKind.long: return j
-        case DVKind.float: return Int64(f)
-        case DVKind.double: return Int64(d)
+        case DVKind.float: return Self.safeInt64(Double(f))
+        case DVKind.double: return Self.safeInt64(d)
         case DVKind.boolean, DVKind.byte, DVKind.char, DVKind.short, DVKind.int: return Int64(i)
         case DVKind.object: return Int64(ref)
         default: return j
@@ -295,12 +311,22 @@ final class DalvikPreferenceStore: @unchecked Sendable {
     }
 
     func long(_ key: String, default defaultValue: Int64 = 0) -> Int64 {
-        if let value = value(forKey: key) {
-            if let raw = value.intValue { return Int64(raw) }
-            if let raw = value.doubleValue { return Int64(raw) }
-            if let raw = value.stringValue, let parsed = Int64(raw) { return parsed }
+        guard let value = value(forKey: key) else { return defaultValue }
+        switch value {
+        case let .int(raw):
+            return Int64(raw)
+        case let .double(raw):
+            if raw.isNaN { return defaultValue }
+            if raw >= 9_223_372_036_854_775_808.0 { return Int64.max }
+            if raw <= -9_223_372_036_854_775_808.0 { return Int64.min }
+            return Int64(raw)
+        case let .string(raw):
+            return Int64(raw) ?? defaultValue
+        case let .bool(raw):
+            return raw ? 1 : 0
+        default:
+            return defaultValue
         }
-        return defaultValue
     }
 
     func float(_ key: String, default defaultValue: Float = 0) -> Float {

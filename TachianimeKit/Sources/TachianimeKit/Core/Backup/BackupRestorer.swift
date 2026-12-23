@@ -234,7 +234,7 @@ enum BackupRestorer {
                 lastFetched: nil,
                 malId: extras?.malId,
                 anilistId: extras?.anilistId,
-                customCoverURL: thumbnail.isEmpty ? nil : thumbnail
+                customCoverURL: manga.customThumbnailURL.isEmpty ? nil : manga.customThumbnailURL
             )
             payload.anime.append(anime)
 

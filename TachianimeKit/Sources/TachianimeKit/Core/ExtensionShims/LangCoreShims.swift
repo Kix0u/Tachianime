@@ -1063,10 +1063,10 @@ private func dvlHandleWrapper(_ vm: DalvikVM, _ classDesc: String, _ method: Str
         guard args.count >= 1 else { return .bool(false) }
         let scalarValue = args[0].kind == DVKind.object ? DVLSupport.unboxInt(vm, args[0].ref) : args[0].intValue
         let string = dvlCharScalar(scalarValue)
-        let character = Character(string)
+        guard let character = string.first else { return .bool(false) }
         if character.isWhitespace && method == "isSpace" { return .bool(true) }
         if character.unicodeScalars.count != 1 { return .bool(false) }
-        let scalar = character.unicodeScalars.first!
+        guard let scalar = character.unicodeScalars.first else { return .bool(false) }
         switch method {
         case "isDigit": return .bool(CharacterSet.decimalDigits.contains(scalar))
         case "isLetter": return .bool(character.isLetter)

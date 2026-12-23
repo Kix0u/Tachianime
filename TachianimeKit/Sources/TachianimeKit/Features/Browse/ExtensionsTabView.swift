@@ -238,6 +238,7 @@ struct ExtensionsTabView: View {
         }
         .sheet(item: $preferencesExtension) { ext in
             ExtensionPreferencesView(extensionId: ext.id, extensionName: ext.name)
+                .environmentObject(env)
         }
         .confirmationDialog(
             pendingUninstall.map { "Désinstaller « \($0.name) » ?" } ?? "Désinstaller l'extension ?",

@@ -84,7 +84,7 @@ int main(int argc, char **argv) {
     CHECK(dv_dex_class_count(dex) == 4, "four classes");
     CHECK(strcmp(dv_dex_class_descriptor(dex, 0), "LTest;") == 0, "class descriptor");
     CHECK(strcmp(dv_dex_class_super(dex, 0), "Ljava/lang/Object;") == 0, "superclass");
-    CHECK(dv_dex_class_method_count(dex, 0) == 22, "22 methods");
+    CHECK(dv_dex_class_method_count(dex, 0) == 24, "24 methods");
     CHECK(dv_dex_find_class(dex, "LTest;") == 0, "find class");
     CHECK(dv_dex_find_class(dex, "LMissing;") == -1, "missing class");
     CHECK(dv_dex_find_class(dex, "LBase;") == 1, "find LBase");
@@ -132,6 +132,29 @@ int main(int argc, char **argv) {
     args[0].i = 1; args[0].j = 1;
     args[1].i = 0; args[1].j = 0;
     CHECK(invoke_int(vm, "tryDiv", "(II)I", args, 2, &value) && value == -1, "tryDiv(1,0) caught -> -1");
+    args[0].i = INT32_MIN; args[0].j = INT32_MIN;
+    args[1].i = -1; args[1].j = -1;
+    CHECK(invoke_int(vm, "tryDiv", "(II)I", args, 2, &value) && value == INT32_MIN,
+          "tryDiv(INT32_MIN,-1) wraps -> INT32_MIN");
+    args[0].i = INT32_MIN; args[0].j = INT32_MIN;
+    args[1].i = 0; args[1].j = 0;
+    CHECK(invoke_int(vm, "tryDiv", "(II)I", args, 2, &value) && value == -1,
+          "tryDiv(INT32_MIN,0) caught -> -1");
+    args[0].i = 7; args[0].j = 7;
+    args[1].i = -2; args[1].j = -2;
+    CHECK(invoke_int(vm, "tryDiv", "(II)I", args, 2, &value) && value == -3,
+          "tryDiv(7,-2)=-3 (truncating division)");
+    CHECK(invoke_int(vm, "negIntMin", "()I", NULL, 0, &value) && value == INT32_MIN,
+          "neg-int INT32_MIN wraps");
+    {
+        dv_value out;
+        memset(&out, 0, sizeof(out));
+        char local_err[512];
+        rc = dv_vm_static_invoke(vm, "LTest;", "negLongMin", "()J", NULL, 0, &out,
+                                 local_err, sizeof(local_err));
+        CHECK(rc == 0 && out.kind == DV_KIND_LONG && out.j == INT64_MIN,
+              "neg-long INT64_MIN wraps");
+    }
 
     {
         dv_value out;

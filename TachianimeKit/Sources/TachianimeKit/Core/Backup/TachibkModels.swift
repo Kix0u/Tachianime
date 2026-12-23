@@ -183,8 +183,9 @@ struct TachibkLegacyBackup: SwiftProtobuf.Message, SwiftProtobuf._MessageImpleme
 
     var hasKnownContent: Bool {
         !backupManga.isEmpty || !backupCategories.isEmpty || !backupSources.isEmpty
-            || !backupPreferences.isEmpty || !backupExtensions.isEmpty || !backupExtensionRepo.isEmpty
-            || !backupSavedSearches.isEmpty || !backupFeeds.isEmpty
+            || !backupPreferences.isEmpty || !backupSourcePreferences.isEmpty
+            || !backupExtensions.isEmpty || !backupExtensionRepo.isEmpty
+            || !backupCustomButton.isEmpty || !backupSavedSearches.isEmpty || !backupFeeds.isEmpty
     }
 
     mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {

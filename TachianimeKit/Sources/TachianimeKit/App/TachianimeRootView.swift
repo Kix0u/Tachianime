@@ -58,6 +58,7 @@ public struct TachianimeRootView: View {
 
             if lock.isLocked {
                 AppLockScreen(lock: lock)
+                    .environmentObject(env)
                     .transition(.opacity)
                     .zIndex(2)
             }

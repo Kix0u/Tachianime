@@ -16,8 +16,8 @@ enum AniSkipError: LocalizedError {
 
 /// Fetches opening / ending / recap intervals from the public AniSkip API and resolves MAL identifiers.
 enum AniSkipService {
-    private static let primaryHost = "https://api.skip.times"
-    private static let mirrorHost = "https://api.aniskip.com"
+    private static let primaryHost = "https://api.aniskip.com"
+    private static let mirrorHost = "https://api.skip.times"
 
     private static let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
@@ -31,7 +31,7 @@ enum AniSkipService {
     }()
 
     /// Fetches skip times for one episode of a MAL anime.
-    /// The `api.skip.times` host is queried first; the historical `api.aniskip.com` host is used as a silent fallback.
+    /// The `api.aniskip.com` host is queried first; the alternative `api.skip.times` host is used as a silent fallback.
     static func fetchSkipTimes(malId: Int, episodeNumber: Double, episodeLength: Double = 0) async throws -> [SkipInterval] {
         guard malId > 0, episodeNumber >= 0, episodeNumber.isFinite else { return [] }
         do {
@@ -73,13 +73,15 @@ enum AniSkipService {
         if episodeNumber.rounded() == episodeNumber {
             episodeText = String(Int(episodeNumber))
         } else {
-            episodeText = String(format: "%.1f", episodeNumber)
+            episodeText = String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), episodeNumber)
         }
         var components = URLComponents(string: "\(host)/v2/skip-times/\(malId)/\(episodeText)")
         var queryItems: [URLQueryItem] = ["op", "ed", "mixed-op", "mixed-ed", "recap"].map {
             URLQueryItem(name: "types[]", value: $0)
         }
-        let length = episodeLength.isFinite && episodeLength > 0 ? String(format: "%.0f", episodeLength) : "0"
+        let length = episodeLength.isFinite && episodeLength > 0
+            ? String(format: "%.0f", locale: Locale(identifier: "en_US_POSIX"), episodeLength)
+            : "0"
         queryItems.append(URLQueryItem(name: "episodeLength", value: length))
         components?.queryItems = queryItems
         guard let url = components?.url else { throw AniSkipError.invalidURL }
