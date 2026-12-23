@@ -776,7 +776,7 @@ struct AnimeDetailView: View {
     private func syncEpisodesFromStore() {
         let currentMerged = env.library.mergedAnime(for: initialAnime.id)
         mergedSources = currentMerged
-        var all = env.library.episodes(for: initialAnime.id, includeMerged: false)
+        var all = env.library.episodes(for: anime, includeMerged: false)
         for secondary in currentMerged {
             all.append(contentsOf: env.library.episodes(for: secondary, includeMerged: false))
         }
