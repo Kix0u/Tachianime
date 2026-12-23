@@ -48,7 +48,7 @@ extension InstalledExtension: FetchableRecord, PersistableRecord {
         enabled = row["enabled"]
         sha256 = row["sha256"]
         let rawKind: String = row["kind"]
-        kind = ExtensionKind(rawValue: rawKind) ?? .javascript
+        kind = ExtensionKind(rawValue: rawKind) ?? .dalvikAPK
         packageName = row["packageName"]
         apkPath = row["apkPath"]
         versionCode = row["versionCode"]

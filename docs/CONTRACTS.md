@@ -1,6 +1,8 @@
 # Tachianime — Internal Build Contracts
 
 > Historical note: this document records the initial Phase 1 build contracts used to split the first implementation pass. The shipped code is the source of truth where behavior, file names, flags or APIs differ (for example local downloaded HLS playback now uses MPV, signing flags were cleaned up, and unused Info.plist keys were removed).
+>
+> **Étape 3 update (extensions and Explorer).** The JavaScript engine, the bundled demo repository and the script-based extension format were removed. Extensions are APK/DEX packages executed only by the native Dalvik engine (`TachianimeKit/Sources/CDalvikVM`, `Core/DalvikVM`, `Core/ExtensionShims`). The Extensions screen starts empty and the user adds repository URLs. The Explorer now provides `BrowseScreen` (Sources, Feed, Extensions, Migration), `BrowseSourceScreen`, `SourceFilterSheet`, `GlobalSearchScreen`, `FeedScreen`, `ExtensionDetailsScreen`, `ExtensionReposView` and `ExtensionPreferencesView`. Historical sections that mention JavaScript, demo extensions or bundled resources are kept only as context for the first pass.
 
 It defined the module boundaries between the parallel work streams of the first implementation pass.
 Everything lives in the single module `TachianimeKit` (`TachianimeKit/Sources/TachianimeKit`).
@@ -18,10 +20,10 @@ The app target only hosts `Tachianime/TachianimeApp.swift` and `TachianimeRootVi
 - **No stubs**: every function you declare must be fully implemented and connected. No `TODO`, no `fatalError("not implemented")`, no empty view bodies.
 - **Shared files are frozen**: do not edit `Core/Models/*`, `Core/Settings/AppSettings.swift`, `Core/App/AppEnvironment.swift`, `Package.swift`, `project.yml`, `.github/workflows/*`, `Tachianime/TachianimeApp.swift` unless your assignment explicitly owns them. Do not redefine any type that already exists in `Core/Models`.
 - **File ownership**: only create/edit files inside the folders assigned to you. Other agents work concurrently in the same workspace.
-- **Dependencies available** (already in `Package.swift`): `GRDB` (`GRDB.swift`), `Nuke` + `NukeUI`, `SwiftSoup`, `ZIPFoundation`, `MPVKit` (C module is `Libmpv`; write `import Libmpv`). System frameworks: SwiftUI, UIKit, AVFoundation, AVKit, WebKit, JavaScriptCore, CryptoKit, Security, BackgroundTasks, CoreImage, Charts, PhotosUI, UniformTypeIdentifiers, MediaPlayer.
-- **Resources**: only `Bundle.module` (SPM resource bundle) exists. Extension demo files live in `TachianimeKit/Sources/TachianimeKit/Resources/ExtensionRepo/`. The app target asset catalog only contains `AppIcon`, `AccentColor`, `LaunchBackground`.
+- **Dependencies available** (already in `Package.swift`): `GRDB` (`GRDB.swift`), `Nuke` + `NukeUI`, `SwiftSoup`, `Kanna`, `ZIPFoundation`, `Alamofire`, `CryptoSwift`, `MPVKit` (C module is `Libmpv`; write `import Libmpv`). System frameworks: SwiftUI, UIKit, AVFoundation, AVKit, WebKit, CryptoKit, Security, BackgroundTasks, CoreImage, Charts, PhotosUI, UniformTypeIdentifiers, MediaPlayer. No JavaScript engine is used.
+- **Resources**: no bundled extension repository and no demo extension exist. The app target asset catalog only contains `AppIcon`, `AccentColor`, `LaunchBackground`.
 - **Networking**: use `URLSession` with explicit timeouts. The app has no backend; all content comes from extensions or public APIs (AniList GraphQL, Jikan, AniSkip, tracker APIs).
-- **No local Swift compiler exists in this environment.** Be exact with signatures and imports. Validate JS with `node --check`, JSON with `python3 -m json.tool`, YAML with Python if available.
+- **No local Swift compiler exists in this environment.** Be exact with signatures and imports. Validate JSON with `python3 -m json.tool`, C self-tests with `cc`, and the whole repository with `python3 tools/validate_repo.py`.
 
 ## Shared types already written (read them before coding)
 
@@ -206,95 +208,19 @@ Behavior details:
 - `recomputeStatistics`: as described in `WatchStatistics` — totalWatchTime = sum over episodes with progress/seen of `min(duration > 0 ? duration : watched, watched)` where `watched = seen ? (duration > 0 ? duration : lastPosition) : lastPosition`; episodesWatched = seen count; animeCompleted = library entries with totalEpisodes > 0 and unreadCount == 0; animeInLibrary = entries.count; downloadedEpisodes; genreBreakdown from library anime genres; scoreBreakdown from tracker link scores normalized to /10 in buckets "Non noté", "0–4", "5–6", "7–8", "9–10"; monthlyActivity for the last 6 months from history (episodes count, seconds = min(position, duration) when duration > 0 else position).
 - All non-throwing mutators use `try?` internally and reload.
 
-## Stream 3 — Extension engine & demo extensions (`Core/Extensions/`, `Resources/ExtensionRepo/`, `docs/EXTENSIONS.md`)
+## Stream 3 — Extension engine & Explorer (`Core/Extensions/`, `Core/DalvikVM/`, `Core/ExtensionShims/`, `CDalvikVM/`, `Features/Browse/`, `docs/EXTENSIONS.md`)
 
-Owns: `Core/Extensions/ExtensionManager.swift`, `Core/Extensions/ExtensionRuntime.swift`, `Core/Extensions/HTMLBridge.swift`, `Core/Extensions/HeadlessWebView.swift`, `Core/Extensions/ExtensionRepositoryService.swift`, `Core/Extensions/RecommendationsService.swift`, `Resources/ExtensionRepo/index.min.json`, `Resources/ExtensionRepo/openarchive.js`, `Resources/ExtensionRepo/blenderopen.js`, `docs/EXTENSIONS.md`.
+> **État après l'étape 3** : ce contrat remplace l'ancien moteur JavaScript et les extensions de démonstration embarquées. Le code livré fait foi.
 
-### `ExtensionManager` (exact API consumed by UI and LibraryStore)
-
-```swift
-@MainActor
-final class ExtensionManager: ObservableObject {
-    @Published private(set) var installed: [InstalledExtension] = []
-    @Published private(set) var repositories: [RepositoryRecord] = []
-    @Published private(set) var repositoryIndexes: [String: RepositoryIndex] = [:]
-    @Published private(set) var busyExtensionIds: Set<String> = []
-    @Published var lastError: String?
-
-    static let bundledRepositoryURL = "bundled://tachianime-demo-repo"
-
-    let database: AppDatabase
-    let settings: AppSettings
-
-    init(database: AppDatabase, settings: AppSettings)
-
-    func bootstrap() async                               // register bundled repo (once), load index from Bundle.module, auto-install bundled demo extensions if never installed, reload
-    func reload()
-    var enabledExtensions: [InstalledExtension] { get }
-    func extensionRecord(id: String) -> InstalledExtension?
-
-    func addRepository(urlString: String) async throws -> RepositoryIndex
-    func refreshRepository(url: String) async throws -> RepositoryIndex
-    func refreshAllRepositories() async
-    func removeRepository(url: String) throws            // removes repo row + its index; keeps installed extensions
-    func extensionsAvailable(in repositoryURL: String) -> [RepositoryExtension]
-    func install(extension ext: RepositoryExtension, repositoryURL: String) async throws -> InstalledExtension
-    func installBundledExtensionsIfNeeded() async -> Int
-    func updateExtension(id: String) async throws -> InstalledExtension?
-    func uninstall(id: String) throws
-    func setEnabled(id: String, enabled: Bool) throws
-    func installScript(fromRemoteURL urlString: String) async throws -> InstalledExtension
-    func filters(for extensionId: String) -> [FilterDefinition]
-
-    func popular(extensionId: String, page: Int = 1) async throws -> AnimePage
-    func latest(extensionId: String, page: Int = 1) async throws -> AnimePage
-    func search(extensionId: String, query: String, filters: [String: String] = [:], page: Int = 1) async throws -> AnimePage
-    func details(for anime: Anime) async throws -> Anime
-    func episodes(for anime: Anime) async throws -> [EpisodeDTO]
-    func videos(for episode: Episode, anime: Anime) async throws -> [VideoSource]
-    func sourceRecommendations(for anime: Anime) async -> [Anime]
-
-    func globalSearch(query: String, filtersByExtension: [String: [String: String]] = [:]) async -> [GlobalSearchGroup]
-    func communityRecommendations(for anime: Anime) async -> [RecommendationItem]
-    func allRecommendations(for anime: Anime) async -> [RecommendationItem]
-    func feedSections() async -> [FeedSection]
-
-    func savedSearches() -> [SavedSearch]
-    @discardableResult func saveSearch(name: String, extensionId: String, query: String, filters: [String: String]) throws -> SavedSearch
-    func deleteSavedSearch(id: Int64) throws
-
-    func invalidateRuntime(for extensionId: String)
-    func clearAllCaches()
-}
-```
-
-- **Repository format** (`index.min.json`): `{ "name": String, "version": Int, "extensions": [ { "id", "name", "version", "lang", "nsfw", "icon", "summary", "script", "sha256"? } ] }`. `script` is relative to the index URL or absolute; for the bundled repository use `"bundled://openarchive.js"` / `"bundled://blenderopen.js"`. `install` resolves the URL, downloads code (URLSession, 30 s timeout), checks SHA-256 when present, validates it through the runtime, stores in DB. `addRepository(urlString:)` fetches + parses the index and stores the repository row.
-- **Bundled repo**: `bootstrap()` registers `bundledRepositoryURL`, loads `ExtensionRepo/index.min.json` from `Bundle.module`, maps `bundled://<file>` to bundled files, auto-installs the two demo extensions when `installed` is empty (and the repo index has entries). `updateExtension` re-downloads script and updates version/code.
-- **Runtime**: JavaScriptCore on a dedicated background serial queue per extension (never execute JS on the main thread). Bridge API exposed to JS exactly as documented in `docs/EXTENSIONS.md`:
-  - `http.get(url, options?)` / `http.post(url, body, options?)` returning `{ status, url, headers, body }`; add JS helper functions `http.getJSON(url, options?)` and `http.postJSON(url, body, options?)`. Network calls are synchronous from JS's point of view (block the JS queue thread, not the main thread) and support custom headers, redirects, 30 s default timeout.
-  - `html.parse(html, baseUrl?)` returning a SwiftSoup-backed DOM wrapper with `select(css)`, `selectFirst(css)`, `text()`, `ownText()`, `html()`, `attr(name)`, `hasAttr(name)`, `hasClass(name)`.
-  - `webview.solve(url, options?)` (and alias `webview.get`) using a hidden `WKWebView` on the main actor: load URL, optional headers/user-agent, wait for Cloudflare/interstitial challenges to clear (detect title/URL markers such as "just a moment", "checking your browser", `cf-chl`, `__cf_chl`), poll every 1–1.5 s, up to `options.timeout` (default 45 s), then return `{ url, html, cookies, userAgent }`. Cookies come from `WKWebsiteDataStore.default().httpCookieStore` as `"name=value; ..."`. Must reuse a shared data store so solved cookies are automatically sent by later `http.*` calls. Screenshot not needed.
-  - `crypto.md5(input)`, `crypto.sha1(input)`, `crypto.sha256(input)`, `crypto.base64Encode(input)`, `crypto.base64Decode(input)`, `crypto.hmacSHA256(input, key)`.
-  - `preferences.get(key, defaultValue?)`, `preferences.set(key, value)`, `preferences.remove(key)`, `preferences.all()`, `preferences.clear()` persisted through `database` extension preferences.
-  - `utils.log(...)`, `utils.now()`, `utils.joinUrl(base, part)`, `utils.decodeEntities(str)`, `utils.parseM3U8(text)` (optional helper in JS bootstrap).
-- Extension script contract: script registers a definition with `registerExtension({ id, name, version, lang, baseUrl, supportsLatest, filters, popular(page), latest(page), search(query, filters, page), details(anime), episodes(anime), videos(episode), recommendations?(anime) })`. Functions are synchronous (host bridge calls return values directly). Results:
-  - `popular/latest/search` → `{ anime: [ { url, title, thumbnail?, banner?, description?, genres?, status?, studio?, year?, alternativeTitles?, malId?, anilistId? } ], hasNextPage }`
-  - `details(anime)` → one anime object (same fields, `url` of the anime)
-  - `episodes(anime)` → `[ { url, number?, title?, scanlator?, dateUpload?, thumbnail?, filler? } ]`
-  - `videos(episode)` → `[ { url, quality?, server?, type?, headers?, subtitles?: [ { url, lang?, label?, format? } ] } ]`
-  - `recommendations(anime)` → `[ anime objects ]`
-- `details(for:)` maps DTO → `Anime` with the same id/sourceId/url as the input, merging new fields. `sourceRecommendations` returns `[Anime]` mapped with sourceId. `videos(for:)` calls with `{ url: episode.url, number: episode.number, title: episode.title, animeUrl: anime.url }`, validates URLs (`http`/`https` only), throws `ExtensionError.runtime` if empty. Use `episode.sourceId` to resolve the extension.
-- `globalSearch`: query all enabled extensions (skip bundled NSFW if `settings.nsfwHidden` and extension.nsfw), keep installed order, run concurrently with `withTaskGroup` (the runtime calls are async), collect errors in `GlobalSearchGroup.errorMessage`.
-- `feedSections`: one section per saved search ("name"), plus "Dernières sorties" for each enabled extension with `supportsLatest` (skip duplicates: if a saved search exists for an extension with empty query and no filters, use only it). Build sections concurrently; errors captured per section.
-- `communityRecommendations(for:)`: AniList GraphQL (public, no auth) — find media by `anime.anilistId`, else `anime.malId` (`idMal`), else search by title; fetch `recommendations { nodes { mediaRecommendation { id title { romaji english } coverImage { large } } } }` (limit 12). MAL recommendations via Jikan v4: `https://api.jikan.moe/v4/anime/{malId}/recommendations` (limit 12, map entry title/images). Map to `RecommendationItem` with `.anilist` / `.myanimelist` origins. Ignore failures (return []).
-- `allRecommendations`: run source + community concurrently, source first.
-- Error handling: wrap JS exceptions in `ExtensionError.runtime`, network errors in `.network`; never crash.
-- `filters(for:)`: cached `[FilterDefinition]` read from the runtime definition (populate on install/bootstrap; return [] on failure).
-- `installScript(fromRemoteURL:)`: fetch JS; run in runtime to read `{ id, name, version, lang, supportsLatest }`; reject if `id` missing.
-- Demo extensions (must actually work with the API and be verifiable with curl):
-  1. **Open Toon Archive** (`id: "openarchive"`, lang `"en"`): archive.org public-domain animation. Use `https://archive.org/advancedsearch.php?q=...&fl[]=identifier&fl[]=title&fl[]=description&fl[]=year&fl[]=subject&fl[]=downloads&sort[]=downloads+desc&rows=24&page=N&output=json`; query base: `mediatype:movies AND (collection:animationandcartoons OR collection:classic_cartoons OR collection:short_films) AND -collection:television`; latest sort `publicdate desc`; search adds `AND (title:(query) OR description:(query))`; filters: genre (Cartoons/Animation/Public domain), year era maybe. Details: metadata API `https://archive.org/metadata/{identifier}` → description, subject/genre, year/date, studio/creator. Episodes: files ending `.mp4`, `.m4v`, `.webm`, `.mkv`, `.ogv` (exclude `.ia.mp4` duplicates and files < 1 MB when size is present; if several derived versions of the same video, list e.g. up to 6 playable video files as episodes ordered by size ascending, title from file name; or treat each video file as an episode). Videos: `https://archive.org/download/{identifier}/{urlencoded file name}` with `type` mp4/webm/mkv/ogv, headers `{ "Referer": "https://archive.org/" }`; subtitles from `.srt`/`.vtt` files if any. Verified examples: `ElephantsDream` (`ed_hd.mp4` 67 MB, `ed_1024_512kb.mp4` 47 MB), `Sintel` (`sintel-2048-stereo.mp4`, `sintel-2048-stereo_512kb.mp4`), `Popeye_forPresident` (`Popeye_forPresident_512kb.mp4`).
-  2. **Blender Open Movies** (`id: "blenderopen"`, lang `"en"`): static curated catalog (6–8 open films: Elephants Dream, Sintel, Tears of Steel, Big Buck Bunny, Cosmos Laundromat, Spring, Charge, Coffee Run). Every entry must have a verified playable URL (archive.org copies work well: `ElephantsDream`, `Sintel`, and other archive items if present; plus HLS demo `https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8` for Big Buck Bunny and Sintel trailer MP4s `https://download.blender.org/durian/trailer/sintel_trailer-720p.mp4` / `-1080p.mp4` verified). Support search, filters (genre/format), `details`, one or more episodes per film, multiple qualities/servers, and an `.m3u8` HLS source at least once. No external JS libraries.
-- `docs/EXTENSIONS.md` (French): full guide — repository index format, script lifecycle, every bridge function with examples, return schema, installation from URL, security notes, how to author/test an extension. Must match the implemented API exactly.
+- **Moteur unique Dalvik** : `ExtensionManager` (façade `@MainActor`) → `ExtensionRuntime` (façade Dalvik) → `DalvikRuntime` / `DalvikSession` (session par extension, file série) → `DalvikVM` (wrapper Swift) → `CDalvikVM` (C11 : `DexParser`, `DalvikVM`, `DalvikInterpreter`). Aucun moteur JavaScript, aucun `JSContext`, aucune ressource `index.min.json` dans le bundle.
+- **API `ExtensionManager`** : `installed`, `enabledExtensions`, `repositories`, `repositoryIndexes`, `repositoryIndex(for:)`, `busyExtensionIds`, `lastError`, `availableUpdates: [ExtensionUpdate]`, `updateAllExtensions() async -> Int`, `addRepository(urlString:) async throws -> RepositoryIndex`, `refreshRepository(url:)`, `refreshAllRepositories()`, `removeRepository(url:)`, `extensionsAvailable(in:)`, `availableExtensions()`, `install(extension:repositoryURL:) async throws -> InstalledExtension`, `updateExtension(id:)`, `uninstall(id:)`, `setEnabled(id:enabled:)`, `metadata(for:)`, `filters(for:)`, `popular/latest/search/details/episodes/videos`, `globalSearch(query:filtersByExtension:extensionIds:)`, `feedSections()`, `savedSearches()`, `saveSearch(name:extensionId:query:filters:)`, `deleteSavedSearch(id:)`, `preferenceFields(for:)`, `storedPreferences(for:)`, `setPreference(extensionId:key:value:)`, `clearCookies()`, `reload()`, `bootstrap()`.
+- **Démarrage vierge** : `bootstrap()` ne crée aucun dépôt ; il purge les anciens dépôts embarqués et recharge les dépôts ajoutés par l'utilisateur. L'onglet Extensions affiche un état vide avec « Ajouter un dépôt ».
+- **Dépôts** : `index.min.json` au format tableau (`pkg`, `apk`, `version`, `code`, `lang`, `nsfw`, `sources[]`) ou objet (`extensions[]`). Cache SQLite `repositoryIndex` + repli hors ligne. Installation : téléchargement APK, SHA-256 facultatif, validation DEX/source en session temporaire, stockage `Application Support/Tachianime/Extensions/<id>/<version>.apk`.
+- **Filtres** : `getFilterList()` → `[FilterDefinition]` (header, separator, group, select, text, checkbox, triState, sort, multiSelect, autoComplete) avec valeurs `f0`, `f1`… ; feuille `SourceFilterSheet` (alias `S6FilterSheet`).
+- **Préférences** : `setupPreferenceScreen(...)` → `ExtensionPreferenceField` (section, kind `text`/`secureText`/`toggle`/`list`/`multiSelect`/`info`) ; `ExtensionPreferencesView` ; persistance `DalvikPreferenceStore` (UserDefaults `app.tachianime.extension.<pkgName>` + miroir SQLite).
+- **WebView / Cloudflare** : résolution silencieuse `HeadlessWebViewSolver`/`PlatformWebSupport`, puis feuille interactive `ExtensionWebViewSheet` via `WebViewBridgeController.shared` si défi persistant ; synchronisation des cookies et du User-Agent vers `HTTPCookieStorage` et `PlatformCookieStore` ; `.presentsExtensionWebView()` attaché dans `TachianimeRootView`.
+- **Explorer** : `BrowseScreen` (Sources, Flux, Extensions, Migration), `SourcesTabView`, `ExtensionsTabView`, `ExtensionReposView`, `ExtensionDetailsScreen`, `MigrationSourcesTabView`, `BrowseSourceScreen`, `GlobalSearchScreen`, `FeedScreen`, `BrowsePreferences` ; les enveloppes `BrowseHomeView`, `ExtensionStoreView`, `ExtensionBrowseView`, `S6FilterSheet`, `GlobalSearchView`, `FeedView` restent compatibles.
+- **Documentation** : `docs/EXTENSIONS.md` décrit le format des dépôts, le moteur, les shims, les filtres, les préférences et le dépannage.
 
 ## Stream 4 — Player (`Core/Player/`, `Features/Player/`)
 
@@ -424,11 +350,12 @@ struct TrackingSheetView: View { init(anime: Anime) }
 struct BackupView: View { init() }
 ```
 
-- **BrowseHomeView** (tab "Explorer"): header search button/field that pushes `GlobalSearchView()`; installed extensions grid/list (cover icon/initials, name, lang, NSFW badge, enabled state, error if runtime invalid) → pushes `ExtensionBrowseView(extensionId:)`; toolbar buttons: "Extensions" (`ExtensionStoreView`) and "Dépôts" (inside store). Pull to refresh. If no extensions installed, show onboarding pointing to the store (bootstrap normally auto-installs the demo extensions). NSFW extensions hidden when `settings.nsfwHidden`.
-- **ExtensionBrowseView**: source header with filters button (sheet with `env.extensions.filters(for:)` rendered as segmented pickers / text fields / toggles / tri-state menus; reset/apply) and search bar; segmented mode picker Populaires / Derniers ajouts (only if the extension supports latest; `filters` can't tell supportsLatest — just always show both; if `latest` throws, show error) / Recherche; infinite scroll pagination (`page += 1` while `hasNextPage`); grid of `Anime` cards (cover, title, badges) → `AnimeDetailView(anime:)`; "Enregistrer la recherche" button (sheet asking for a name → `env.extensions.saveSearch(name:extensionId:query:filters:)`) when a query or filters are active. Empty and error states with retry.
-- **GlobalSearchView**: search bar; on submit runs `await env.extensions.globalSearch(query: query, filtersByExtension:)`; results as sections per extension (source name header, horizontal scroll or grid of cards → `AnimeDetailView(anime:)`); show per-extension error messages; initialQuery/initialGenre auto-run on appear; loading state; empty state. Optional filter by genre query prefix (if `initialGenre` and empty query, query = genre).
-- **ExtensionStoreView**: sections: "Dépôts" (bundled demo repo read-only + added repos via URL; add repo sheet with URL text field → `env.extensions.addRepository(urlString:)`; refresh/remove context menu), and under each repository its available extensions with name, version, lang, summary, NSFW badge, and Install / Update / Installed state; "Installées" section with enabled toggle, uninstall (confirmation), update button; "Installer depuis une URL de script" option (uses `installScript(fromRemoteURL:)`). Error alerts from thrown errors.
-- **FeedView** (tab "Feed"): sections from `await env.extensions.feedSections()`; each section shows title + extension name and a horizontal shelf of anime cards; pull to refresh; toolbar button to manage saved searches (list with delete via `env.extensions.deleteSavedSearch(id:)`, and link "Ajouter une recherche depuis une extension"). Each card → `AnimeDetailView(anime:)`. Last refreshed timestamp. Auto-refresh on appear if `settings.feedAutoRefresh`.
+- **Étape 3 (état livré)** : ces contrats historiques sont remplacés par l'écran Explorer complet décrit ci-dessus et dans `docs/ARCHITECTURE.md` :
+  - `BrowseHomeView` → `BrowseScreen` (onglets Sources, Flux, Extensions, Migration, recherche globale en haut à droite, actualisation) ; sources épinglées, groupées par langue, filtre de langues, bouton « Derniers ».
+  - `ExtensionStoreView` → `ExtensionsTabView` (démarrage vierge, dépôts via `ExtensionReposView`, mises à jour disponibles + « Tout mettre à jour », installées, catalogue par langue avec installation en un clic) et `ExtensionDetailsScreen` (préférences, WebView, cookies, incognito, sources activables, désinstallation, copie de débogage).
+  - `ExtensionBrowseView` → `BrowseSourceScreen(extensionId:initialMode:)` (Populaires / Derniers / Recherche, grille compacte / grille confortable / liste, badge bibliothèque, appui long pour ajouter/retirer, pagination, filtres dynamiques via `SourceFilterSheet`, recherches sauvegardées, WebView).
+  - `GlobalSearchView` → `GlobalSearchScreen` (carrousels par source, compteurs, chips Toutes / Épinglées / Avec résultats uniquement).
+  - `FeedView` → `FeedScreen` (recherches sauvegardées et dernières sorties agrégées, filtre par source, pull-to-refresh).
 - **DownloadsView** (tab "Téléchargements"): storage header (total bytes used; count active/completed); filter picker (Tous, En cours, Terminés); list of `DownloadItem`s: cover placeholder/initials, anime title, episode label, quality/server, progress bar with percentage and bytes, status badge; buttons: pause/resume/cancel/retry/remove(confirm, deletes file); completed item tap plays local file via `PlayerScreen` (resolve `Anime` with `env.library.anime(id:)` fallback from item fields, `Episode` via `env.library.episode(id:)` fallback constructed with `url = item.id` suffix? Use stored episode if available; else construct `Episode(animeId: item.animeId, sourceId: item.sourceId, url: item.remoteURL, number: item.episodeNumber, title: item.episodeTitle)` — the player checks `env.downloads.localURL(for: episode)` by episode id, which matches `item.id == episodeId`). Swipe actions. Empty state explains downloading from an anime's episode list. React to `.tachianimeDownloadsDidChange` and observe `env.downloads.items`.
 - **HistoryView**: list of `env.library.history` grouped by day (Aujourd'hui, Hier, date), each row: thumbnail, anime title, episode label, time, progress bar if partially watched, "Reprendre" tap → resolve anime (`env.library.anime(id:) ?? placeholder Anime(sourceId: entry.sourceId, url: entry.animeId, title: entry.animeTitle, thumbnail: entry.thumbnail)`) and episode (`env.library.episode(id: entry.episodeId)`; if nil, alert that the episode is no longer available / fallback using url parsed from id after first "|"), then present `PlayerScreen` with `.fullScreenCover(item:)`. Swipe delete → `env.library.deleteHistoryEntry(id:)`; toolbar "Effacer" (confirm) → `clearHistory()`. Link to `StatisticsView`.
 - **StatisticsView**: cards for total watch time (formatted "X h Y min"), episodes watched, anime completed, anime in library, downloaded episodes; Swift Charts (`import Charts`): bar chart of genre breakdown (top 8), monthly activity (last 6 months, episodes and hours), score distribution. Uses `env.library.statistics` and `recomputeStatistics()` on appear. Empty state when no data.
@@ -574,7 +501,7 @@ final class BackupService: ObservableObject {
 }
 ```
 
-- `exportBackup`: payload = `try database.snapshotForBackup()`, then `payload.settings = settings.allValues()`, `createdAt = now`, app version from `Bundle.main` fallback "1.0.0". JSON file named `Tachianime-YYYYMMDD-HHmmss.tachibackup.json` written to `FileManager.default.temporaryDirectory.appendingPathComponent("TachianimeBackups", isDirectory: true)`. ZIP: archive `backup.json` + `extensions/<id>.js` (extension code) + `manifest.json` (formatVersion, createdAt, appVersion, counts) using `ZIPFoundation`'s `Archive(url:accessMode:.create)` + `addEntry(with:type:uncompressedSize:provider:)` (or temp directory + `FileManager.zipItem`). Filename `Tachianime-YYYYMMDD-HHmmss.tachibackup.zip`. Use ISO8601 date encoding (`JSONEncoder.dateEncodingStrategy = .iso8601`) for `backup.json`; decoder `.iso8601` on import. Note `BackupPayload` decode uses flexibleDate for createdAt but remaining Date fields use decoder strategy — use `.iso8601` consistently.
+- `exportBackup`: payload = `try database.snapshotForBackup()`, then `payload.settings = settings.allValues()`, `createdAt = now`, app version from `Bundle.main` fallback "1.0.0". JSON file named `Tachianime-YYYYMMDD-HHmmss.tachibackup.json` written to `FileManager.default.temporaryDirectory.appendingPathComponent("TachianimeBackups", isDirectory: true)`. ZIP: archive `backup.json` + `extensions/apk/<id>.apk` (extension archives) + `manifest.json` (formatVersion, createdAt, appVersion, counts) using `ZIPFoundation`'s `Archive(url:accessMode:.create)` + `addEntry(with:type:uncompressedSize:provider:)` (or temp directory + `FileManager.zipItem`). Filename `Tachianime-YYYYMMDD-HHmmss.tachibackup.zip`. Use ISO8601 date encoding (`JSONEncoder.dateEncodingStrategy = .iso8601`) for `backup.json`; decoder `.iso8601` on import. Note `BackupPayload` decode uses flexibleDate for createdAt but remaining Date fields use decoder strategy — use `.iso8601` consistently.
 - `importBackup`: handle `.json` (payload at top level, or inside ZIP found in `backup.json`), and `.zip` via `ZIPFoundation.Archive(url:accessMode:.read)` extracting `backup.json` safely into temp; validate formatVersion <= current; parse payload; call `try database.restore(payload: payload, replaceExisting: true)`; apply `settings.replaceAll(payload.settings)` if non-empty; reload `trackers.load()`, `extensions.reload()`, `library.reload()`, `downloads.load()`, and post notifications. Return summary. Reject files > 100 MB. Clean temp files.
 - iCloud Drive: use `FileManager.default.url(forUbiquityContainerIdentifier: nil)` → `Documents/Tachianime/Backups` when available (works only when iCloud entitlement is present/signed; catch and throw `BackupError.iCloudUnavailable` with clear message otherwise). `exportBackupToICloud` copies exported file there and refreshes list; `listICloudBackups` lists JSON/ZIP backups with metadata; `deleteICloudBackup`. Never fail the whole app if iCloud is absent.
 - Threading: file IO may use `Task.detached` but API is synchronous throwing for simplicity; keep sizes small. `isBusy` toggled around operations. Errors mapped to `BackupError`.

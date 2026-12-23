@@ -8,6 +8,10 @@ struct HeadlessWebViewOptions: Sendable {
     var timeout: TimeInterval = 45
     var waitFor: String?
     var pollInterval: TimeInterval = 1.2
+    /// When a browser challenge (Cloudflare, CAPTCHA) persists after `challengeGracePeriod`,
+    /// the solver switches to the interactive WebView sheet.
+    var interactiveFallback: Bool = true
+    var challengeGracePeriod: TimeInterval = 8
 }
 
 enum HeadlessWebViewError: LocalizedError, Sendable {
@@ -36,7 +40,7 @@ enum HeadlessWebViewError: LocalizedError, Sendable {
 final class HeadlessWebViewSolver: NSObject {
     static let shared = HeadlessWebViewSolver()
 
-    static let defaultUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+    static let defaultUserAgent = DalvikPlatformSupport.defaultUserAgent
 
     private var sessions: [UUID: Session] = [:]
 
@@ -118,6 +122,8 @@ private final class Session: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var isFinalizing = false
     private var navigationError: String?
     private var lastURLString: String = ""
+    private var challengeFirstSeen: Date?
+    private var switchedToInteractive = false
 
     init(id: UUID, url: URL, options: HeadlessWebViewOptions, scene: UIWindowScene) {
         self.id = id
@@ -184,6 +190,10 @@ private final class Session: NSObject, WKNavigationDelegate, WKUIDelegate {
             try? await Task.sleep(nanoseconds: nanoseconds)
             guard !Task.isCancelled else { return }
             guard let self, !self.finished else { return }
+            if self.options.interactiveFallback, self.challengeFirstSeen != nil, !self.switchedToInteractive {
+                self.switchToInteractive()
+                return
+            }
             if self.didFinishNavigation, self.pollCount > 0 {
                 // The page finished loading; return whatever we have instead of failing at the last second.
                 await self.finalizeResult()
@@ -317,8 +327,18 @@ private final class Session: NSObject, WKNavigationDelegate, WKUIDelegate {
         let ready = (probe["ready"] as? String) ?? ""
         let hasBody = (probe["hasBody"] as? Bool) ?? false
 
-        if Self.isChallenge(title: title, href: href, text: text) {
+        if Self.isChallengePage(title: title, href: href, text: text) {
+            if challengeFirstSeen == nil {
+                challengeFirstSeen = Date()
+            }
+            let elapsed = Date().timeIntervalSince(challengeFirstSeen ?? Date())
+            if options.interactiveFallback, elapsed >= max(options.challengeGracePeriod, 3) {
+                switchToInteractive()
+                return true
+            }
             return false
+        } else {
+            challengeFirstSeen = nil
         }
 
         if let waitFor = options.waitFor?.trimmingCharacters(in: .whitespacesAndNewlines), !waitFor.isEmpty {
@@ -346,11 +366,59 @@ private final class Session: NSObject, WKNavigationDelegate, WKUIDelegate {
         return true
     }
 
+    /// Stops the silent attempt and hands the challenge over to the interactive WebView sheet.
+    private func switchToInteractive() {
+        guard !finished, !switchedToInteractive else { return }
+        switchedToInteractive = true
+        isFinalizing = true
+        pollTask?.cancel()
+        timeoutTask?.cancel()
+        webView?.stopLoading()
+        let target = lastURLString.isEmpty ? url.absoluteString : lastURLString
+        let fallbackUA = options.userAgent?.isEmpty == false ? (options.userAgent ?? HeadlessWebViewSolver.defaultUserAgent) : HeadlessWebViewSolver.defaultUserAgent
+        let headers = options.headers
+        let wait = max(options.timeout, 120)
+        Task { @MainActor [weak self] in
+            do {
+                let result = try await WebViewBridgeController.shared.presentAndWait(
+                    url: target,
+                    userAgent: fallbackUA,
+                    headers: headers,
+                    timeout: wait
+                )
+                self?.finishWithInteractive(result)
+            } catch {
+                self?.finish(.failure(error))
+            }
+        }
+    }
+
+    private func finishWithInteractive(_ result: WebViewInteractiveResult) {
+        guard !finished else { return }
+        let cookieList: [JSONValue] = result.cookies.map { cookie in
+            .object([
+                "name": .string(cookie.name),
+                "value": .string(cookie.value),
+                "domain": .string(cookie.domain),
+                "path": .string(cookie.path)
+            ])
+        }
+        let payload: JSONValue = .object([
+            "url": .string(result.url.isEmpty ? (lastURLString.isEmpty ? url.absoluteString : lastURLString) : result.url),
+            "html": .string(result.html),
+            "cookies": .string(result.cookieHeader),
+            "userAgent": .string(result.userAgent),
+            "cookieList": .array(cookieList)
+        ])
+        finish(.success(payload))
+    }
+
     private func finalizeResult() async {
         guard !finished, !isFinalizing, let webView else { return }
         isFinalizing = true
         let htmlScript = "document.documentElement ? document.documentElement.outerHTML : (document.body ? document.body.innerHTML : '')"
         let html = ((try? await webView.evaluateJavaScript(htmlScript)) as? String) ?? ""
+        let pageTitle = ((try? await webView.evaluateJavaScript("document.title || ''")) as? String) ?? ""
         let userAgent = ((try? await webView.evaluateJavaScript("navigator.userAgent")) as? String)
             ?? options.userAgent
             ?? HeadlessWebViewSolver.defaultUserAgent
@@ -367,8 +435,18 @@ private final class Session: NSObject, WKNavigationDelegate, WKUIDelegate {
             ]))
         }
         let cookieHeader = cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+        if !cookieHeader.isEmpty, !finalURL.isEmpty {
+            PlatformCookieStore.shared.set(url: finalURL, cookie: cookieHeader)
+        }
+        for cookie in cookies {
+            let trimmed = cookie.domain.hasPrefix(".") ? String(cookie.domain.dropFirst()) : cookie.domain
+            guard !trimmed.isEmpty else { continue }
+            let path = cookie.path.isEmpty ? "/" : cookie.path
+            PlatformCookieStore.shared.set(url: "https://\(trimmed)\(path)", cookie: "\(cookie.name)=\(cookie.value)")
+        }
         let result: JSONValue = .object([
             "url": .string(finalURL),
+            "title": .string(pageTitle),
             "html": .string(html),
             "cookies": .string(cookieHeader),
             "userAgent": .string(userAgent),
@@ -394,7 +472,8 @@ private final class Session: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
-    private static func isChallenge(title: String, href: String, text: String) -> Bool {
+    /// Returns true when the page looks like an anti-bot interstitial or an interactive challenge.
+    static func isChallengePage(title: String, href: String, text: String) -> Bool {
         let haystack = "\(title)\n\(href)\n\(text)".lowercased()
         let markers = [
             "just a moment",
@@ -403,8 +482,12 @@ private final class Session: NSObject, WKNavigationDelegate, WKUIDelegate {
             "verify you are human",
             "verifying you are human",
             "enable javascript and cookies to continue",
+            "checking if the site connection is secure",
             "cf-chl",
             "__cf_chl",
+            "cf_chl_opt",
+            "cf-turnstile",
+            "challenge-platform",
             "challenges.cloudflare.com",
             "un instant",
             "vérification de votre navigateur",
@@ -412,6 +495,12 @@ private final class Session: NSObject, WKNavigationDelegate, WKUIDelegate {
             "ddos-guard",
             "please stand by, while we are checking your browser",
             "complete the security check",
+            "human verification",
+            "bot verification",
+            "hcaptcha",
+            "recaptcha",
+            "turnstile",
+            "ray id",
             "captcha"
         ]
         for marker in markers where haystack.contains(marker) {

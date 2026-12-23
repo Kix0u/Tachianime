@@ -119,6 +119,82 @@ DV_API int dv_dex_class_method_flags(const dv_dex *dex, int class_index,
 /* Returns the class_def index for `descriptor`, or -1 when absent. */
 DV_API int dv_dex_find_class(const dv_dex *dex, const char *descriptor);
 
+/* Finds a method declared by the class at `class_index` (name + descriptor signature).
+ * Returns DV_OK when found, DV_ERR_NOT_FOUND otherwise. Any output pointer may be NULL. */
+DV_API int dv_dex_class_find_method(const dv_dex *dex, int class_index, const char *name,
+                                    const char *signature, uint32_t *out_flags,
+                                    uint32_t *out_code_off, uint32_t *out_method_idx);
+
+/* Parsed code_item view. Pointers reference the DEX image and stay valid while it lives. */
+typedef struct dv_code_item {
+    uint16_t registers_size;
+    uint16_t ins_size;
+    uint16_t outs_size;
+    uint16_t tries_size;
+    uint32_t debug_info_off;
+    uint32_t insns_size;
+    const uint8_t *insns;    /* insns_size 16-bit code units (little-endian) */
+    const uint8_t *tries;    /* tries_size try_items (8 bytes each), NULL when tries_size == 0 */
+    const uint8_t *handlers; /* encoded_catch_handler_list, NULL when tries_size == 0 */
+    size_t handlers_size;    /* valid bytes available from handlers */
+} dv_code_item;
+
+/* Parses and validates the code_item stored at `code_off`. */
+DV_API int dv_dex_get_code_item(const dv_dex *dex, uint32_t code_off, dv_code_item *out);
+
+/* encoded_value type tags (low 5 bits of the value header byte). */
+enum {
+    DV_VALUE_BYTE = 0x00,
+    DV_VALUE_SHORT = 0x02,
+    DV_VALUE_CHAR = 0x03,
+    DV_VALUE_INT = 0x04,
+    DV_VALUE_LONG = 0x06,
+    DV_VALUE_FLOAT = 0x10,
+    DV_VALUE_DOUBLE = 0x11,
+    DV_VALUE_METHOD_TYPE = 0x15,
+    DV_VALUE_METHOD_HANDLE = 0x16,
+    DV_VALUE_STRING = 0x17,
+    DV_VALUE_TYPE = 0x18,
+    DV_VALUE_FIELD = 0x19,
+    DV_VALUE_METHOD = 0x1a,
+    DV_VALUE_ENUM = 0x1b,
+    DV_VALUE_ARRAY = 0x1c,
+    DV_VALUE_ANNOTATION = 0x1d,
+    DV_VALUE_NULL = 0x1e,
+    DV_VALUE_BOOLEAN = 0x1f
+};
+
+typedef struct dv_encoded_value {
+    uint8_t value_type;
+    uint8_t arg;
+    int32_t i;      /* byte / short / char / int / boolean (0 or 1) */
+    int64_t j;      /* long value, or raw bits of a double */
+    float f;        /* decoded float value */
+    double d;       /* decoded double value */
+    uint32_t ref;   /* index for string / type / field / method / proto and nested containers */
+    uint32_t count; /* element count for arrays and annotations */
+} dv_encoded_value;
+
+/*
+ * Visitor called for each decoded value (pre-order, nested values included).
+ * `depth` is 0 for top-level values and increases inside arrays/annotations.
+ * Return 0 to continue, any other value aborts the parse.
+ */
+typedef int (*dv_encoded_value_visitor)(void *ctx, const dv_encoded_value *value, int depth);
+
+/* Decodes and validates the encoded_array_item stored at `offset`. */
+DV_API int dv_dex_read_encoded_array(const dv_dex *dex, uint32_t offset,
+                                     dv_encoded_value_visitor visitor, void *ctx,
+                                     uint32_t *out_count);
+
+/* Decodes a single encoded_value stored at `offset`. */
+DV_API int dv_dex_read_encoded_array_value(const dv_dex *dex, uint32_t offset,
+                                           dv_encoded_value *out);
+
+/* Returns the static_values_off (encoded_array_item offset, 0 when absent) of a class. */
+DV_API int dv_dex_class_static_values_off(const dv_dex *dex, int class_index,
+                                          uint32_t *out_offset);
+
 /* ------------------------------------------------------------------------- */
 /* Virtual machine                                                           */
 /* ------------------------------------------------------------------------- */

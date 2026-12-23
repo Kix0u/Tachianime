@@ -10,7 +10,8 @@ Checks:
   6. Balanced delimiters in Swift files (comments and string literals ignored).
   7. Required paths and repository layout.
   8. CI workflow and XcodeGen contract tokens.
-  9. Bundled extension repository sanity.
+  9. Pure native extension engine sanity (no bundled demo repository, no JavaScript engine,
+     native shims registered, interactive WebView sheet attached at the app root).
 
 Usage: python3 tools/validate_repo.py [--root PATH]
 Exit code 0 when no failure is found, 1 otherwise.
@@ -95,7 +96,7 @@ REQUIRED_PATHS = [
     "TachianimeKit/Sources/TachianimeKit/Core/Stores/LibraryStore.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/Extensions/ExtensionManager.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/Extensions/ExtensionRuntime.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/HTMLBridge.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/ExtensionRepositoryService.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/Extensions/HeadlessWebView.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/Player/PlayerViewModel.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/Player/AVPlayerEngine.swift",
@@ -110,8 +111,25 @@ REQUIRED_PATHS = [
     "TachianimeKit/Sources/TachianimeKit/Features/Details/AnimeDetailView.swift",
     "TachianimeKit/Sources/TachianimeKit/Features/Player/PlayerScreen.swift",
     "TachianimeKit/Sources/TachianimeKit/Features/Browse/BrowseHomeView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Browse/BrowsePreferences.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Browse/BrowseResultsComponents.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Browse/BrowseScreen.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Browse/BrowseSourceScreen.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Browse/BrowseTabComponents.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Browse/ExtensionDetailsScreen.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Browse/ExtensionReposView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Browse/ExtensionsTabView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Browse/FeedScreen.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Browse/GlobalSearchScreen.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Browse/MigrationSourcesTabView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Browse/SourceFilterSheet.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Browse/SourcesTabView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Browse/Stream6Shared.swift",
     "TachianimeKit/Sources/TachianimeKit/Features/Search/GlobalSearchView.swift",
     "TachianimeKit/Sources/TachianimeKit/Features/Extensions/ExtensionStoreView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Extensions/ExtensionBrowseView.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Extensions/ExtensionFilterSheet.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/Extensions/ExtensionPreferencesView.swift",
     "TachianimeKit/Sources/TachianimeKit/Features/Feed/FeedView.swift",
     "TachianimeKit/Sources/TachianimeKit/Features/Downloads/DownloadsView.swift",
     "TachianimeKit/Sources/TachianimeKit/Features/History/HistoryView.swift",
@@ -120,37 +138,41 @@ REQUIRED_PATHS = [
     "TachianimeKit/Sources/TachianimeKit/Features/Trackers/TrackerSettingsView.swift",
     "TachianimeKit/Sources/TachianimeKit/Features/Trackers/TrackingSheetView.swift",
     "TachianimeKit/Sources/TachianimeKit/Features/Backup/BackupView.swift",
-    "TachianimeKit/Sources/TachianimeKit/Resources/ExtensionRepo/index.min.json",
-    "TachianimeKit/Sources/TachianimeKit/Resources/ExtensionRepo/openarchive.js",
-    "TachianimeKit/Sources/TachianimeKit/Resources/ExtensionRepo/blenderopen.js",
-    "TachianimeKit/Sources/TachianimeKit/Features/Extensions/ExtensionPreferencesView.swift",
     "TachianimeKit/Sources/CDalvikVM/include/CDalvikVM.h",
-    "TachianimeKit/Sources/CDalvikVM/dalvik_internal.h",
-    "TachianimeKit/Sources/CDalvikVM/dex_parser.c",
-    "TachianimeKit/Sources/CDalvikVM/dalvik_vm.c",
-    "TachianimeKit/Sources/CDalvikVM/dalvik_interp.c",
-    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/DalvikTypes.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/DalvikVM.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/DalvikRuntime.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/DalvikSession.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/DalvikApkExtractor.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/DalvikExtensionStorage.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/ExtensionSourceShims.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/LangCoreShims.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/LangKotlinShims.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/LangKotlinExtraShims.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/LangCollectionShims.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/LangJsoupShims.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/LangMiscJavaShims.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/PlatformOkHttpShims.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/PlatformAndroidShims.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/PlatformPreferenceShims.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/PlatformSerializationShims.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/PlatformWebViewShims.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/PlatformWebSupport.swift",
+    "TachianimeKit/Sources/CDalvikVM/DexParser.h",
+    "TachianimeKit/Sources/CDalvikVM/DexParser.c",
+    "TachianimeKit/Sources/CDalvikVM/DalvikVM.c",
+    "TachianimeKit/Sources/CDalvikVM/DalvikInterpreter.c",
+    "TachianimeKit/Sources/TachianimeKit/Core/DalvikVM/ApkExtractor.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/DalvikVM/DalvikExtensionStorage.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/DalvikVM/DalvikRuntime.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/DalvikVM/DalvikSession.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/DalvikVM/DalvikTypes.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/DalvikVM/DalvikVM.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/DalvikVM/ExtensionSourceShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/ExtensionPreferencesBridge.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/LangCollectionShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/LangCoreShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/LangJsoupShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/LangKotlinExtraShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/LangKotlinShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/LangMiscJavaShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/PlatformAndroidShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/PlatformCoroutineShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/PlatformCryptoShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/PlatformDataImageShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/PlatformExtensionSupportShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/PlatformOkHttpShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/PlatformOkioShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/PlatformPreferenceShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/PlatformSerializationShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/PlatformWebSupport.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/PlatformWebViewShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/WebViewBridgeController.swift",
     "Tachianime/Tachianime-Bridging-Header.h",
     "tools/dalvik_selftest/make_fixture.py",
     "tools/dalvik_selftest/selftest.c",
+    "tools/dalvik_selftest/parser_selftest.c",
 ]
 
 WORKFLOW_TOKENS = [
@@ -177,6 +199,11 @@ WORKFLOW_TOKENS = [
     "Verify C11 Dalvik engine",
     "tools/dalvik_selftest/make_fixture.py",
     "tools/dalvik_selftest/selftest.c",
+    "DexParser.c",
+    "DalvikVM.c",
+    "DalvikInterpreter.c",
+    "Verify DEX parser self-test",
+    "tools/dalvik_selftest/parser_selftest.c",
 ]
 
 PROJECT_TOKENS = [
@@ -192,6 +219,10 @@ PROJECT_TOKENS = [
     "CFBundleURLSchemes",
     "SWIFT_OBJC_BRIDGING_HEADER",
     "Tachianime-Bridging-Header.h",
+    "Core/DalvikVM",
+    "Core/ExtensionShims",
+    "Features/Browse",
+    "DalvikInterpreter.c",
 ]
 
 PACKAGE_TOKENS = [
@@ -579,32 +610,40 @@ def main():
             if token not in package_text:
                 fail("ci", "Package.swift : jeton attendu absent « %s »" % token)
 
-    # 9. Bundled extension repository --------------------------------------
-    repo_dir = os.path.join(root, "TachianimeKit", "Sources", "TachianimeKit", "Resources", "ExtensionRepo")
-    index_path = os.path.join(repo_dir, "index.min.json")
-    if os.path.isfile(index_path):
-        try:
-            with open(index_path, "r", encoding="utf-8") as handle:
-                index = json.load(handle)
-            extensions = index.get("extensions")
-            if not isinstance(extensions, list) or len(extensions) < 2:
-                fail("extensions", "index.min.json doit lister au moins deux extensions de démonstration")
-            else:
-                for ext in extensions:
-                    for key in ("id", "name", "script"):
-                        if not ext.get(key):
-                            fail("extensions", "index.min.json : extension sans champ « %s » (%r)" % (key, ext.get("id")))
-                    script = str(ext.get("script", ""))
-                    if script.startswith("bundled://"):
-                        script_file = os.path.join(repo_dir, script[len("bundled://"):])
-                        if not os.path.isfile(script_file):
-                            fail("extensions", "script embarqué introuvable : %s" % script)
-                        else:
-                            js_text = read_text(script_file) or ""
-                            if "registerExtension" not in js_text:
-                                fail("extensions", "%s n'appelle pas registerExtension" % script)
-        except Exception as exc:  # noqa: BLE001
-            fail("extensions", "index.min.json illisible : %s" % exc)
+    # 9. Pure native extension engine --------------------------------------
+    sources_dir = os.path.join(root, "TachianimeKit", "Sources")
+    legacy_repo = os.path.join(sources_dir, "TachianimeKit", "Resources", "ExtensionRepo")
+    if os.path.exists(legacy_repo):
+        fail("extensions", "dépôt d'extensions de démonstration encore embarqué : Resources/ExtensionRepo")
+    legacy_dalvik = os.path.join(sources_dir, "TachianimeKit", "Core", "Extensions", "Dalvik")
+    if os.path.exists(legacy_dalvik):
+        fail("extensions", "anciens fichiers Dalvik encore présents : Core/Extensions/Dalvik")
+    packaged_js = [p for p in rel_files if p.startswith("TachianimeKit/Sources/") and p.lower().endswith(".js")]
+    for rel_js in packaged_js:
+        fail("extensions", "script JavaScript embarqué dans le paquet : %s" % rel_js)
+    embedded_indexes = [p for p in rel_files if p.startswith("TachianimeKit/Sources/") and p.endswith("index.min.json")]
+    for rel_index in embedded_indexes:
+        fail("extensions", "dépôt index.min.json embarqué dans le paquet : %s" % rel_index)
+    for path, rel_path in zip(files, rel_files):
+        if not rel_path.endswith(".swift"):
+            continue
+        text = read_text(path) or ""
+        if "JavaScriptCore" in text or re.search(r"\bJSContext\b", text):
+            fail("extensions", "%s : moteur JavaScript secondaire interdit" % rel_path)
+    okhttp_path = os.path.join(sources_dir, "TachianimeKit", "Core", "ExtensionShims", "PlatformOkHttpShims.swift")
+    if os.path.isfile(okhttp_path):
+        okhttp_text = read_text(okhttp_path) or ""
+        for installer in ("installCryptoShims", "installOkioShims", "installCoroutineShims", "installDataImageShims", "installExtensionSupportShims"):
+            if ("%s(registry: registry" % installer) not in okhttp_text:
+                fail("extensions", "shim non enregistré dans installPlatformShims : %s" % installer)
+    root_view_path = os.path.join(sources_dir, "TachianimeKit", "App", "TachianimeRootView.swift")
+    if os.path.isfile(root_view_path):
+        if ".presentsExtensionWebView()" not in (read_text(root_view_path) or ""):
+            fail("extensions", "TachianimeRootView.swift : la feuille WebView interactive n'est pas attachée")
+    if os.path.isfile(package_path):
+        package_text = read_text(package_path) or ""
+        if "JavaScriptCore" in package_text:
+            fail("extensions", "Package.swift : dépendance JavaScriptCore interdite")
 
     # Report ----------------------------------------------------------------
     swift_count = len(swift_files)

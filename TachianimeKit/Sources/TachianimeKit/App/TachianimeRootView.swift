@@ -21,6 +21,7 @@ public struct TachianimeRootView: View {
             .environmentObject(env.backup)
             .tint(Color(hex: settings.accentHex))
             .preferredColorScheme(settings.theme.colorScheme)
+            .presentsExtensionWebView()
             // Sub-stores are nested ObservableObjects: forward their changes so every screen
             // observing only AppEnvironment still refreshes.
             .onReceive(env.library.objectWillChange) { _ in env.objectWillChange.send() }

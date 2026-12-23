@@ -54,7 +54,7 @@ final class AppEnvironment: ObservableObject {
         self.backup = backup
     }
 
-    /// Loads persisted state and prepares the bundled extension repository. Safe to call more than once.
+    /// Loads persisted state and refreshes the user's extension repositories. Safe to call more than once.
     func bootstrap() async {
         if let bootstrapTask {
             await bootstrapTask.value

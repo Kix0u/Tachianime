@@ -51,14 +51,10 @@ let package = Package(
                 .product(name: "KeychainAccess", package: "KeychainAccess")
             ],
             path: "Sources/TachianimeKit",
-            resources: [
-                .process("Resources")
-            ],
             linkerSettings: [
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("AVKit"),
                 .linkedFramework("WebKit"),
-                .linkedFramework("JavaScriptCore"),
                 .linkedFramework("Security"),
                 .linkedFramework("CoreImage")
             ]

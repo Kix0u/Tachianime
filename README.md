@@ -1,6 +1,6 @@
 # Tachianime
 
-**Tachianime** est une application native iOS de streaming et de gestion d'animés, écrite en Swift et SwiftUI. Tout fonctionne sur l'iPhone ou l'iPad : il n'y a aucun compte à créer, aucun serveur intermédiaire et aucun ordinateur à laisser allumé. Les sources de contenu sont des extensions exécutées localement : des archives APK dont le bytecode Dalvik (`.dex`) est interprété sur l'appareil par un moteur C11/Swift intégré, et des scripts JavaScript pris en charge par JavaScriptCore. Les données personnelles restent dans une base SQLite sur l'appareil.
+**Tachianime** est une application native iOS de streaming et de gestion d'animés, écrite en Swift et SwiftUI. Tout fonctionne sur l'iPhone ou l'iPad : il n'y a aucun compte à créer, aucun serveur intermédiaire et aucun ordinateur à laisser allumé. Les sources de contenu sont des extensions exécutées localement : des archives APK dont le bytecode Dalvik (`.dex`) est interprété sur l'appareil par un moteur C11/Swift intégré couplé à des shims natifs iOS. Aucun moteur JavaScript n'est embarqué. Les données personnelles restent dans une base SQLite sur l'appareil.
 
 - Cible : **iOS 17.0 et plus**, jusqu'à iOS 26 (effets Liquid Glass natifs avec repli sur les matériaux translucides classiques).
 - Langages : Swift 6 (mode linguistique Swift 5) et SwiftUI pour l'application, C11 pour l'interpréteur Dalvik ; UIKit uniquement pour le lecteur vidéo et les ponts WebView.
@@ -21,15 +21,15 @@
 
 ### Extensions, découverte et feed
 
-- Dépôts d'extensions distants (`index.min.json`, format objet ou tableau indexé) ajoutables par URL, avec cache SQLite hors ligne, installation, mise à jour et désinstallation en un geste.
-- **Moteur Dalvik embarqué (C11)** : lecture ZIP de l'APK et extraction des `classes.dex` / `classesN.dex`, analyse binaire du format DEX (chaînes, types, prototypes, champs, méthodes, classes, LEB128), interpréteur d'opcodes avec registres virtuels, exceptions, champs statiques, dispatch virtuel / interface / statique et réflexion sur les classes de source.
-- **Shims natifs iOS** : `okhttp3` (URLSession, en-têtes, cookies partagés), `org.jsoup` (SwiftSoup), `android.webkit.WebView` (WKWebView invisible pour les défis navigateur), `android.content.SharedPreferences` et `androidx.preference` (préférences SQLite + formulaires SwiftUI générés), JSON (`org.json`, Gson, `kotlinx.serialization`), bibliothèques Kotlin / Java et classes de source.
-- **Préférences d'extension** : formulaire SwiftUI dynamique construit depuis l'écran de préférences natif de l'extension et stocké de façon isolée en base.
-- Runtime **JavaScriptCore** conservé pour les scripts, avec **WKWebView invisible** pour résoudre les défis navigateur (Cloudflare ou interstitiels) directement sur l'appareil.
-- Deux extensions de démonstration JavaScript fonctionnelles sont incluses : *Open Toon Archive* (films d'animation du domaine public diffusés depuis Internet Archive) et *Blender Open Movies* (catalogue de films d'animation libres, avec plusieurs qualités et un flux HLS).
-- Catalogue par source : populaires, derniers ajouts, recherche, filtres dynamiques (listes, texte, cases à cocher, tri-état, multi-sélection, tri, en-têtes, séparateurs), pagination.
-- **Recherche globale** simultanée sur toutes les extensions, résultats groupés par source.
-- **Feed** : dernières sorties de chaque source et recherches sauvegardées, agrégées sur plusieurs sources.
+- **Démarrage vierge** : aucun dépôt pré-enregistré ni extension de démonstration. Vous ajoutez librement vos propres URLs de dépôts `index.min.json` (format tableau ou objet), avec cache SQLite hors ligne, installation, mise à jour et désinstallation en un geste.
+- **Moteur Dalvik embarqué (C11)** : lecture ZIP de l'APK (ZIPFoundation) et extraction des `classes.dex` / `classesN.dex`, des traductions `assets/i18n/*.properties` et de l'icône ; analyse binaire du format DEX (en-tête 035–039, chaînes MUTF-8, types, prototypes, champs, méthodes, classes, `encoded_array`, `code_item`, ULEB128/SLEB128, contrôle strict des bornes), interpréteur d'opcodes avec registres virtuels, exceptions `try`/`catch`, tables de saut, champs statiques, dispatch virtuel / interface / statique et réflexion sur les classes de source.
+- **Shims natifs iOS** : `okhttp3` (URLSession, en-têtes, redirections, intercepteurs, cookies partagés), `org.jsoup` (SwiftSoup + Kanna), `android.webkit.WebView` (WKWebView headless puis feuille interactive), `android.content.SharedPreferences` et `androidx.preference` (formulaires SwiftUI générés), cryptographie (CryptoSwift / CryptoKit : AES, RC4, HMAC, hachages), `okio.ByteString` / `okio.Buffer`, JSON (`org.json`, Gson, `kotlinx.serialization`), `lib-i18n`, `lib-dataimage`, `rx.Observable` / coroutines Kotlin, bibliothèques Kotlin / Java et classes de source.
+- **Cloudflare et défis navigateur** : le shim WebView tente d'abord une résolution silencieuse en arrière-plan (WKWebView headless avec le même User-Agent que le client réseau), puis bascule automatiquement vers une feuille modale WKWebView interactive (barre d'adresse, rafraîchir, « Terminé ») si un CAPTCHA ou un défi persiste. Les cookies (`cf_clearance`) et le User-Agent sont synchronisés avec `HTTPCookieStorage` et le client réseau. Le bouton WebView reste accessible manuellement.
+- **Préférences d'extension** : formulaire SwiftUI dynamique (sections, interrupteurs, listes, multi-sélection, texte, mot de passe) construit depuis l'écran de préférences natif de l'extension ; valeurs stockées dans un `UserDefaults` isolé par paquet (`app.tachianime.extension.<pkgName>`) avec miroir SQLite.
+- **Explorer** : onglets Sources, Flux, Extensions et Migration ; sources épinglées et groupées par langue, filtre de langues, recherche globale en haut à droite ; gestion des dépôts, mises à jour disponibles avec « Tout mettre à jour », extensions installées (détails, préférences, sources activables, incognito, WebView, cookies, désinstallation) et catalogue par langue avec installation en un clic.
+- **Catalogue par source** : populaires, derniers ajouts, recherche, modes grille compacte / grille confortable / liste, badge « En bibliothèque », ajout ou retrait rapide par appui long, pagination, filtres dynamiques (en-tête, séparateur, groupe repliable, liste, texte, case à cocher, tri-état, multi-sélection, tri), recherches sauvegardées.
+- **Recherche globale** simultanée sur toutes les sources activées, résultats en carrousels par source, compteurs et filtre toutes sources / sources épinglées.
+- **Feed** : recherches sauvegardées et dernières sorties agrégées sur plusieurs sources, filtres par source, pull-to-refresh.
 - **Recommandations** : suggestions de la source et recommandations communautaires (AniList, MyAnimeList via Jikan).
 
 ### Fiche animé et lecteur vidéo
@@ -51,7 +51,7 @@
 - **Trackers** : AniList, MyAnimeList, Kitsu, Simkl et Shikimori. Connexion OAuth2 native (`ASWebAuthenticationSession`), jetons stockés dans le trousseau iOS, synchronisation du nombre d'épisodes vus, du statut, du score et des dates.
 - **Téléchargements** : file d'attente (2 téléchargements simultanés), pause / reprise, téléchargement des flux HLS (segments, clés AES-128, sous-titres ; assemblés localement hors de la session d'arrière-plan) ou des fichiers directs via `URLSession` en arrière-plan, téléchargement conditionné au Wi-Fi, suppression automatique après visionnage.
 - **Historique et statistiques** : historique chronologique avec reprise directe, temps de visionnage total, épisodes vus, animés complétés, répartition par genre, par score et activité mensuelle.
-- **Sauvegardes** : export / import local `.json` ou `.zip` (bibliothèque, catégories, épisodes, historique, extensions, dépôts, recherches sauvegardées, liens de tracking, réglages), partage via la feuille iOS, enregistrement compatible iCloud Drive. Les archives `.zip` embarquent aussi les scripts JavaScript et les paquets APK des extensions. Les jetons des trackers ne sont jamais exportés.
+- **Sauvegardes** : export / import local `.json` ou `.zip` (bibliothèque, catégories, épisodes, historique, extensions, dépôts, recherches sauvegardées, liens de tracking, réglages), partage via la feuille iOS, enregistrement compatible iCloud Drive. Les archives `.zip` embarquent les paquets APK des extensions (`extensions/apk/<id>.apk`). Les jetons des trackers ne sont jamais exportés.
 
 ---
 
@@ -68,64 +68,54 @@ TachianimeKit/Sources/
     │   ├── App/         AppEnvironment (composition root)
     │   ├── Models/      Anime, Episode, VideoSource, ExtensionModels, TrackerLink, BackupPayload…
     │   ├── Settings/    AppSettings (UserDefaults, clés typées, export)
-    │   ├── Database/    AppDatabase (GRDB / SQLite), migrations v1 et v2, conformances
+    │   ├── Database/    AppDatabase (GRDB / SQLite), migrations, conformances
     │   ├── Stores/      LibraryStore (bibliothèque, historique, statistiques, fusion, migration)
-    │   ├── Extensions/  ExtensionManager, façade JS + Dalvik, Dalvik/ (APK, sessions, shims), pont HTML, WKWebView invisible
+    │   ├── Extensions/  ExtensionManager, façade Dalvik, service de dépôts, WKWebView headless
+    │   ├── DalvikVM/    Extracteur APK, wrapper VM, session, runtime, stockage, hôtes de source
+    │   ├── ExtensionShims/ Shims natifs iOS (okhttp3, jsoup, androidx.preference, crypto, WebView…)
     │   ├── Player/      AVPlayerEngine, MPVPlayerEngine, PlayerViewModel, AniSkipService
     │   ├── Services/    Trackers (OAuth2 + clients), Downloads (URLSession + HLS), Backup (JSON/ZIP/iCloud)
     │   ├── DesignSystem/ Composants réutilisables, Liquid Glass avec repli iOS 17–25
     │   └── Utilities/   Correspondance de titres (migration)
-    ├── Features/        Vues SwiftUI par domaine (Library, Details, Player, Browse, Search,
-    │                    Extensions, Feed, More, Downloads, History, Stats, Trackers, Backup, Settings, Artwork)
-    └── Resources/       Dépôt d'extensions embarqué (index.min.json + 2 scripts JS)
+    └── Features/        Vues SwiftUI par domaine (Library, Details, Player, Browse, Search,
+                         Extensions, Feed, Updates, More, Downloads, History, Stats, Trackers,
+                         Backup, Settings, Artwork)
 ```
 
 Le détail des modules, des flux de données, des tables SQLite et du moteur d'extensions est décrit dans [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ### Moteur d'extensions en bref
 
-Tachianime prend en charge deux formats d'extensions avec la même interface applicative :
+Tachianime exécute directement les archives APK des dépôts `index.min.json` :
 
 ```
 URL de dépôt → index.min.json (cache SQLite + repli hors ligne)
-  → téléchargement APK → extraction ZIP des classes.dex / classesN.dex
+  → téléchargement APK → extraction ZIP des classes.dex / classesN.dex, i18n et icône
   → analyse DEX → VM Dalvik C11 → shims natifs iOS
   → sources, filtres, préférences → épisodes et flux vidéo → lecteur (AVPlayer / MPV) avec en-têtes HTTP
 ```
 
 **Moteur Dalvik (APK/DEX)**
 
-- L'archive APK est lue avec ZIPFoundation ; seuls les fichiers `classes.dex` et `classesN.dex` sont extraits et chargés dans la VM C11 (`TachianimeKit/Sources/CDalvikVM`).
+- L'archive APK est lue avec ZIPFoundation ; les fichiers `classes.dex` et `classesN.dex` (multi-dex) sont extraits et chargés dans la VM C11 (`TachianimeKit/Sources/CDalvikVM`). Les traductions `assets/i18n/*.properties` et l'icône de l'extension sont lus dans la même archive.
 - La VM découvre la fabrique de sources (`createSources`) ou la classe concrète dérivant de la classe de base des sources, indexe les méthodes et signatures DEX, puis exécute les hooks de catalogue : populaires, derniers ajouts, recherche, fiche, liste des épisodes, liste des vidéos, filtres et écran de préférences.
-- Chaque extension APK possède sa propre session et sa propre file série : la VM n'est jamais partagée entre threads et les appels réseau ou WebView ne bloquent jamais le thread principal.
-- Les réponses et objets sont convertis en modèles Swift (`ExtensionMetadata`, `FilterDefinition`, `ExtensionPreferenceField`, `AnimeDTO`, `EpisodeDTO`, `VideoSource`). Les filtres alimentent la feuille de filtres existante et les préférences un formulaire SwiftUI dédié.
+- Le calcul de l'identifiant de source (MD5 tronqué, bit de signe neutralisé) et les méthodes de haut niveau (`getPopularAnime`, `getLatestUpdates`, `getSearchAnime`, `getAnimeDetails`, `getEpisodeList`, `getVideoList`, `getUrlWithoutDomain`, `getVersionId`) sont exposés par l'hôte de source.
+- Chaque extension possède sa propre session et sa propre file série : la VM n'est jamais partagée entre threads et les appels réseau ou WebView ne bloquent jamais le thread principal.
+- Les réponses et objets sont convertis en modèles Swift (`ExtensionMetadata`, `FilterDefinition`, `ExtensionPreferenceField`, `AnimeDTO`, `EpisodeDTO`, `VideoSource`). Les filtres alimentent la feuille `SourceFilterSheet` et les préférences le formulaire `ExtensionPreferencesView`.
 
 | Paquet / classe émulé | Implémentation native |
 | --- | --- |
-| `okhttp3.*` (`OkHttpClient`, `Request`, `Response`, `Headers`, `FormBody`) | `URLSession`, en-têtes et `HTTPCookieStorage` partagés. |
-| `org.jsoup.*` (`Jsoup`, `Document`, `Element`, `Elements`) | SwiftSoup. |
-| `android.webkit.WebView` / `WebViewClient` | WKWebView invisible, exécution JavaScript et résolution des défis navigateur. |
-| `android.content.SharedPreferences`, `androidx.preference.*` | Préférences SQLite isolées par extension et formulaires SwiftUI générés. |
+| `okhttp3.*` (`OkHttpClient`, `Request`, `Response`, `Headers`, `FormBody`, `MultipartBody`, `HttpUrl`, `Cookie`, intercepteurs) | `URLSession`, en-têtes, redirections et cookies partagés (`HTTPCookieStorage` + stockage WebView). |
+| `org.jsoup.*` (`Jsoup`, `Document`, `Element`, `Elements`, `Attributes`) | SwiftSoup (+ Kanna pour XPath). |
+| `android.webkit.WebView` / `WebViewClient` / `CookieManager` | WKWebView headless, bascule automatique vers une feuille WKWebView interactive en cas de défi, synchronisation des cookies et du User-Agent. |
+| `android.content.SharedPreferences`, `androidx.preference.*` | `UserDefaults` isolé par paquet d'extension, miroir SQLite, formulaires SwiftUI générés (sections, listes, multi-sélection, texte, interrupteurs). |
+| `javax.crypto.*`, `java.security.MessageDigest`, `javax.crypto.Mac`, `java.util.Base64`, `android.util.Base64` | CryptoSwift et CryptoKit (AES-CBC/ECB/CTR/GCM, RC4, HMAC, PBKDF2, MD5, SHA-1/256/384/512). |
 | `org.json`, Gson, `kotlinx.serialization` (arbres JSON) | `JSONSerialization` / `Codable`. |
-| `java.*`, `kotlin.*`, collections, `java.util.*` | Bibliothèques Swift natives (chaînes, nombres, dates, listes, ensembles, cartes, flux, coursoutines de base). |
+| `okio.ByteString`, `okio.Buffer`, `lib-i18n`, `lib-dataimage` | Objets Swift natifs, ressources `assets/i18n` extraites de l'APK, décodage des images `data:`. |
+| `java.*`, `kotlin.*`, collections, `java.util.*`, `java.text.*`, `rx.Observable`, `kotlinx.coroutines` | Bibliothèques Swift natives (chaînes, nombres, dates, listes, ensembles, cartes, flux, coroutines synchrones). |
 | Classes de source (`AnimeSource`, `AnimeHttpSource`, `ParsedAnimeHttpSource`, `ConfigurableAnimeSource`) | Hôte Dalvik : requêtes par défaut, filtres, préférences, extraction HTML et vidéos. |
 
-Limites assumées du moteur Dalvik : pas de ramasse-miettes (les objets vivent jusqu'à la destruction de la session), profondeur d'appel bornée, sources suspendant réellement une coroutine haut niveau signalées par une erreur explicite, décodage générique typé `kotlinx.serialization` non pris en charge (les arbres JSON le sont), `ResponseBody.byteStream` / `source` et `URL.openConnection` non émulés. Le paquet provient de l'index du dépôt et les sources sont découvertes dans les DEX.
-
-**Moteur JavaScript (JavaScriptCore)**
-
-Une extension JavaScript est un fichier autonome enregistré via `registerExtension({...})`. Elle expose les mêmes fonctions synchrones (`popular`, `latest`, `search`, `details`, `episodes`, `videos`, `recommendations`) et appelle un pont natif synchrone :
-
-| Pont | Rôle |
-| --- | --- |
-| `http.get` / `http.post` (+ `getJSON`, `postJSON`) | Requêtes HTTP avec en-têtes, redirections et cookies partagés. |
-| `html.parse` | Analyse DOM native (SwiftSoup) : `select`, `selectFirst`, `text`, `attr`, `html`… |
-| `webview.solve` | Chargement dans une WKWebView invisible et attente de résolution des défis navigateur ; renvoie HTML, URL, cookies et User-Agent. |
-| `crypto.*` | MD5, SHA-1, SHA-256, HMAC-SHA256, Base64. |
-| `preferences.*` | Stockage clé/valeur persistant propre à l'extension. |
-| `utils.*` | Journal, date, résolution d'URL, entités HTML, analyse HLS. |
-
-Chaque extension JavaScript s'exécute dans son propre `JSContext`, sur une file d'arrière-plan dédiée. Les formats de dépôt, les schémas de données et chaque fonction des deux moteurs sont documentés dans [docs/EXTENSIONS.md](docs/EXTENSIONS.md).
+Limites assumées du moteur Dalvik : pas de ramasse-miettes (les objets vivent jusqu'à la destruction de la session), profondeur d'appel bornée, sources suspendant réellement une coroutine haut niveau signalées par une erreur explicite, décodage générique typé `kotlinx.serialization` non pris en charge (les arbres JSON le sont), manifeste binaire Android non analysé (le paquet et la version proviennent de l'index du dépôt et les sources sont découvertes dans les DEX). Les formats, filtres et préférences sont documentés dans [docs/EXTENSIONS.md](docs/EXTENSIONS.md).
 
 ---
 
@@ -136,8 +126,11 @@ Chaque extension JavaScript s'exécute dans son propre `JSContext`, sur une file
 | [GRDB.swift](https://github.com/groue/GRDB.swift) | Base SQLite locale (bibliothèque, épisodes, historique, préférences et dépôts d'extensions…). | MIT |
 | [MPVKit](https://github.com/mpvkit/MPVKit) | Moteur MPV / FFmpeg / libass pour MKV, WebM et sous-titres ASS. Produit `MPVKit` (LGPL v3). | LGPL v3 |
 | [Nuke](https://github.com/kean/Nuke) et NukeUI | Chargement et cache d'images, composant `LazyImage`. | MIT |
-| [SwiftSoup](https://github.com/scinfu/SwiftSoup) | Analyse HTML native pour le pont `html.parse` et le shim `org.jsoup`. | MIT |
+| [SwiftSoup](https://github.com/scinfu/SwiftSoup) et [Kanna](https://github.com/tid-kijyun/Kanna) | Analyse HTML native pour le shim `org.jsoup` et l'extraction des extensions. | MIT |
 | [ZIPFoundation](https://github.com/weichsel/ZIPFoundation) | Archives de sauvegarde `.zip` et extraction des archives APK. | MIT |
+| [Alamofire](https://github.com/Alamofire/Alamofire) | Client HTTP (dépôts, services). | MIT |
+| [CryptoSwift](https://github.com/krzyzanowskim/CryptoSwift) | Primitives cryptographiques des shims (AES, HMAC, hachages). | MIT |
+| [SwiftProtobuf](https://github.com/apple/swift-protobuf), [UIImageColors](https://github.com/jathu/UIImageColors), [KeychainAccess](https://github.com/kishikawakatsumi/KeychainAccess) | Protobuf, palette d'image, trousseau des trackers. | MIT |
 
 Le moteur Dalvik (`TachianimeKit/Sources/CDalvikVM`) est une bibliothèque C11 interne sans dépendance externe. Outils de build : XcodeGen, Xcode, GitHub Actions.
 
@@ -170,20 +163,28 @@ cp -R build/Build/Products/Release-iphoneos/Tachianime.app Payload/
 zip -qry Tachianime-unsigned.ipa Payload
 ```
 
-Le projet généré inclut automatiquement la cible C11 `CDalvikVM` (via `TachianimeKit/Package.swift`) et le bridging header `Tachianime/Tachianime-Bridging-Header.h` (via `project.yml`). L'auto-test du moteur Dalvik peut être lancé seul, sans Xcode :
+Le projet généré inclut automatiquement la cible C11 `CDalvikVM` (via `TachianimeKit/Package.swift`) et le bridging header `Tachianime/Tachianime-Bridging-Header.h` (via `project.yml`). Les auto-tests du moteur Dalvik peuvent être lancés seuls, sans Xcode :
 
 ```bash
 python3 tools/dalvik_selftest/make_fixture.py /tmp/tachianime-dex-fixture.dex
 cc -std=c11 -O2 -Wall -Wextra -I TachianimeKit/Sources/CDalvikVM/include \
   tools/dalvik_selftest/selftest.c \
-  TachianimeKit/Sources/CDalvikVM/dex_parser.c \
-  TachianimeKit/Sources/CDalvikVM/dalvik_vm.c \
-  TachianimeKit/Sources/CDalvikVM/dalvik_interp.c \
+  TachianimeKit/Sources/CDalvikVM/DexParser.c \
+  TachianimeKit/Sources/CDalvikVM/DalvikVM.c \
+  TachianimeKit/Sources/CDalvikVM/DalvikInterpreter.c \
   -lm -o /tmp/tachianime-dalvik-selftest
 /tmp/tachianime-dalvik-selftest /tmp/tachianime-dex-fixture.dex
+
+cc -std=c11 -O2 -Wall -Wextra \
+  -I TachianimeKit/Sources/CDalvikVM/include \
+  -I TachianimeKit/Sources/CDalvikVM \
+  tools/dalvik_selftest/parser_selftest.c \
+  TachianimeKit/Sources/CDalvikVM/DexParser.c \
+  -lm -o /tmp/tachianime-dex-parser-selftest
+/tmp/tachianime-dex-parser-selftest /tmp/tachianime-dex-fixture.dex
 ```
 
-Le workflow GitHub Actions [`.github/workflows/build-ios.yml`](.github/workflows/build-ios.yml) exécute cet auto-test C11, puis compile l'application sur `macos-15` à chaque `push` sur `main`, à chaque `pull_request` et sur demande (`workflow_dispatch`). Il publie l'artefact **`Tachianime-unsigned-ipa`** contenant **`Tachianime-unsigned.ipa`**, prêt à être installé avec SideStore ou AltStore. Les commandes détaillées, le téléchargement de l'artefact et les étapes d'installation sont dans [docs/BUILD.md](docs/BUILD.md).
+Le workflow GitHub Actions [`.github/workflows/build-ios.yml`](.github/workflows/build-ios.yml) exécute ces auto-tests C11, puis compile l'application sur `macos-15` à chaque `push` sur `main`, à chaque `pull_request` et sur demande (`workflow_dispatch`). Il publie l'artefact **`Tachianime-unsigned-ipa`** contenant **`Tachianime-unsigned.ipa`**, prêt à être installé avec SideStore ou AltStore. Les commandes détaillées, le téléchargement de l'artefact et les étapes d'installation sont dans [docs/BUILD.md](docs/BUILD.md).
 
 ---
 
@@ -220,7 +221,7 @@ Une fois connecté, liez un animé à un tracker depuis sa fiche (**Suivi**), pu
 
 **Plus → Sauvegardes et stockage** (ou **Plus → Paramètres → Données → Sauvegardes**) permet de :
 
-- exporter la bibliothèque, les catégories, les épisodes, l'historique, les extensions installées (scripts JavaScript et archives APK pour les sauvegardes `.zip`), les dépôts, les recherches sauvegardées, les liens de tracking et les réglages dans un fichier `.tachibackup.json` ou une archive `.tachibackup.zip` (contenant `backup.json`, `manifest.json`, `extensions/*.js` et `extensions/apk/*.apk`) ;
+- exporter la bibliothèque, les catégories, les épisodes, l'historique, les extensions installées (archives APK pour les sauvegardes `.zip`), les dépôts, les recherches sauvegardées, les liens de tracking et les réglages dans un fichier `.tachibackup.json` ou une archive `.tachibackup.zip` (contenant `backup.json`, `manifest.json` et `extensions/apk/*.apk`) ;
 - partager ce fichier via la feuille iOS (Fichiers, iCloud Drive, AirDrop…) ;
 - importer une sauvegarde depuis l'application Fichiers, avec remplacement des données et rechargement immédiat de tous les écrans ; une extension APK dont l'archive est absente ou illisible est ignorée et signalée dans le résumé d'import ;
 - enregistrer et restaurer des sauvegardes dans iCloud Drive lorsque le conteneur iCloud est disponible (sinon, l'export via la feuille de partage vers iCloud Drive reste possible sans entitlement).
@@ -232,18 +233,18 @@ Une fois connecté, liez un animé à un tracker depuis sa fiche (**Suivi**), pu
 ```
 .
 ├── Tachianime/                  Coquille de l'app (TachianimeApp.swift, bridging header, Assets.xcassets)
-├── TachianimeKit/               Swift Package : code Swift, cible C11 et ressources
+├── TachianimeKit/               Swift Package : code Swift et cible C11
 │   ├── Package.swift
 │   └── Sources/
-│       ├── CDalvikVM/           Moteur Dalvik C11 (parseur DEX, VM, interpréteur, include/CDalvikVM.h)
-│       └── TachianimeKit/       App, Core (dont Extensions/Dalvik et Shims), Features, Resources
+│       ├── CDalvikVM/           Moteur Dalvik C11 (DexParser, DalvikVM, DalvikInterpreter, include/CDalvikVM.h)
+│       └── TachianimeKit/       App, Core (DalvikVM, ExtensionShims, Extensions…), Features
 ├── docs/
 │   ├── ARCHITECTURE.md          Modules, flux, base de données, moteur Dalvik, lecteur, services
-│   ├── BUILD.md                 Compilation locale, auto-test C11, CI, installation
+│   ├── BUILD.md                 Compilation locale, auto-tests C11, CI, installation
 │   ├── CONTRACTS.md             Contrats internes de conception (référence historique)
-│   └── EXTENSIONS.md            Guide des extensions Dalvik/APK et JavaScript
+│   └── EXTENSIONS.md            Guide des extensions APK/DEX, dépôts, filtres et préférences
 ├── tools/
-│   ├── dalvik_selftest/         Fixture DEX et auto-test C11 (ASan/UBSan compatibles)
+│   ├── dalvik_selftest/         Fixture DEX et auto-tests C11 (moteur + parseur, ASan/UBSan compatibles)
 │   └── validate_repo.py         Vérifications statiques du dépôt
 ├── project.yml                  Définition XcodeGen
 ├── .github/workflows/build-ios.yml
@@ -255,6 +256,6 @@ Une fois connecté, liez un animé à un tracker depuis sa fiche (**Suivi**), pu
 
 ## Mentions légales
 
-Tachianime est un outil de lecture et de gestion de bibliothèque. L'application ne fournit, n'héberge et ne distribue aucun contenu vidéo : les catalogues et flux proviennent exclusivement des extensions et des sites tiers que vous choisissez d'utiliser. Vous êtes responsable du respect des lois applicables, des droits d'auteur et des conditions d'utilisation des sources que vous consultez. Les extensions de démonstration ne référencent que des œuvres du domaine public ou des films libres.
+Tachianime est un outil de lecture et de gestion de bibliothèque. L'application ne fournit, n'héberge et ne distribue aucun contenu vidéo : les catalogues et flux proviennent exclusivement des extensions et des sites tiers que vous choisissez d'utiliser. Vous êtes responsable du respect des lois applicables, des droits d'auteur et des conditions d'utilisation des sources que vous consultez.
 
 Le projet est distribué sous licence MIT (voir [LICENSE](LICENSE)).

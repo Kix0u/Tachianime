@@ -29,11 +29,22 @@ jobs:
           python3 tools/dalvik_selftest/make_fixture.py /tmp/tachianime-dex-fixture.dex
           cc -std=c11 -O2 -Wall -Wextra -I TachianimeKit/Sources/CDalvikVM/include \
             tools/dalvik_selftest/selftest.c \
-            TachianimeKit/Sources/CDalvikVM/dex_parser.c \
-            TachianimeKit/Sources/CDalvikVM/dalvik_vm.c \
-            TachianimeKit/Sources/CDalvikVM/dalvik_interp.c \
+            TachianimeKit/Sources/CDalvikVM/DexParser.c \
+            TachianimeKit/Sources/CDalvikVM/DalvikVM.c \
+            TachianimeKit/Sources/CDalvikVM/DalvikInterpreter.c \
             -lm -o /tmp/tachianime-dalvik-selftest
           /tmp/tachianime-dalvik-selftest /tmp/tachianime-dex-fixture.dex
+
+      - name: Verify DEX parser self-test
+        run: |
+          set -euo pipefail
+          cc -std=c11 -O2 -Wall -Wextra \
+            -I TachianimeKit/Sources/CDalvikVM/include \
+            -I TachianimeKit/Sources/CDalvikVM \
+            tools/dalvik_selftest/parser_selftest.c \
+            TachianimeKit/Sources/CDalvikVM/DexParser.c \
+            -lm -o /tmp/tachianime-dex-parser-selftest
+          /tmp/tachianime-dex-parser-selftest /tmp/tachianime-dex-fixture.dex
 
       - name: Select newest installed Xcode
         run: |

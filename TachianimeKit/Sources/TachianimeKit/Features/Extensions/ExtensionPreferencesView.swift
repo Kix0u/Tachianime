@@ -1,7 +1,9 @@
 import Foundation
 import SwiftUI
 
-/// Dynamic form generated from the native preference screen exposed by an APK extension.
+/// Dynamic form generated from the native preference screen exposed by an APK extension
+/// (`setupPreferenceScreen` with `PreferenceScreen`, `ListPreference`, `MultiSelectListPreference`,
+/// `EditTextPreference` and `SwitchPreferenceCompat`).
 struct ExtensionPreferencesView: View {
     @EnvironmentObject private var env: AppEnvironment
     let extensionId: String
@@ -66,6 +68,9 @@ private struct S6ExtensionPreferencesContent: View {
                 guard let oldValue, oldValue != newValue else { return }
                 commitText(forKey: oldValue)
             }
+            .onDisappear {
+                commitPendingText()
+            }
         }
     }
 
@@ -116,8 +121,16 @@ private struct S6ExtensionPreferencesContent: View {
             )
             .padding(.vertical, 12)
         } else {
-            ForEach(fields) { field in
-                fieldCard(field)
+            let sections = ExtensionPreferencesBridge.sections(from: fields)
+            ForEach(sections) { section in
+                VStack(alignment: .leading, spacing: 12) {
+                    if let title = section.title, !title.isEmpty {
+                        SectionHeader(title: title)
+                    }
+                    ForEach(section.fields) { field in
+                        fieldCard(field)
+                    }
+                }
             }
         }
     }
@@ -138,6 +151,8 @@ private struct S6ExtensionPreferencesContent: View {
                 .tint(Color.accentColor)
             case .list:
                 listField(field)
+            case .multiSelect:
+                multiSelectField(field)
             case .text, .secureText:
                 textField(field)
             }
@@ -199,6 +214,44 @@ private struct S6ExtensionPreferencesContent: View {
     }
 
     @ViewBuilder
+    private func multiSelectField(_ field: ExtensionPreferenceField) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            fieldLabel(field)
+            if field.options.isEmpty {
+                Text("Aucune valeur disponible.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                let selected = currentMultiSelect(field)
+                VStack(spacing: 0) {
+                    ForEach(field.options) { option in
+                        Button {
+                            toggleMultiSelect(field, value: option.value)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: selected.contains(option.value) ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(selected.contains(option.value) ? Color.accentColor : Color.secondary)
+                                Text(option.label)
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.vertical, 9)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        if option.id != field.options.last?.id {
+                            Divider()
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+        }
+    }
+
+    @ViewBuilder
     private func textField(_ field: ExtensionPreferenceField) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             fieldLabel(field)
@@ -239,6 +292,13 @@ private struct S6ExtensionPreferencesContent: View {
         return false
     }
 
+    private func currentMultiSelect(_ field: ExtensionPreferenceField) -> Set<String> {
+        if let value = currentValues[field.key] {
+            return Set(ExtensionPreferencesBridge.stringValues(value))
+        }
+        return Set(ExtensionPreferencesBridge.defaultStringValues(field))
+    }
+
     private func selectedOptionLabel(_ field: ExtensionPreferenceField) -> String {
         guard let current = currentString(field) else { return "Choisir…" }
         return field.options.first(where: { $0.value == current })?.label ?? current
@@ -276,7 +336,7 @@ private struct S6ExtensionPreferencesContent: View {
             isLoading = false
         } catch {
             fields = []
-            loadError = s6Message(error)
+            loadError = preferencesErrorMessage(error)
             isLoading = false
         }
     }
@@ -288,8 +348,18 @@ private struct S6ExtensionPreferencesContent: View {
             currentValues[field.key] = value
             saveError = nil
         } catch {
-            saveError = s6Message(error)
+            saveError = preferencesErrorMessage(error)
         }
+    }
+
+    private func toggleMultiSelect(_ field: ExtensionPreferenceField, value: String) {
+        var selected = currentMultiSelect(field)
+        if selected.contains(value) {
+            selected.remove(value)
+        } else {
+            selected.insert(value)
+        }
+        save(field, value: ExtensionPreferencesBridge.multiSelectValue(selected))
     }
 
     private func commitText(forKey key: String) {
@@ -307,5 +377,12 @@ private struct S6ExtensionPreferencesContent: View {
         for field in fields where field.kind == .text || field.kind == .secureText {
             commitText(forKey: field.key)
         }
+    }
+
+    private func preferencesErrorMessage(_ error: Error) -> String {
+        if let localized = error as? LocalizedError, let description = localized.errorDescription, !description.isEmpty {
+            return description
+        }
+        return error.localizedDescription
     }
 }

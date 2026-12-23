@@ -1,0 +1,1071 @@
+import Foundation
+
+/// Technical descriptors of the extension API consumed by the Dalvik interpreter.
+/// The namespace strings are ABI identifiers only; they never appear in the interface.
+enum SourceABI {
+    static let namespace = "Leu/kanade/" + "tachi" + "yomi" + "/animesource"
+    static let model = namespace + "/model"
+    static let online = namespace + "/online"
+    static let network = "Leu/kanade/" + "tachi" + "yomi" + "/network/"
+
+    static let sAnime = model + "/SAnime;"
+    static let sEpisode = model + "/SEpisode;"
+    static let video = model + "/Video;"
+    static let track = model + "/Track;"
+    static let animesPage = model + "/AnimesPage;"
+    static let animeFilterList = model + "/AnimeFilterList;"
+    static let filterPrefix = model + "/AnimeFilter"
+    static let filterHeader = filterPrefix + "$Header;"
+    static let filterSeparator = filterPrefix + "$Separator;"
+    static let filterText = filterPrefix + "$Text;"
+    static let filterCheckBox = filterPrefix + "$CheckBox;"
+    static let filterTriState = filterPrefix + "$TriState;"
+    static let filterSelect = filterPrefix + "$Select;"
+    static let filterSort = filterPrefix + "$Sort;"
+    static let filterSortSelection = filterPrefix + "$Sort$Selection;"
+    static let filterMultiSelect = filterPrefix + "$MultiSelect;"
+    static let filterGroup = filterPrefix + "$Group;"
+
+    static let animeSource = namespace + "/AnimeSource;"
+    static let animeCatalogueSource = namespace + "/AnimeCatalogueSource;"
+    static let configurableAnimeSource = namespace + "/ConfigurableAnimeSource;"
+    static let animeSourceFactory = namespace + "/AnimeSourceFactory;"
+    static let sourceFactory = namespace + "/SourceFactory;"
+    static let animeHttpSource = online + "/AnimeHttpSource;"
+    static let parsedAnimeHttpSource = online + "/ParsedAnimeHttpSource;"
+    static let httpAnimeSource = online + "/HttpAnimeSource;"
+    static let resolvableAnimeSource = online + "/ResolvableAnimeSource;"
+    static let legacyParsedSource = "Lkeiyoushi/utils/ParsedAnimeHttpLegacySource;"
+    static let networkHelper = network + "NetworkHelper;"
+
+    static let request = "Lokhttp3/Request;"
+    static let response = "Lokhttp3/Response;"
+    static let headersBuilder = "Lokhttp3/Headers$Builder;"
+    static let headers = "Lokhttp3/Headers;"
+    static let okHttpClient = "Lokhttp3/OkHttpClient;"
+    static let document = "Lorg/jsoup/nodes/Document;"
+    static let element = "Lorg/jsoup/nodes/Element;"
+    static let jsoupClass = "Lorg/jsoup/Jsoup;"
+    static let list = "Ljava/util/List;"
+    static let arrayList = "Ljava/util/ArrayList;"
+    static let continuation = "Lkotlin/coroutines/Continuation;"
+
+    static let defaultUserAgent = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+
+    static var sAnimeCompanion: String { String(sAnime.dropLast()) + "$Companion;" }
+    static var sEpisodeCompanion: String { String(sEpisode.dropLast()) + "$Companion;" }
+
+    static var filterClasses: [String] {
+        [filterHeader, filterSeparator, filterText, filterCheckBox, filterTriState, filterSelect, filterSort, filterSortSelection, filterMultiSelect, filterGroup]
+    }
+
+    static var baseClasses: [String] {
+        [
+            animeSource,
+            animeCatalogueSource,
+            configurableAnimeSource,
+            animeSourceFactory,
+            sourceFactory,
+            animeHttpSource,
+            parsedAnimeHttpSource,
+            httpAnimeSource,
+            resolvableAnimeSource,
+            legacyParsedSource
+        ]
+    }
+
+    static var modelClasses: [String] {
+        [sAnime, sEpisode, video, track, animesPage, sAnimeCompanion, sEpisodeCompanion] + filterClasses
+    }
+}
+
+/// Returns true when an error means that a method has no bytecode and no native shim.
+func isDalvikMissingImplementation(_ error: Error) -> Bool {
+    let message: String
+    if let localized = error as? LocalizedError, let description = localized.errorDescription {
+        message = description
+    } else {
+        message = error.localizedDescription
+    }
+    let lowered = message.lowercased()
+    return lowered.contains("non prise en charge")
+        || lowered.contains("introuvable")
+        || lowered.contains("not found")
+        || lowered.contains("no implementation")
+        || lowered.contains("unsupported method")
+}
+
+/// Registers the standard source API shims (models, filters, HTTP source defaults).
+func installSourceShims(registry: DalvikShimRegistry, host: DalvikShimHost) {
+    let handler: DalvikShimHandler = { vm, classDesc, method, signature, receiver, args in
+        try handleSourceCall(vm: vm, classDesc: classDesc, method: method, signature: signature, receiver: receiver, args: args)
+    }
+    registry.register(classes: SourceABI.baseClasses + SourceABI.modelClasses, handler: handler)
+    registry.register(prefix: SourceABI.namespace + "/", handler: handler)
+    registry.registerFallback(handler)
+}
+
+private enum SourcePageStyle {
+    case popular
+    case latest
+    case search
+}
+
+private struct SourcePageHooks {
+    let selectorNames: [String]
+    let fromElementNames: [String]
+    let nextSelectorNames: [String]
+    let elementSignature: String
+}
+
+private let popularHooks = SourcePageHooks(
+    selectorNames: ["popularAnimeSelector"],
+    fromElementNames: ["popularAnimeFromElement"],
+    nextSelectorNames: ["popularAnimeNextPageSelector"],
+    elementSignature: "(\(SourceABI.element))\(SourceABI.sAnime)"
+)
+
+private let latestHooks = SourcePageHooks(
+    selectorNames: ["latestUpdatesSelector", "latestAnimeSelector"],
+    fromElementNames: ["latestUpdatesFromElement", "latestAnimeFromElement"],
+    nextSelectorNames: ["latestUpdatesNextPageSelector", "latestAnimeNextPageSelector"],
+    elementSignature: "(\(SourceABI.element))\(SourceABI.sAnime)"
+)
+
+private let searchHooks = SourcePageHooks(
+    selectorNames: ["searchAnimeSelector"],
+    fromElementNames: ["searchAnimeFromElement"],
+    nextSelectorNames: ["searchAnimeNextPageSelector"],
+    elementSignature: "(\(SourceABI.element))\(SourceABI.sAnime)"
+)
+
+// MARK: - Dispatch
+
+private func handleSourceCall(
+    vm: DalvikVM,
+    classDesc: String,
+    method: String,
+    signature: String,
+    receiver: UInt32,
+    args: [DVValue]
+) throws -> DVValue {
+    let isModel = isModelOrFilterClass(classDesc)
+
+    if method == "<init>" {
+        if isModel {
+            return try handleModelConstructor(vm: vm, classDesc: classDesc, receiver: receiver, args: args)
+        }
+        if receiver != 0, vm.fieldRef(receiver, "network") == 0 {
+            vm.setFieldRef(receiver, "network", vm.newObject(SourceABI.networkHelper))
+        }
+        return .void
+    }
+
+    if method == "<sget>" {
+        let fieldName = signature.split(separator: ":").first.map(String.init) ?? ""
+        if fieldName == "Companion" {
+            if classDesc == SourceABI.sAnime || classDesc == String(SourceABI.sAnime.dropLast()) + ";" {
+                return .object(vm.newObject(SourceABI.sAnimeCompanion))
+            }
+            if classDesc == SourceABI.sEpisode {
+                return .object(vm.newObject(SourceABI.sEpisodeCompanion))
+            }
+        }
+        throw DalvikError.methodNotFound("\(classDesc)-><sget>\(signature)")
+    }
+    if method == "<sput>" {
+        return .void
+    }
+
+    if method == "create" {
+        if classDesc == SourceABI.sAnime || classDesc == SourceABI.sAnimeCompanion {
+            return .object(makeSAnime(vm))
+        }
+        if classDesc == SourceABI.sEpisode || classDesc == SourceABI.sEpisodeCompanion {
+            return .object(makeSEpisode(vm))
+        }
+    }
+
+    if method == "setUrlWithoutDomain" && isModel {
+        let value = args.first.flatMap { vm.stringValue(of: $0) } ?? ""
+        vm.setFieldString(receiver, "url", value)
+        return .void
+    }
+
+    if isModel, (method.hasPrefix("get") || method.hasPrefix("set") || method.hasPrefix("is")) {
+        return try handlePropertyAccess(vm: vm, classDesc: classDesc, method: method, signature: signature, receiver: receiver, args: args)
+    }
+
+    // Shared HTTP source defaults.
+    switch method {
+    case "headersBuilder":
+        return .object(makeHeadersBuilder(vm))
+    case "getHeaders":
+        return .object(buildHeadersRef(vm, receiver: receiver))
+    case "getNetwork":
+        let descriptor = returnDescriptor(signature)
+        let target = descriptor.hasPrefix("L") && descriptor.hasSuffix(";") ? descriptor : SourceABI.networkHelper
+        return .object(vm.newObject(target))
+    case "getClient":
+        return .object(try makeDefaultClient(vm))
+    case "getSupportsLatest":
+        return .bool(vm.fieldBool(receiver, "supportsLatest"))
+    case "getId":
+        return .long(vm.fieldLong(receiver, "id"))
+    case "getVersionId":
+        let version = vm.fieldValue(receiver, "versionId")?.intValue ?? 0
+        return .int32(version > 0 ? version : 1)
+    case "getName":
+        return .object(vm.newString(vm.fieldString(receiver, "name") ?? ""))
+    case "getLang":
+        return .object(vm.newString(vm.fieldString(receiver, "lang") ?? ""))
+    case "getBaseUrl":
+        return .object(vm.newString(vm.fieldString(receiver, "baseUrl") ?? ""))
+    case "getFilterList":
+        let listRef = try makeEmptyFilterList(vm)
+        return .object(listRef)
+    case "getUrlWithoutDomain":
+        let raw = args.first.flatMap { vm.stringValue(of: $0) } ?? ""
+        return .object(vm.newString(urlWithoutDomain(raw)))
+    case "getAnimeUrl":
+        let base = receiverBaseUrl(vm, receiver: receiver)
+        guard let argument = args.first, argument.kind == DVKind.object, argument.ref != 0 else {
+            return .object(vm.newString(base))
+        }
+        let resolved = resolveFromBase(vm.fieldString(argument.ref, "url") ?? "", base: base)
+        return .object(vm.newString(resolved))
+    case "getEpisodeUrl":
+        let base = receiverBaseUrl(vm, receiver: receiver)
+        guard let argument = args.first, argument.kind == DVKind.object, argument.ref != 0 else {
+            return .object(vm.newString(base))
+        }
+        let resolved = resolveFromBase(vm.fieldString(argument.ref, "url") ?? "", base: base)
+        return .object(vm.newString(resolved))
+    default:
+        break
+    }
+
+    // High-level catalogue / details API (non-Rx Kotlin methods). These shims are only reached
+    // when the extension library base classes are absent from the APK bytecode.
+    switch method {
+    case "getPopularAnime", "fetchPopularAnime":
+        let page = DVValue.int(Int(args.first?.intValue ?? 1))
+        return try requestAndParse(
+            vm: vm,
+            receiver: receiver,
+            requestMethod: "popularAnimeRequest",
+            requestSignature: "(I)\(SourceABI.request)",
+            requestArgs: [page],
+            fallback: { try makeSourceRequest(vm: vm, receiver: receiver, path: "/popular?page=\(page.intValue)") },
+            parseCandidates: [("popularAnimeParse", "(\(SourceABI.response))\(SourceABI.animesPage)")]
+        )
+    case "getLatestUpdates", "getLatestAnime", "fetchLatestUpdates", "fetchLatestAnime":
+        let page = DVValue.int(Int(args.first?.intValue ?? 1))
+        return try requestAndParse(
+            vm: vm,
+            receiver: receiver,
+            requestMethod: "latestUpdatesRequest",
+            requestSignature: "(I)\(SourceABI.request)",
+            requestArgs: [page],
+            fallback: { try makeSourceRequest(vm: vm, receiver: receiver, path: "/latest?page=\(page.intValue)") },
+            parseCandidates: [
+                ("latestUpdatesParse", "(\(SourceABI.response))\(SourceABI.animesPage)"),
+                ("latestAnimeParse", "(\(SourceABI.response))\(SourceABI.animesPage)")
+            ]
+        )
+    case "getSearchAnime", "fetchSearchAnime":
+        let page = DVValue.int(Int(args.count > 0 ? args[0].intValue : 1))
+        let queryRef: UInt32 = args.count > 1 && args[1].kind == DVKind.object ? args[1].ref : 0
+        let query = queryRef != 0 ? (vm.string(queryRef) ?? "") : ""
+        let filtersRef: UInt32 = args.count > 2 && args[2].kind == DVKind.object ? args[2].ref : 0
+        let queryValue: DVValue = queryRef != 0 ? .object(queryRef) : .object(vm.newString(query))
+        let filtersValue: DVValue
+        if filtersRef != 0 {
+            filtersValue = .object(filtersRef)
+        } else {
+            filtersValue = .object(try makeEmptyFilterList(vm))
+        }
+        return try requestAndParse(
+            vm: vm,
+            receiver: receiver,
+            requestMethod: "searchAnimeRequest",
+            requestSignature: "(ILjava/lang/String;\(SourceABI.animeFilterList))\(SourceABI.request)",
+            requestArgs: [page, queryValue, filtersValue],
+            fallback: { try makeSourceRequest(vm: vm, receiver: receiver, path: "/search?q=\(encodeQueryValue(query))&page=\(page.intValue)") },
+            parseCandidates: [("searchAnimeParse", "(\(SourceABI.response))\(SourceABI.animesPage)")]
+        )
+    case "getAnimeDetails", "fetchAnimeDetails":
+        let animeRef: UInt32 = (args.first?.kind ?? 0) == DVKind.object ? (args.first?.ref ?? 0) : 0
+        return try requestAndParse(
+            vm: vm,
+            receiver: receiver,
+            requestMethod: "animeDetailsRequest",
+            requestSignature: "(\(SourceABI.sAnime))\(SourceABI.request)",
+            requestArgs: [.object(animeRef)],
+            fallback: { try makeSourceRequest(vm: vm, receiver: receiver, path: "/anime/\(urlWithoutDomain(vm.fieldString(animeRef, "url") ?? ""))") },
+            parseCandidates: [("animeDetailsParse", "(\(SourceABI.response))\(SourceABI.sAnime)")]
+        )
+    case "getEpisodeList", "fetchEpisodeList":
+        let animeRef: UInt32 = (args.first?.kind ?? 0) == DVKind.object ? (args.first?.ref ?? 0) : 0
+        return try requestAndParse(
+            vm: vm,
+            receiver: receiver,
+            requestMethod: "episodeListRequest",
+            requestSignature: "(\(SourceABI.sAnime))\(SourceABI.request)",
+            requestArgs: [.object(animeRef)],
+            fallback: { try makeSourceRequest(vm: vm, receiver: receiver, path: "/anime/\(urlWithoutDomain(vm.fieldString(animeRef, "url") ?? ""))") },
+            parseCandidates: [("episodeListParse", "(\(SourceABI.response))\(SourceABI.list)")]
+        )
+    case "getVideoList", "fetchVideoList":
+        let episodeRef: UInt32 = (args.first?.kind ?? 0) == DVKind.object ? (args.first?.ref ?? 0) : 0
+        return try requestAndParse(
+            vm: vm,
+            receiver: receiver,
+            requestMethod: "videoListRequest",
+            requestSignature: "(\(SourceABI.sEpisode))\(SourceABI.request)",
+            requestArgs: [.object(episodeRef)],
+            fallback: { try makeSourceRequest(vm: vm, receiver: receiver, path: "/episode/\(urlWithoutDomain(vm.fieldString(episodeRef, "url") ?? ""))") },
+            parseCandidates: [("videoListParse", "(\(SourceABI.response))\(SourceABI.list)")]
+        )
+    default:
+        break
+    }
+
+    // Legacy parsed source defaults.
+    switch method {
+    case "popularAnimeParse" where signature.contains("Lokhttp3/Response;"):
+        return try parsePageDefault(vm: vm, receiver: receiver, responseRef: args.first?.ref ?? 0, hooks: popularHooks)
+    case "latestUpdatesParse" where signature.contains("Lokhttp3/Response;"),
+         "latestAnimeParse" where signature.contains("Lokhttp3/Response;"):
+        return try parsePageDefault(vm: vm, receiver: receiver, responseRef: args.first?.ref ?? 0, hooks: latestHooks)
+    case "searchAnimeParse" where signature.contains("Lokhttp3/Response;"):
+        return try parsePageDefault(vm: vm, receiver: receiver, responseRef: args.first?.ref ?? 0, hooks: searchHooks)
+    case "animeDetailsParse" where signature.contains("Lokhttp3/Response;"):
+        return try parseDetailsDefault(vm: vm, receiver: receiver, responseRef: args.first?.ref ?? 0)
+    case "episodeListParse" where signature.contains("Lokhttp3/Response;"):
+        return try parseEpisodeListDefault(vm: vm, receiver: receiver, responseRef: args.first?.ref ?? 0)
+    default:
+        break
+    }
+
+    // Default request builders.
+    switch method {
+    case "popularAnimeRequest":
+        let page = Int(args.first?.intValue ?? 1)
+        return try makeSourceRequest(vm: vm, receiver: receiver, path: "/popular?page=\(page)")
+    case "latestUpdatesRequest", "latestAnimeRequest":
+        let page = Int(args.first?.intValue ?? 1)
+        return try makeSourceRequest(vm: vm, receiver: receiver, path: "/latest?page=\(page)")
+    case "searchAnimeRequest":
+        let page = Int(args.count > 0 ? args[0].intValue : 1)
+        let query = args.count > 1 ? (vm.stringValue(of: args[1]) ?? "") : ""
+        let path = "/search?q=\(encodeQueryValue(query))&page=\(page)"
+        return try makeSourceRequest(vm: vm, receiver: receiver, path: path)
+    case "animeDetailsRequest", "episodeListRequest":
+        guard let argument = args.first, argument.kind == DVKind.object, argument.ref != 0 else {
+            throw DalvikError.runtime("Argument d'animé absent pour construire la requête.")
+        }
+        let baseUrl = receiverBaseUrl(vm, receiver: receiver)
+        let url = resolveFromBase(vm.fieldString(argument.ref, "url") ?? "", base: baseUrl)
+        return try makeSourceRequest(vm: vm, receiver: receiver, absoluteURL: url)
+    case "videoListRequest":
+        guard let argument = args.first, argument.kind == DVKind.object, argument.ref != 0 else {
+            throw DalvikError.runtime("Argument d'épisode absent pour construire la requête.")
+        }
+        let baseUrl = receiverBaseUrl(vm, receiver: receiver)
+        let url = resolveFromBase(vm.fieldString(argument.ref, "url") ?? "", base: baseUrl)
+        return try makeSourceRequest(vm: vm, receiver: receiver, absoluteURL: url)
+    default:
+        break
+    }
+
+    throw DalvikError.methodNotFound("\(classDesc)->\(method)\(signature)")
+}
+
+// MARK: - Models and filters
+
+private func isModelOrFilterClass(_ classDesc: String) -> Bool {
+    if classDesc.hasPrefix(SourceABI.filterPrefix + "$") { return true }
+    switch classDesc {
+    case SourceABI.sAnime, SourceABI.sEpisode, SourceABI.video, SourceABI.track, SourceABI.animesPage,
+         SourceABI.sAnimeCompanion, SourceABI.sEpisodeCompanion:
+        return true
+    default:
+        return false
+    }
+}
+
+private func returnDescriptor(_ signature: String) -> String {
+    guard let paren = signature.firstIndex(of: ")") else { return "V" }
+    return String(signature[signature.index(after: paren)...])
+}
+
+private func lowerFirst(_ value: String) -> String {
+    guard let first = value.first else { return value }
+    return first.lowercased() + value.dropFirst()
+}
+
+private func convertValue(_ value: DVValue?, to descriptor: String) -> DVValue {
+    guard let first = descriptor.first else { return .void }
+    switch first {
+    case "V": return .void
+    case "Z": return .bool(value?.boolValue ?? false)
+    case "I", "B", "S", "C": return .int32(value?.intValue ?? 0)
+    case "J": return .long(value?.longValue ?? 0)
+    case "F": return .float(value?.floatValue ?? 0)
+    case "D": return .double(value?.doubleValue ?? 0)
+    default:
+        if let value, value.kind == DVKind.object {
+            return .object(value.ref)
+        }
+        return .object(0)
+    }
+}
+
+private func isIntegerKind(_ kind: Int32) -> Bool {
+    kind == DVKind.int || kind == DVKind.byte || kind == DVKind.short || kind == DVKind.char
+}
+
+private func handlePropertyAccess(
+    vm: DalvikVM,
+    classDesc: String,
+    method: String,
+    signature: String,
+    receiver: UInt32,
+    args: [DVValue]
+) throws -> DVValue {
+    let field: String
+    if method.hasPrefix("get") && method.count > 3 {
+        field = lowerFirst(String(method.dropFirst(3)))
+    } else if method.hasPrefix("is") && method.count > 2 {
+        field = lowerFirst(String(method.dropFirst(2)))
+    } else if method.hasPrefix("set") && method.count > 3 {
+        field = lowerFirst(String(method.dropFirst(3)))
+    } else {
+        throw DalvikError.methodNotFound("\(classDesc)->\(method)\(signature)")
+    }
+
+    if method.hasPrefix("set") {
+        guard let value = args.first else { return .void }
+        vm.setFieldValue(receiver, field, value)
+        return .void
+    }
+
+    var value = vm.fieldValue(receiver, field)
+    if value == nil {
+        switch field {
+        case "thumbnail_url":
+            value = vm.fieldValue(receiver, "thumbnailUrl")
+        case "banner_url":
+            value = vm.fieldValue(receiver, "bannerUrl")
+        default:
+            break
+        }
+    }
+    return convertValue(value, to: returnDescriptor(signature))
+}
+
+private func makeArrayList(_ vm: DalvikVM) -> UInt32 {
+    (try? vm.construct(SourceABI.arrayList)) ?? 0
+}
+
+private func initializeSAnime(_ vm: DalvikVM, ref: UInt32) {
+    vm.setFieldString(ref, "url", "")
+    vm.setFieldString(ref, "title", "")
+    vm.setFieldString(ref, "thumbnail_url", nil)
+    vm.setFieldString(ref, "banner_url", nil)
+    vm.setFieldString(ref, "description", nil)
+    vm.setFieldString(ref, "artist", nil)
+    vm.setFieldString(ref, "author", nil)
+    vm.setFieldInt(ref, "status", 0)
+    vm.setFieldBool(ref, "initialized", false)
+    vm.setFieldBool(ref, "favorite", false)
+    vm.setFieldLong(ref, "source", 0)
+    let genre = makeArrayList(vm)
+    if genre != 0 {
+        vm.setFieldRef(ref, "genre", genre)
+    }
+}
+
+private func initializeSEpisode(_ vm: DalvikVM, ref: UInt32) {
+    vm.setFieldString(ref, "url", "")
+    vm.setFieldString(ref, "name", "")
+    vm.setFieldString(ref, "scanlator", nil)
+    vm.setFieldString(ref, "thumbnail_url", nil)
+    vm.setFieldFloat(ref, "episode_number", 0)
+    vm.setFieldLong(ref, "date_upload", 0)
+    vm.setFieldBool(ref, "filler", false)
+    vm.setFieldBool(ref, "initialized", false)
+}
+
+private func makeSAnime(_ vm: DalvikVM) -> UInt32 {
+    let ref = vm.newObject(SourceABI.sAnime)
+    initializeSAnime(vm, ref: ref)
+    return ref
+}
+
+private func makeSEpisode(_ vm: DalvikVM) -> UInt32 {
+    let ref = vm.newObject(SourceABI.sEpisode)
+    initializeSEpisode(vm, ref: ref)
+    return ref
+}
+
+private func makeSelection(_ vm: DalvikVM, index: Int32, ascending: Bool) -> UInt32 {
+    let ref = vm.newObject(SourceABI.filterSortSelection)
+    vm.setFieldInt(ref, "index", index)
+    vm.setFieldBool(ref, "ascending", ascending)
+    return ref
+}
+
+private func firstValuesRef(_ vm: DalvikVM, args: [DVValue]) -> UInt32 {
+    for arg in args where arg.kind == DVKind.object && arg.ref != 0 {
+        if vm.isArray(arg.ref) {
+            return arg.ref
+        }
+        let name = vm.className(arg.ref) ?? ""
+        if name.contains("List") || name.contains("Collection") || name.contains("Set;") {
+            return arg.ref
+        }
+    }
+    return 0
+}
+
+private func handleModelConstructor(
+    vm: DalvikVM,
+    classDesc: String,
+    receiver: UInt32,
+    args: [DVValue]
+) throws -> DVValue {
+    guard receiver != 0 else { return .void }
+
+    if classDesc == SourceABI.sAnime {
+        initializeSAnime(vm, ref: receiver)
+        if let title = args.first.flatMap({ vm.stringValue(of: $0) }), !title.isEmpty {
+            vm.setFieldString(receiver, "title", title)
+        }
+        return .void
+    }
+    if classDesc == SourceABI.sEpisode {
+        initializeSEpisode(vm, ref: receiver)
+        return .void
+    }
+    if classDesc == SourceABI.animesPage {
+        for arg in args where arg.kind == DVKind.object && arg.ref != 0 {
+            if vm.isArray(arg.ref) {
+                vm.setFieldRef(receiver, "animes", arg.ref)
+                break
+            }
+            let name = vm.className(arg.ref) ?? ""
+            if name.contains("List") || name.contains("Collection") {
+                vm.setFieldRef(receiver, "animes", arg.ref)
+                break
+            }
+        }
+        if let boolArg = args.first(where: { $0.kind == DVKind.boolean }) {
+            vm.setFieldBool(receiver, "hasNextPage", boolArg.boolValue)
+        }
+        return .void
+    }
+    if classDesc == SourceABI.track {
+        let strings = args.compactMap { vm.stringValue(of: $0) }
+        let url = strings.count > 0 ? strings[0] : ""
+        let lang = strings.count > 1 ? strings[1] : "und"
+        let label = strings.count > 2 ? strings[2] : lang
+        vm.setFieldString(receiver, "url", url)
+        vm.setFieldString(receiver, "lang", lang)
+        vm.setFieldString(receiver, "label", label)
+        return .void
+    }
+    if classDesc == SourceABI.video {
+        let strings = args.compactMap { vm.stringValue(of: $0) }.filter { !$0.isEmpty }
+        if let first = strings.first {
+            vm.setFieldString(receiver, "videoUrl", first)
+            vm.setFieldString(receiver, "url", first)
+            if strings.count > 1 {
+                vm.setFieldString(receiver, "quality", strings[1])
+                vm.setFieldString(receiver, "videoTitle", strings[1])
+                vm.setFieldString(receiver, "videoResolution", strings[1])
+            }
+        }
+        for arg in args where arg.kind == DVKind.object && arg.ref != 0 {
+            let name = vm.className(arg.ref) ?? ""
+            if name.hasSuffix("Headers;") {
+                vm.setFieldRef(receiver, "headers", arg.ref)
+            } else if name.contains("List") || name.contains("Collection") {
+                if vm.fieldRef(receiver, "subtitleTracks") == 0 {
+                    vm.setFieldRef(receiver, "subtitleTracks", arg.ref)
+                }
+            } else if name.contains("Map") {
+                vm.setFieldRef(receiver, "headersMap", arg.ref)
+            }
+        }
+        return .void
+    }
+    if classDesc.hasPrefix(SourceABI.filterPrefix + "$") {
+        return try handleFilterConstructor(vm: vm, classDesc: classDesc, receiver: receiver, args: args)
+    }
+    return .void
+}
+
+private func handleFilterConstructor(
+    vm: DalvikVM,
+    classDesc: String,
+    receiver: UInt32,
+    args: [DVValue]
+) throws -> DVValue {
+    let name = args.compactMap { vm.stringValue(of: $0) }.first ?? ""
+    let valuesRef = firstValuesRef(vm, args: args)
+    let intValues = args.filter { isIntegerKind($0.kind) }
+
+    if classDesc == SourceABI.filterHeader || classDesc == SourceABI.filterSeparator {
+        vm.setFieldString(receiver, "name", name)
+        return .void
+    }
+    if classDesc == SourceABI.filterText {
+        vm.setFieldString(receiver, "name", name)
+        let strings = args.compactMap { vm.stringValue(of: $0) }
+        vm.setFieldString(receiver, "state", strings.count > 1 ? strings[1] : "")
+        return .void
+    }
+    if classDesc == SourceABI.filterCheckBox {
+        vm.setFieldString(receiver, "name", name)
+        let state = args.first(where: { $0.kind == DVKind.boolean })?.boolValue ?? false
+        vm.setFieldBool(receiver, "state", state)
+        return .void
+    }
+    if classDesc == SourceABI.filterTriState {
+        vm.setFieldString(receiver, "name", name)
+        vm.setFieldInt(receiver, "state", intValues.first?.intValue ?? 0)
+        return .void
+    }
+    if classDesc == SourceABI.filterSortSelection {
+        vm.setFieldInt(receiver, "index", intValues.first?.intValue ?? 0)
+        vm.setFieldBool(receiver, "ascending", args.first(where: { $0.kind == DVKind.boolean })?.boolValue ?? true)
+        return .void
+    }
+    if classDesc == SourceABI.filterSelect {
+        vm.setFieldString(receiver, "name", name)
+        vm.setFieldRef(receiver, "values", valuesRef)
+        vm.setFieldInt(receiver, "state", intValues.first?.intValue ?? 0)
+        return .void
+    }
+    if classDesc == SourceABI.filterSort {
+        vm.setFieldString(receiver, "name", name)
+        vm.setFieldRef(receiver, "values", valuesRef)
+        if let selection = args.first(where: { $0.kind == DVKind.object && $0.ref != 0 && (vm.className($0.ref) ?? "").contains("Selection") }) {
+            vm.setFieldRef(receiver, "state", selection.ref)
+        } else {
+            vm.setFieldRef(receiver, "state", makeSelection(vm, index: 0, ascending: true))
+        }
+        return .void
+    }
+    if classDesc == SourceABI.filterMultiSelect {
+        vm.setFieldString(receiver, "name", name)
+        vm.setFieldRef(receiver, "values", valuesRef)
+        let stateRef = args.first(where: {
+            $0.kind == DVKind.object && $0.ref != 0 && $0.ref != valuesRef && (vm.className($0.ref) ?? "").contains("List")
+        })?.ref
+        vm.setFieldRef(receiver, "state", stateRef ?? makeArrayList(vm))
+        return .void
+    }
+    if classDesc == SourceABI.filterGroup {
+        vm.setFieldString(receiver, "name", name)
+        let stateRef = args.first(where: {
+            $0.kind == DVKind.object && $0.ref != 0 && (vm.className($0.ref) ?? "").contains("List")
+        })?.ref
+        vm.setFieldRef(receiver, "state", stateRef ?? makeArrayList(vm))
+        return .void
+    }
+    return .void
+}
+
+// MARK: - HTTP helpers
+
+private func joinURL(_ base: String, _ path: String) -> String {
+    let trimmedBase = base.hasSuffix("/") ? String(base.dropLast()) : base
+    if path.isEmpty { return trimmedBase }
+    if path.hasPrefix("http://") || path.hasPrefix("https://") || path.hasPrefix("//") {
+        return path.hasPrefix("//") ? "https:" + path : path
+    }
+    return path.hasPrefix("/") ? trimmedBase + path : trimmedBase + "/" + path
+}
+
+private func resolveFromBase(_ raw: String, base: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return base }
+    if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") || trimmed.hasPrefix("//") {
+        return trimmed.hasPrefix("//") ? "https:" + trimmed : trimmed
+    }
+    return joinURL(base, trimmed)
+}
+
+private func encodeQueryValue(_ value: String) -> String {
+    var allowed = CharacterSet.urlQueryAllowed
+    allowed.remove(charactersIn: "&=+?#")
+    return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+}
+
+/// Equivalent of `AnimeHttpSource.getUrlWithoutDomain(url)`: path + query + fragment.
+private func urlWithoutDomain(_ raw: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, let components = URLComponents(string: trimmed),
+          components.scheme != nil || components.host != nil else {
+        return trimmed
+    }
+    var out = components.percentEncodedPath
+    if out.isEmpty, components.path != "/" { out = components.path }
+    if let query = components.percentEncodedQuery, !query.isEmpty { out += "?" + query }
+    if let fragment = components.percentEncodedFragment, !fragment.isEmpty { out += "#" + fragment }
+    return out
+}
+
+private func receiverBaseUrl(_ vm: DalvikVM, receiver: UInt32) -> String {
+    if let value = try? vm.invokeRef(receiver: receiver, method: "getBaseUrl", signature: "()Ljava/lang/String;"),
+       let text = vm.stringValue(of: value), !text.isEmpty {
+        return text
+    }
+    return vm.fieldString(receiver, "baseUrl") ?? ""
+}
+
+private func makeHeadersBuilder(_ vm: DalvikVM) -> UInt32 {
+    let builder = vm.newObject(SourceABI.headersBuilder)
+    _ = try? vm.callNative(classDesc: SourceABI.headersBuilder, method: "<init>", signature: "()V", receiver: builder)
+    _ = try? vm.callNative(
+        classDesc: SourceABI.headersBuilder,
+        method: "add",
+        signature: "(Ljava/lang/String;Ljava/lang/String;)\(SourceABI.headersBuilder)",
+        receiver: builder,
+        args: [.object(vm.newString("User-Agent")), .object(vm.newString(SourceABI.defaultUserAgent))]
+    )
+    return builder
+}
+
+private func buildHeadersRef(_ vm: DalvikVM, receiver: UInt32) -> UInt32 {
+    if let builderValue = try? vm.invokeRef(receiver: receiver, method: "headersBuilder", signature: "()\(SourceABI.headersBuilder)"),
+       builderValue.kind == DVKind.object, builderValue.ref != 0 {
+        if let built = try? vm.invokeRef(receiver: builderValue.ref, method: "build", signature: "()\(SourceABI.headers)"),
+           built.kind == DVKind.object, built.ref != 0 {
+            return built.ref
+        }
+    }
+    return DalvikPlatformSupport.headersRef(vm, ["User-Agent": SourceABI.defaultUserAgent])
+}
+
+private func makeDefaultClient(_ vm: DalvikVM) throws -> UInt32 {
+    let helper = vm.newObject(SourceABI.networkHelper)
+    if let value = try? vm.invokeRef(receiver: helper, method: "getCloudflareClient", signature: "()\(SourceABI.okHttpClient)"),
+       value.kind == DVKind.object, value.ref != 0 {
+        return value.ref
+    }
+    if let value = try? vm.invokeRef(receiver: helper, method: "getClient", signature: "()\(SourceABI.okHttpClient)"),
+       value.kind == DVKind.object, value.ref != 0 {
+        return value.ref
+    }
+    if let client = try? vm.construct(SourceABI.okHttpClient), client != 0 {
+        return client
+    }
+    throw DalvikError.runtime("Client HTTP indisponible pour cette source.")
+}
+
+private func makeSourceRequest(vm: DalvikVM, receiver: UInt32, path: String) throws -> DVValue {
+    let baseUrl = receiverBaseUrl(vm, receiver: receiver)
+    guard !baseUrl.isEmpty else {
+        throw DalvikError.runtime("URL de base absente pour cette source.")
+    }
+    return try makeSourceRequest(vm: vm, receiver: receiver, absoluteURL: joinURL(baseUrl, path))
+}
+
+private func makeSourceRequest(vm: DalvikVM, receiver: UInt32, absoluteURL: String) throws -> DVValue {
+    let headers = buildHeadersRef(vm, receiver: receiver)
+    let requestRef = DalvikPlatformSupport.makeRequest(vm, method: "GET", url: absoluteURL, headersRef: headers, body: 0)
+    guard requestRef != 0 else {
+        throw DalvikError.runtime("Construction de la requête HTTP impossible.")
+    }
+    return .object(requestRef)
+}
+
+private func makeEmptyFilterList(_ vm: DalvikVM) throws -> UInt32 {
+    if let list = try? vm.construct(SourceABI.animeFilterList), list != 0 {
+        return list
+    }
+    if let list = try? vm.construct(SourceABI.arrayList), list != 0 {
+        return list
+    }
+    throw DalvikError.runtime("Liste de filtres indisponible.")
+}
+
+// MARK: - High-level request/parse helper
+
+private func requestAndParse(
+    vm: DalvikVM,
+    receiver: UInt32,
+    requestMethod: String,
+    requestSignature: String,
+    requestArgs: [DVValue],
+    fallback: () throws -> DVValue,
+    parseCandidates: [(String, String)]
+) throws -> DVValue {
+    var requestRef: UInt32 = 0
+    do {
+        let value = try vm.invokeRef(
+            receiver: receiver,
+            method: requestMethod,
+            signature: requestSignature,
+            args: requestArgs
+        )
+        requestRef = value.kind == DVKind.object ? value.ref : 0
+    } catch {
+        if isDalvikMissingImplementation(error) {
+            let value = try fallback()
+            requestRef = value.kind == DVKind.object ? value.ref : 0
+        } else {
+            throw error
+        }
+    }
+    guard requestRef != 0 else {
+        throw DalvikError.runtime("Requête HTTP absente pour cette source.")
+    }
+    let responseRef = try DalvikPlatformSupport.executeRequest(vm, requestRef: requestRef)
+    var lastError: Error?
+    for candidate in parseCandidates {
+        do {
+            return try vm.invokeRef(
+                receiver: receiver,
+                method: candidate.0,
+                signature: candidate.1,
+                args: [.object(responseRef)]
+            )
+        } catch {
+            lastError = error
+            if isDalvikMissingImplementation(error) { continue }
+            throw error
+        }
+    }
+    if let lastError { throw lastError }
+    throw DalvikError.methodNotFound("\(SourceABI.animeHttpSource)->parse")
+}
+
+// MARK: - Legacy parsed source defaults
+
+private func invokeHookString(
+    vm: DalvikVM,
+    receiver: UInt32,
+    names: [String],
+    required: Bool
+) throws -> String? {
+    var lastError: Error?
+    for name in names {
+        do {
+            let value = try vm.invokeRef(receiver: receiver, method: name, signature: "()Ljava/lang/String;")
+            if value.kind == DVKind.object, value.ref != 0, let text = vm.string(value.ref) {
+                return text
+            }
+            return nil
+        } catch {
+            lastError = error
+            if isDalvikMissingImplementation(error) { continue }
+            throw error
+        }
+    }
+    if required, let lastError {
+        throw lastError
+    }
+    return nil
+}
+
+private func invokeHookElement(
+    vm: DalvikVM,
+    receiver: UInt32,
+    names: [String],
+    signature: String,
+    element: UInt32
+) throws -> DVValue? {
+    var lastError: Error?
+    for name in names {
+        do {
+            return try vm.invokeRef(receiver: receiver, method: name, signature: signature, args: [.object(element)])
+        } catch {
+            lastError = error
+            if isDalvikMissingImplementation(error) { continue }
+            throw error
+        }
+    }
+    if let lastError { throw lastError }
+    return nil
+}
+
+private func parseDocument(_ vm: DalvikVM, html: String, baseUrl: String) throws -> UInt32 {
+    let htmlRef = vm.newString(html)
+    let baseRef = vm.newString(baseUrl)
+    do {
+        let value = try vm.callNative(
+            classDesc: SourceABI.jsoupClass,
+            method: "parse",
+            signature: "(Ljava/lang/String;Ljava/lang/String;)\(SourceABI.document)",
+            args: [.object(htmlRef), .object(baseRef)]
+        )
+        guard value.kind == DVKind.object, value.ref != 0 else {
+            throw DalvikError.runtime("Analyse HTML vide.")
+        }
+        return value.ref
+    } catch {
+        if isDalvikMissingImplementation(error) {
+            let value = try vm.callNative(
+                classDesc: SourceABI.jsoupClass,
+                method: "parse",
+                signature: "(Ljava/lang/String;)\(SourceABI.document)",
+                args: [.object(htmlRef)]
+            )
+            guard value.kind == DVKind.object, value.ref != 0 else {
+                throw DalvikError.runtime("Analyse HTML vide.")
+            }
+            return value.ref
+        }
+        throw error
+    }
+}
+
+private func enumerateRefs(_ vm: DalvikVM, container ref: UInt32) -> [UInt32] {
+    guard ref != 0 else { return [] }
+    if vm.isArray(ref) {
+        var result: [UInt32] = []
+        for index in 0..<vm.arrayLength(ref) {
+            let item = vm.arrayRef(ref, index)
+            if item != 0 { result.append(item) }
+        }
+        return result
+    }
+    guard let sizeValue = try? vm.invokeRef(receiver: ref, method: "size", signature: "()I") else { return [] }
+    let count = max(0, Int(sizeValue.intValue))
+    var result: [UInt32] = []
+    for index in 0..<count {
+        var itemValue: DVValue?
+        for signature in ["(I)Ljava/lang/Object;", "(I)\(SourceABI.element)"] {
+            if let value = try? vm.invokeRef(receiver: ref, method: "get", signature: signature, args: [.int(index)]) {
+                itemValue = value
+                break
+            }
+        }
+        if let itemValue, itemValue.kind == DVKind.object, itemValue.ref != 0 {
+            result.append(itemValue.ref)
+        }
+    }
+    return result
+}
+
+private func selectElements(_ vm: DalvikVM, document: UInt32, selector: String) throws -> [UInt32] {
+    guard !selector.isEmpty else { return [] }
+    let selectorRef = vm.newString(selector)
+    let value = try vm.invokeRef(
+        receiver: document,
+        method: "select",
+        signature: "(Ljava/lang/String;)Lorg/jsoup/select/Elements;",
+        args: [.object(selectorRef)]
+    )
+    guard value.kind == DVKind.object, value.ref != 0 else { return [] }
+    return enumerateRefs(vm, container: value.ref)
+}
+
+private func makeRefList(_ vm: DalvikVM, refs: [UInt32]) -> UInt32 {
+    if let listRef = try? vm.construct(SourceABI.arrayList), listRef != 0 {
+        var success = true
+        for ref in refs {
+            do {
+                _ = try vm.invokeRef(receiver: listRef, method: "add", signature: "(Ljava/lang/Object;)Z", args: [.object(ref)])
+            } catch {
+                success = false
+                break
+            }
+        }
+        if success { return listRef }
+    }
+    let array = vm.newObjectArray(refs.count)
+    for (index, ref) in refs.enumerated() {
+        vm.setArrayRef(array, index, ref)
+    }
+    return array
+}
+
+private func parsePageDefault(
+    vm: DalvikVM,
+    receiver: UInt32,
+    responseRef: UInt32,
+    hooks: SourcePageHooks
+) throws -> DVValue {
+    guard responseRef != 0 else {
+        throw DalvikError.runtime("Réponse HTTP absente pour l'analyse de la page.")
+    }
+    let baseUrl = receiverBaseUrl(vm, receiver: receiver)
+    let html = DalvikPlatformSupport.responseBodyString(vm, responseRef: responseRef)
+    let document = try parseDocument(vm, html: html, baseUrl: baseUrl)
+    guard let selector = try invokeHookString(vm: vm, receiver: receiver, names: hooks.selectorNames, required: true) else {
+        throw DalvikError.runtime("Sélecteur de page absent pour cette source.")
+    }
+    let elements = try selectElements(vm, document: document, selector: selector)
+    var animeRefs: [UInt32] = []
+    for element in elements {
+        if let value = try invokeHookElement(vm: vm, receiver: receiver, names: hooks.fromElementNames, signature: hooks.elementSignature, element: element),
+           value.kind == DVKind.object, value.ref != 0 {
+            animeRefs.append(value.ref)
+        }
+    }
+    let listRef = makeRefList(vm, refs: animeRefs)
+    var hasNext = false
+    let nextSelector = (try? invokeHookString(vm: vm, receiver: receiver, names: hooks.nextSelectorNames, required: false)) ?? nil
+    if let nextSelector, !nextSelector.isEmpty {
+        let selectorRef = vm.newString(nextSelector)
+        if let value = try? vm.invokeRef(
+            receiver: document,
+            method: "selectFirst",
+            signature: "(Ljava/lang/String;)\(SourceABI.element)",
+            args: [.object(selectorRef)]
+        ), value.kind == DVKind.object, value.ref != 0 {
+            hasNext = true
+        }
+    }
+    let page = vm.newObject(SourceABI.animesPage)
+    vm.setFieldRef(page, "animes", listRef)
+    vm.setFieldBool(page, "hasNextPage", hasNext)
+    return .object(page)
+}
+
+private func parseDetailsDefault(vm: DalvikVM, receiver: UInt32, responseRef: UInt32) throws -> DVValue {
+    guard responseRef != 0 else {
+        throw DalvikError.runtime("Réponse HTTP absente pour l'analyse de la fiche.")
+    }
+    let baseUrl = receiverBaseUrl(vm, receiver: receiver)
+    let html = DalvikPlatformSupport.responseBodyString(vm, responseRef: responseRef)
+    let document = try parseDocument(vm, html: html, baseUrl: baseUrl)
+    return try vm.invokeRef(
+        receiver: receiver,
+        method: "animeDetailsParse",
+        signature: "(\(SourceABI.document))\(SourceABI.sAnime)",
+        args: [.object(document)]
+    )
+}
+
+private func parseEpisodeListDefault(vm: DalvikVM, receiver: UInt32, responseRef: UInt32) throws -> DVValue {
+    guard responseRef != 0 else {
+        throw DalvikError.runtime("Réponse HTTP absente pour l'analyse des épisodes.")
+    }
+    let baseUrl = receiverBaseUrl(vm, receiver: receiver)
+    let html = DalvikPlatformSupport.responseBodyString(vm, responseRef: responseRef)
+    let document = try parseDocument(vm, html: html, baseUrl: baseUrl)
+    guard let selector = try invokeHookString(vm: vm, receiver: receiver, names: ["episodeListSelector"], required: true) else {
+        throw DalvikError.runtime("Sélecteur d'épisodes absent pour cette source.")
+    }
+    let elements = try selectElements(vm, document: document, selector: selector)
+    var episodeRefs: [UInt32] = []
+    for element in elements {
+        if let value = try invokeHookElement(
+            vm: vm,
+            receiver: receiver,
+            names: ["episodeFromElement"],
+            signature: "(\(SourceABI.element))\(SourceABI.sEpisode)",
+            element: element
+        ), value.kind == DVKind.object, value.ref != 0 {
+            episodeRefs.append(value.ref)
+        }
+    }
+    return .object(makeRefList(vm, refs: episodeRefs))
+}

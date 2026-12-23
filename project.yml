@@ -2,6 +2,13 @@
 # Swift 6 toolchain (swift-tools-version 6.0, Swift 5 language mode), C11 target CDalvikVM and
 # the application code live in the local Swift package TachianimeKit.
 #
+# Native extension engine and Explorer UI (Étape 3) — inclus automatiquement via le paquet local
+# TachianimeKit (cible TachianimeKit, qui dépend de CDalvikVM) ; aucun fichier n'est listé un par un :
+#   - C11               : TachianimeKit/Sources/CDalvikVM/{DexParser.h,DexParser.c,DalvikVM.c,DalvikInterpreter.c,include/CDalvikVM.h}
+#   - Core/DalvikVM     : TachianimeKit/Sources/TachianimeKit/Core/DalvikVM/*.swift (ApkExtractor, DalvikSession, …)
+#   - Core/ExtensionShims : TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/*.swift (shims natifs, WebView, préférences)
+#   - Features/Browse   : TachianimeKit/Sources/TachianimeKit/Features/Browse/*.swift (Explorer, catalogue, filtres, recherche, feed)
+#
 # SPM dependencies are declared here (linked to the Tachianime app target) and, with identical
 # version requirements, in TachianimeKit/Package.swift so the module code can import them:
 #   GRDB.swift, SwiftProtobuf, ZIPFoundation, SwiftSoup, Kanna, Alamofire, CryptoSwift,

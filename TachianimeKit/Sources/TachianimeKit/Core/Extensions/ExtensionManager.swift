@@ -18,11 +18,9 @@ private struct FeedJob: Sendable {
     let filters: [String: String]
 }
 
-/// Owns installed extensions, repositories, the JavaScript runtime and every browse operation.
+/// Owns installed extensions, user-added repositories, the Dalvik runtime and every browse operation.
 @MainActor
 final class ExtensionManager: ObservableObject {
-    static let bundledRepositoryURL = "bundled://tachianime-demo-repo"
-
     @Published private(set) var installed: [InstalledExtension] = []
     @Published private(set) var repositories: [RepositoryRecord] = []
     @Published private(set) var repositoryIndexes: [String: RepositoryIndex] = [:]
@@ -47,30 +45,16 @@ final class ExtensionManager: ObservableObject {
 
     // MARK: - Lifecycle
 
-    /// Registers the bundled demo repository, installs the bundled demo extensions on first launch,
-    /// warms metadata caches and refreshes remote repositories in the background.
+    /// Loads persisted extensions and repositories, warms metadata caches and refreshes
+    /// user-added repositories in the background. No repository is registered by default.
     func bootstrap() async {
         guard !isBootstrapping else { return }
         isBootstrapping = true
         defer { isBootstrapping = false }
+        purgeLegacyContent()
         reload()
-        if let index = bundledIndex() {
-            let existing = repositories.first { $0.url == Self.bundledRepositoryURL }
-            let record = RepositoryRecord(
-                url: Self.bundledRepositoryURL,
-                name: index.name ?? existing?.name ?? "Dépôt de démonstration",
-                isBundled: true,
-                addedAt: existing?.addedAt ?? Date(),
-                lastRefreshedAt: Date(),
-                extensionCount: index.extensions.count
-            )
-            try? database.saveRepository(record)
-            reload()
-        }
-        _ = await installBundledExtensionsIfNeeded()
         warmAllMetadata()
-        let hasRemoteRepositories = repositories.contains { !$0.isBundled }
-        if hasRemoteRepositories {
+        if !repositories.isEmpty {
             Task { [weak self] in
                 guard let self else { return }
                 await self.refreshAllRepositories()
@@ -84,16 +68,31 @@ final class ExtensionManager: ObservableObject {
         installed = loadedExtensions
         runtime.prune(keeping: Set(loadedExtensions.map { $0.id }))
         repositories = loadedRepositories.sorted { lhs, rhs in
-            if lhs.isBundled != rhs.isBundled { return lhs.isBundled }
-            return lhs.addedAt < rhs.addedAt
+            lhs.addedAt < rhs.addedAt
         }
-        let validRemoteURLs = Set(repositories.filter { !$0.isBundled }.map { $0.url })
+        let validURLs = Set(repositories.map(\.url))
         repositoryIndexes = repositoryIndexes.filter { key, _ in
-            key == Self.bundledRepositoryURL || validRemoteURLs.contains(key)
+            validURLs.contains(key)
         }
-        _ = bundledIndex()
         hydrateRepositoryIndexesFromCache()
         NotificationCenter.default.post(name: .tachianimeExtensionsDidChange, object: nil)
+    }
+
+    /// Removes content created by earlier formats: the pre-registered demo repository,
+    /// its installed demo extensions and any non-APK extension record.
+    private func purgeLegacyContent() {
+        let storedRepositories = (try? database.fetchRepositories()) ?? []
+        for repo in storedRepositories where repo.isBundled || repo.url.hasPrefix("bundled://") {
+            try? database.deleteRepository(url: repo.url)
+            try? database.deleteRepositoryIndex(url: repo.url)
+        }
+        let storedExtensions = (try? database.fetchExtensions()) ?? []
+        for ext in storedExtensions where ext.kind != .dalvikAPK {
+            try? database.deleteExtension(id: ext.id)
+            DalvikPreferenceStore(database: database, extensionId: ext.id).clear()
+            try? database.deleteExtensionPreferences(extensionId: ext.id)
+            DalvikExtensionStorage.deleteDirectory(extensionId: ext.id)
+        }
     }
 
     var enabledExtensions: [InstalledExtension] {
@@ -104,23 +103,46 @@ final class ExtensionManager: ObservableObject {
         installed.first { $0.id == id }
     }
 
-    private func bundledIndex() -> RepositoryIndex? {
-        if let existing = repositoryIndexes[Self.bundledRepositoryURL] {
-            return existing
+    /// Installed extensions for which a repository lists a newer build.
+    var availableUpdates: [ExtensionUpdate] {
+        var updates: [ExtensionUpdate] = []
+        for ext in installed {
+            guard let repositoryURL = ext.repositoryURL, !repositoryURL.isEmpty,
+                  let index = repositoryIndexes[repositoryURL],
+                  let candidate = index.extensions.first(where: { $0.id == ext.id }) else {
+                continue
+            }
+            let newerVersion = candidate.version != ext.version
+            let newerCode = (candidate.versionCode ?? 0) > (ext.versionCode ?? 0)
+            if newerVersion || newerCode {
+                updates.append(ExtensionUpdate(installed: ext, candidate: candidate, repositoryURL: repositoryURL))
+            }
         }
-        do {
-            let index = try ExtensionRepositoryService.loadBundledIndex()
-            repositoryIndexes[Self.bundledRepositoryURL] = index
-            return index
-        } catch {
-            lastError = error.localizedDescription
-            return nil
+        return updates.sorted { $0.installed.name.localizedCaseInsensitiveCompare($1.installed.name) == .orderedAscending }
+    }
+
+    /// Installs every available update. Returns the number of updated extensions.
+    @discardableResult
+    func updateAllExtensions() async -> Int {
+        let pending = availableUpdates
+        guard !pending.isEmpty else { return 0 }
+        var updated = 0
+        var failures: [String] = []
+        for item in pending {
+            do {
+                _ = try await updateExtension(id: item.installed.id)
+                updated += 1
+            } catch {
+                failures.append("\(item.installed.name) : \(error.localizedDescription)")
+            }
         }
+        lastError = failures.isEmpty ? nil : failures.joined(separator: "\n")
+        return updated
     }
 
     /// Restores cached `index.min.json` payloads from SQLite so repositories stay browsable offline.
     private func hydrateRepositoryIndexesFromCache() {
-        for repo in repositories where !repo.isBundled {
+        for repo in repositories {
             guard repositoryIndexes[repo.url] == nil else { continue }
             guard let cached = try? database.fetchRepositoryIndex(url: repo.url),
                   let data = cached.payload.data(using: .utf8),
@@ -136,11 +158,6 @@ final class ExtensionManager: ObservableObject {
     @discardableResult
     func addRepository(urlString: String) async throws -> RepositoryIndex {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed == Self.bundledRepositoryURL {
-            reload()
-            if let index = bundledIndex() { return index }
-            throw ExtensionError.notFound("dépôt de démonstration")
-        }
         guard let url = ExtensionRepositoryService.normalizeRepositoryURL(trimmed) else {
             throw ExtensionError.network("URL de dépôt invalide. Exemple : https://exemple.org/index.min.json")
         }
@@ -163,22 +180,6 @@ final class ExtensionManager: ObservableObject {
 
     @discardableResult
     func refreshRepository(url: String) async throws -> RepositoryIndex {
-        if url == Self.bundledRepositoryURL {
-            let index = try ExtensionRepositoryService.loadBundledIndex()
-            repositoryIndexes[Self.bundledRepositoryURL] = index
-            let existing = repositories.first { $0.url == Self.bundledRepositoryURL }
-            let record = RepositoryRecord(
-                url: Self.bundledRepositoryURL,
-                name: index.name ?? existing?.name ?? "Dépôt de démonstration",
-                isBundled: true,
-                addedAt: existing?.addedAt ?? Date(),
-                lastRefreshedAt: Date(),
-                extensionCount: index.extensions.count
-            )
-            try? database.saveRepository(record)
-            reload()
-            return index
-        }
         guard let normalized = ExtensionRepositoryService.normalizeRepositoryURL(url) else {
             throw ExtensionError.network("URL de dépôt invalide.")
         }
@@ -216,16 +217,25 @@ final class ExtensionManager: ObservableObject {
     }
 
     func removeRepository(url: String) throws {
-        if url == Self.bundledRepositoryURL {
-            throw ExtensionError.runtime("Le dépôt de démonstration ne peut pas être supprimé.")
-        }
         try database.deleteRepository(url: url)
+        try? database.deleteRepositoryIndex(url: url)
         repositoryIndexes.removeValue(forKey: url)
         reload()
     }
 
     func extensionsAvailable(in repositoryURL: String) -> [RepositoryExtension] {
         repositoryIndexes[repositoryURL]?.extensions ?? []
+    }
+
+    /// Every extension listed by the user's repositories, in repository order.
+    func availableExtensions() -> [(repositoryURL: String, extension: RepositoryExtension)] {
+        var result: [(repositoryURL: String, extension: RepositoryExtension)] = []
+        for repo in repositories {
+            for ext in extensionsAvailable(in: repo.url) {
+                result.append((repo.url, ext))
+            }
+        }
+        return result
     }
 
     private func fetchIndex(from url: URL) async throws -> RepositoryIndex {
@@ -260,57 +270,19 @@ final class ExtensionManager: ObservableObject {
         guard !id.isEmpty else {
             throw ExtensionError.invalidScript("Extension sans identifiant dans l'index du dépôt.")
         }
+        guard ext.isDalvik else {
+            throw ExtensionError.invalidScript("Seules les extensions au format APK sont prises en charge.")
+        }
         busyExtensionIds.insert(id)
         defer { busyExtensionIds.remove(id) }
-
-        if ext.kind == .dalvikAPK {
-            return try await installAPK(extension: ext, repositoryURL: repositoryURL)
-        }
-
-        let loaded = try await loadScript(script: ext.script, repositoryURL: repositoryURL)
-        if let expected = ext.sha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !expected.isEmpty {
-            let actual = ExtensionRepositoryService.sha256Hex(loaded.data)
-            guard actual == expected else {
-                throw ExtensionError.invalidScript("Empreinte SHA-256 incorrecte pour « \(ext.name) ».")
-            }
-        }
-
-        let meta = try await runtime.validate(code: loaded.code, expectedId: id)
-        let existing = installed.first { $0.id == id } ?? ((try? database.fetchExtensions()) ?? []).first { $0.id == id }
-        let indexName = ext.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let indexVersion = ext.version.trimmingCharacters(in: .whitespacesAndNewlines)
-        let indexLang = ext.lang.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedName = !indexName.isEmpty ? indexName : (meta.name.isEmpty ? id : meta.name)
-        let resolvedVersion = !indexVersion.isEmpty ? indexVersion : meta.version
-        let resolvedLang = !indexLang.isEmpty ? indexLang : meta.lang
-        let record = InstalledExtension(
-            id: id,
-            name: resolvedName,
-            version: resolvedVersion,
-            lang: resolvedLang,
-            nsfw: ext.nsfw,
-            icon: ext.icon,
-            summary: ext.summary,
-            scriptURL: loaded.resolvedURL,
-            repositoryURL: repositoryURL,
-            code: loaded.code,
-            installedAt: existing?.installedAt ?? Date(),
-            enabled: existing?.enabled ?? true,
-            sha256: ExtensionRepositoryService.sha256Hex(loaded.data)
-        )
-        try database.saveExtension(record)
-        runtime.invalidate(extensionId: id)
-        metadataCache[id] = meta
-        filtersCache[id] = meta.filters
-        reload()
-        return record
+        return try await installAPK(extension: ext, repositoryURL: repositoryURL)
     }
 
     /// Downloads, validates and installs a Dalvik APK extension. The archive is stored on disk
     /// and its identifier, package name, version, sources and relative APK path are saved in SQLite.
     private func installAPK(extension ext: RepositoryExtension, repositoryURL: String) async throws -> InstalledExtension {
         let id = ext.id.trimmingCharacters(in: .whitespacesAndNewlines)
-        let apkReference = (ext.apk ?? ext.script).trimmingCharacters(in: .whitespacesAndNewlines)
+        let apkReference = (ext.apk ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !apkReference.isEmpty else {
             throw ExtensionError.invalidScript("Aucune archive APK déclarée pour cette extension.")
         }
@@ -332,7 +304,7 @@ final class ExtensionManager: ObservableObject {
             }
         }
 
-        let validation = try await runtime.validateAPK(apkData: data, expectedId: id)
+        let validation = try await runtime.validate(apkData: data, expectedId: id)
         let existing = installed.first { $0.id == id } ?? ((try? database.fetchExtensions()) ?? []).first { $0.id == id }
         let indexName = ext.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let indexVersion = ext.version.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -345,10 +317,10 @@ final class ExtensionManager: ObservableObject {
         let resolvedVersion = !indexVersion.isEmpty ? indexVersion : validation.metadata.version
         let resolvedLang = !indexLang.isEmpty ? indexLang : (validation.metadata.lang.isEmpty ? "all" : validation.metadata.lang)
         let packageName: String
-        if let pkg = ext.packageName, !pkg.isEmpty {
-            packageName = pkg
-        } else if !validation.packageName.isEmpty {
+        if !validation.packageName.isEmpty {
             packageName = validation.packageName
+        } else if let pkg = ext.packageName, !pkg.isEmpty {
+            packageName = pkg
         } else {
             packageName = id
         }
@@ -396,64 +368,20 @@ final class ExtensionManager: ObservableObject {
     }
 
     @discardableResult
-    func installBundledExtensionsIfNeeded() async -> Int {
-        reload()
-        guard let index = bundledIndex() else { return 0 }
-        let seedKey = "tachianime.bundledExtensionsSeeded"
-        let alreadySeeded = UserDefaults.standard.bool(forKey: seedKey)
-        let existingIds = Set(installed.map { $0.id })
-        if !installed.isEmpty, index.extensions.allSatisfy({ existingIds.contains($0.id) }) {
-            // Everything is already present (e.g. seeded before the flag existed): record the flag once.
-            if !alreadySeeded {
-                UserDefaults.standard.set(true, forKey: seedKey)
-            }
-            return 0
-        }
-        // First launch (or a previous partial seeding): install every missing demo extension.
-        // Once a complete seeding succeeded, respect deliberate uninstalls (even of all demos).
-        guard !alreadySeeded else { return 0 }
-        var count = 0
-        for ext in index.extensions where !existingIds.contains(ext.id) {
-            do {
-                _ = try await install(extension: ext, repositoryURL: Self.bundledRepositoryURL)
-                count += 1
-            } catch {
-                lastError = "Installation de « \(ext.name) » impossible : \(error.localizedDescription)"
-            }
-        }
-        reload()
-        let installedIds = Set(installed.map { $0.id })
-        if index.extensions.allSatisfy({ installedIds.contains($0.id) }) {
-            UserDefaults.standard.set(true, forKey: seedKey)
-        }
-        return count
-    }
-
-    @discardableResult
     func updateExtension(id: String) async throws -> InstalledExtension? {
         guard let record = extensionRecord(id: id) ?? ((try? database.fetchExtensions()) ?? []).first(where: { $0.id == id }) else {
             throw ExtensionError.notFound(id)
         }
-        if let repositoryURL = record.repositoryURL, !repositoryURL.isEmpty {
-            if repositoryURL == Self.bundledRepositoryURL {
-                if bundledIndex() == nil {
-                    throw ExtensionError.notFound("index du dépôt de démonstration")
-                }
-            } else if repositoryIndexes[repositoryURL] == nil {
-                _ = try? await refreshRepository(url: repositoryURL)
-            }
-            guard let index = repositoryIndexes[repositoryURL], let ext = index.extensions.first(where: { $0.id == id }) else {
-                throw ExtensionError.notFound("\(id) dans le dépôt \(repositoryURL)")
-            }
-            return try await install(extension: ext, repositoryURL: repositoryURL)
+        guard let repositoryURL = record.repositoryURL, !repositoryURL.isEmpty else {
+            throw ExtensionError.runtime("Cette extension n'a pas de dépôt de mise à jour.")
         }
-        if record.kind == .dalvikAPK {
-            throw ExtensionError.runtime("Cette extension APK n'a pas de dépôt de mise à jour.")
+        if repositoryIndexes[repositoryURL] == nil {
+            _ = try? await refreshRepository(url: repositoryURL)
         }
-        if let scriptURL = record.scriptURL, scriptURL.hasPrefix("http") {
-            return try await installStandaloneScript(remoteURL: scriptURL, repositoryURL: nil, existing: record)
+        guard let index = repositoryIndexes[repositoryURL], let ext = index.extensions.first(where: { $0.id == id }) else {
+            throw ExtensionError.notFound("\(id) dans le dépôt \(repositoryURL)")
         }
-        throw ExtensionError.runtime("Cette extension n'a pas de source de mise à jour.")
+        return try await install(extension: ext, repositoryURL: repositoryURL)
     }
 
     func uninstall(id: String) throws {
@@ -461,6 +389,7 @@ final class ExtensionManager: ObservableObject {
             throw ExtensionError.notFound(id)
         }
         try database.deleteExtension(id: id)
+        DalvikPreferenceStore(database: database, extensionId: id).clear()
         try? database.deleteExtensionPreferences(extensionId: id)
         DalvikExtensionStorage.deleteDirectory(extensionId: id)
         runtime.invalidate(extensionId: id)
@@ -487,86 +416,14 @@ final class ExtensionManager: ObservableObject {
         reload()
     }
 
-    @discardableResult
-    func installScript(fromRemoteURL urlString: String) async throws -> InstalledExtension {
-        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              url.host != nil else {
-            throw ExtensionError.network("URL de script invalide. Exemple : https://exemple.org/extension.js")
-        }
-        return try await installStandaloneScript(remoteURL: url.absoluteString, repositoryURL: nil, existing: nil)
-    }
-
-    private func installStandaloneScript(remoteURL: String, repositoryURL: String?, existing: InstalledExtension?) async throws -> InstalledExtension {
-        guard let url = URL(string: remoteURL) else {
-            throw ExtensionError.network("URL de script invalide.")
-        }
-        busyExtensionIds.insert("standalone-\(url.lastPathComponent)")
-        defer { busyExtensionIds.remove("standalone-\(url.lastPathComponent)") }
-        let data = try await ExtensionRepositoryService.fetchData(from: url, headers: ["Accept": "*/*"], timeout: 30)
-        guard let code = String(data: data, encoding: .utf8), !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw ExtensionError.invalidScript("Le script téléchargé est vide ou illisible.")
-        }
-        let meta = try await runtime.validate(code: code, expectedId: nil)
-        if let existing, existing.id != meta.id {
-            throw ExtensionError.invalidScript("L'identifiant du script (« \(meta.id) ») ne correspond pas à celui de l'extension installée (« \(existing.id) »).")
-        }
-        let record = InstalledExtension(
-            id: meta.id,
-            name: meta.name.isEmpty ? meta.id : meta.name,
-            version: meta.version,
-            lang: meta.lang,
-            nsfw: false,
-            icon: nil,
-            summary: "Script installé depuis \(url.host ?? "une URL")",
-            scriptURL: remoteURL,
-            repositoryURL: repositoryURL,
-            code: code,
-            installedAt: existing?.installedAt ?? Date(),
-            enabled: existing?.enabled ?? true,
-            sha256: ExtensionRepositoryService.sha256Hex(data)
-        )
-        try database.saveExtension(record)
-        runtime.invalidate(extensionId: record.id)
-        metadataCache[record.id] = meta
-        filtersCache[record.id] = meta.filters
-        reload()
-        return record
-    }
-
-    private func loadScript(script: String, repositoryURL: String) async throws -> (code: String, data: Data, resolvedURL: String) {
-        let trimmed = script.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw ExtensionError.invalidScript("Aucun script déclaré pour cette extension.")
-        }
-        let isBundled = repositoryURL == Self.bundledRepositoryURL || trimmed.hasPrefix("bundled://")
-        if isBundled {
-            let fileName: String
-            if trimmed.hasPrefix("bundled://") {
-                fileName = String(trimmed.dropFirst("bundled://".count))
-            } else {
-                fileName = trimmed
-            }
-            let safeName = (fileName as NSString).lastPathComponent
-            let code = try ExtensionRepositoryService.loadBundledCode(fileName: safeName)
-            guard let data = code.data(using: .utf8) else {
-                throw ExtensionError.invalidScript("Script embarqué illisible : \(safeName)")
-            }
-            return (code, data, "bundled://\(safeName)")
-        }
-        guard let url = ExtensionRepositoryService.resolveScriptURL(script: trimmed, repositoryURL: repositoryURL) else {
-            throw ExtensionError.invalidScript("URL de script invalide : \(trimmed)")
-        }
-        let data = try await ExtensionRepositoryService.fetchData(from: url, headers: ["Accept": "*/*"], timeout: 30)
-        guard let code = String(data: data, encoding: .utf8), !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw ExtensionError.invalidScript("Le script téléchargé est vide ou illisible.")
-        }
-        return (code, data, url.absoluteString)
-    }
-
     // MARK: - Metadata and filters
+
+    func metadata(for extensionId: String) async -> ExtensionMetadata? {
+        guard let ext = extensionRecord(id: extensionId) ?? ((try? database.fetchExtensions()) ?? []).first(where: { $0.id == extensionId }) else {
+            return nil
+        }
+        return await metadataFor(ext)
+    }
 
     func filters(for extensionId: String) -> [FilterDefinition] {
         if let cached = filtersCache[extensionId] {
@@ -617,6 +474,21 @@ final class ExtensionManager: ObservableObject {
         filtersCache[ext.id] = meta.filters
         objectWillChange.send()
         return meta
+    }
+
+    private func metadataFor(_ ext: InstalledExtension) async -> ExtensionMetadata? {
+        if let cached = metadataCache[ext.id], cached.version == ext.version {
+            return cached
+        }
+        do {
+            let meta = try await runtime.metadata(for: ext)
+            metadataCache[ext.id] = meta
+            filtersCache[ext.id] = meta.filters
+            objectWillChange.send()
+            return meta
+        } catch {
+            return nil
+        }
     }
 
     // MARK: - Browse
@@ -824,10 +696,17 @@ final class ExtensionManager: ObservableObject {
 
     // MARK: - Global search
 
-    func globalSearch(query: String, filtersByExtension: [String: [String: String]] = [:]) async -> [GlobalSearchGroup] {
+    func globalSearch(
+        query: String,
+        filtersByExtension: [String: [String: String]] = [:],
+        extensionIds: Set<String>? = nil
+    ) async -> [GlobalSearchGroup] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        let targets = installed.filter { $0.enabled && !(settings.nsfwHidden && $0.nsfw) }
+        var targets = installed.filter { $0.enabled && !(settings.nsfwHidden && $0.nsfw) }
+        if let extensionIds {
+            targets = targets.filter { extensionIds.contains($0.id) }
+        }
         guard !targets.isEmpty else { return [] }
 
         let groups: [GlobalSearchGroup] = await withTaskGroup(of: (Int, GlobalSearchGroup).self) { group in
@@ -964,21 +843,6 @@ final class ExtensionManager: ObservableObject {
         return sections
     }
 
-    private func metadataFor(_ ext: InstalledExtension) async -> ExtensionMetadata? {
-        if let cached = metadataCache[ext.id], cached.version == ext.version {
-            return cached
-        }
-        do {
-            let meta = try await runtime.metadata(for: ext)
-            metadataCache[ext.id] = meta
-            filtersCache[ext.id] = meta.filters
-            objectWillChange.send()
-            return meta
-        } catch {
-            return nil
-        }
-    }
-
     // MARK: - Saved searches
 
     func savedSearches() -> [SavedSearch] {
@@ -1009,7 +873,7 @@ final class ExtensionManager: ObservableObject {
         try database.deleteSavedSearch(id: id)
     }
 
-    // MARK: - Cache control
+    // MARK: - Cache control and cookies
 
     func invalidateRuntime(for extensionId: String) {
         runtime.invalidate(extensionId: extensionId)
@@ -1017,9 +881,16 @@ final class ExtensionManager: ObservableObject {
         filtersCache.removeValue(forKey: extensionId)
     }
 
+    /// Clears the cookies shared between WebView sessions and network requests for every source.
+    func clearCookies() {
+        PlatformCookieStore.shared.clear()
+        HTTPCookieStorage.shared.removeCookies(since: .distantPast)
+        URLCache.shared.removeAllCachedResponses()
+    }
+
     // MARK: - Dynamic preferences
 
-    /// Returns the preference form declared by an extension (APK extensions with a preference screen).
+    /// Returns the preference form declared by an extension (`setupPreferenceScreen`).
     func preferenceFields(for extensionId: String) async throws -> [ExtensionPreferenceField] {
         let record = installed.first(where: { $0.id == extensionId })
             ?? ((try? database.fetchExtensions()) ?? []).first(where: { $0.id == extensionId })
@@ -1031,7 +902,7 @@ final class ExtensionManager: ObservableObject {
 
     /// Current stored preference values of an extension (isolated per extension identifier).
     func storedPreferences(for extensionId: String) -> [String: JSONValue] {
-        (try? database.extensionPreferences(extensionId: extensionId)) ?? [:]
+        DalvikPreferenceStore(database: database, extensionId: extensionId).all()
     }
 
     /// Persists one preference value for an extension. A `nil` value removes the key.
@@ -1042,7 +913,7 @@ final class ExtensionManager: ObservableObject {
             throw ExtensionError.notFound(extensionId)
         }
         guard !key.isEmpty else { return }
-        try database.setExtensionPreference(extensionId: extensionId, key: key, value: value)
+        DalvikPreferenceStore(database: database, extensionId: extensionId).setValue(value, forKey: key)
     }
 
     func clearAllCaches() {
