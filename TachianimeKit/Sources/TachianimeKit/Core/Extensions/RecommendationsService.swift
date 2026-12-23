@@ -109,7 +109,14 @@ struct RecommendationsService: Sendable {
     // MARK: - MyAnimeList (Jikan)
 
     private func myAnimeListRecommendations(for anime: Anime) async -> [RecommendationItem] {
-        guard let malId = anime.malId, malId > 0 else { return [] }
+        let malId: Int
+        if let known = anime.malId, known > 0 {
+            malId = known
+        } else if let resolved = await resolveMalId(for: anime) {
+            malId = resolved
+        } else {
+            return []
+        }
         guard let url = URL(string: "\(Self.jikanEndpoint)/anime/\(malId)/recommendations") else { return [] }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.httpMethod = "GET"
@@ -151,6 +158,44 @@ struct RecommendationsService: Sendable {
             if items.count >= 12 { break }
         }
         return items
+    }
+
+    // MARK: - MyAnimeList identifier resolution
+
+    /// Resolves a MyAnimeList identifier through AniList when the source metadata does not provide one.
+    private func resolveMalId(for anime: Anime) async -> Int? {
+        if let anilistId = anime.anilistId, anilistId > 0 {
+            let query = "query ($id: Int) { Media(id: $id, type: ANIME) { idMal } }"
+            if let value = await anilistIdMal(query: query, variables: ["id": anilistId]) {
+                return value
+            }
+        }
+        let title = anime.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard title.count >= 2 else { return nil }
+        let query = "query ($search: String) { Media(search: $search, type: ANIME) { idMal } }"
+        return await anilistIdMal(query: query, variables: ["search": title])
+    }
+
+    private func anilistIdMal(query: String, variables: [String: Any]) async -> Int? {
+        guard let url = URL(string: Self.anilistEndpoint),
+              let body = try? JSONSerialization.data(withJSONObject: ["query": query, "variables": variables]) else {
+            return nil
+        }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.httpMethod = "POST"
+        request.httpBody = body
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("Tachianime/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
+        guard let data = await Self.perform(request),
+              let parsed = try? JSONSerialization.jsonObject(with: data),
+              let object = parsed as? [String: Any],
+              let dataDict = object["data"] as? [String: Any],
+              let media = dataDict["Media"] as? [String: Any],
+              let value = media["idMal"] as? Int, value > 0 else {
+            return nil
+        }
+        return value
     }
 
     // MARK: - Networking

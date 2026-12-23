@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Toolchain versions
         run: |
@@ -54,7 +54,6 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGN_IDENTITY="" \
-            CODE_SIGN_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             build 2>&1 | tee build.log
@@ -107,7 +106,7 @@ jobs:
 
       - name: Upload build logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: build-logs
           path: |
@@ -129,10 +128,11 @@ jobs:
           cp -R "$APP_PATH" Payload/
           zip -qry Tachianime-unsigned.ipa Payload
           ls -lh Tachianime-unsigned.ipa
-          unzip -l Tachianime-unsigned.ipa | head -20
+          unzip -l Tachianime-unsigned.ipa > ipa-contents.txt
+          sed -n '1,20p' ipa-contents.txt
 
       - name: Upload unsigned IPA
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: Tachianime-unsigned-ipa
           path: Tachianime-unsigned.ipa

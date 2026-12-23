@@ -13,6 +13,7 @@ struct MassMigrationView: View {
     @State private var isMigrating = false
     @State private var didAnalyze = false
     @State private var summary: MigrationSummary?
+    @State private var showMigrationConfirmation = false
 
     private var accent: Color { Color(hex: env.settings.accentHex) }
 
@@ -92,6 +93,18 @@ struct MassMigrationView: View {
         }
         .safeAreaInset(edge: .bottom) {
             migrationBar
+        }
+        .confirmationDialog(
+            "Migrer la sélection ?",
+            isPresented: $showMigrationConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Migrer \(selectedCount) animé\(selectedCount > 1 ? "s" : "")") {
+                Task { await migrateSelection() }
+            }
+            Button("Annuler", role: .cancel) {}
+        } message: {
+            Text("Les fiches migrées quitteront la bibliothèque et suivront la nouvelle source. La progression est conservée lorsque la correspondance est trouvée.")
         }
     }
 
@@ -199,7 +212,7 @@ struct MassMigrationView: View {
                     .foregroundStyle(.secondary)
             }
             Button {
-                Task { await migrateSelection() }
+                showMigrationConfirmation = true
             } label: {
                 HStack(spacing: 8) {
                     if isMigrating {

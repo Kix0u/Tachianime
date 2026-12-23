@@ -96,6 +96,14 @@ private struct S6BrowseHomeContent: View {
                         }
                     }
 
+                    if let lastError = extensions.lastError, !lastError.isEmpty {
+                        S6InlineMessage(
+                            text: lastError,
+                            systemImage: "exclamationmark.triangle.fill",
+                            tint: .orange
+                        )
+                    }
+
                     if visibleExtensions.contains(where: { !$0.enabled }) {
                         S6InlineMessage(
                             text: "Les extensions désactivées peuvent être réactivées dans la boutique d'extensions.",

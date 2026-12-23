@@ -108,6 +108,7 @@ private final class Session: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var pollTask: Task<Void, Never>?
     private var timeoutTask: Task<Void, Never>?
     private var pollCount = 0
+    private var errorPollCount = 0
     private var navigationError: String?
     private var lastURLString: String = ""
 
@@ -254,9 +255,12 @@ private final class Session: NSObject, WKNavigationDelegate, WKUIDelegate {
     private func pollOnce() async -> Bool {
         guard !finished, let webView else { return true }
         pollCount += 1
-        if let navigationError, !didFinishNavigation, pollCount >= 4 {
-            finish(.failure(HeadlessWebViewError.navigationFailed(navigationError)))
-            return true
+        if let navigationError, !didFinishNavigation {
+            errorPollCount += 1
+            if errorPollCount >= 4 {
+                finish(.failure(HeadlessWebViewError.navigationFailed(navigationError)))
+                return true
+            }
         }
 
         let probeScript = """
@@ -414,7 +418,12 @@ private final class Session: NSObject, WKNavigationDelegate, WKUIDelegate {
     // MARK: WKNavigationDelegate
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        if !finished, pollTask == nil {
+        guard !finished else { return }
+        // A retry or challenge redirect gets a fresh navigation state.
+        navigationError = nil
+        didFinishNavigation = false
+        errorPollCount = 0
+        if pollTask == nil {
             startPollingIfNeeded()
         }
     }
@@ -450,8 +459,8 @@ private final class Session: NSObject, WKNavigationDelegate, WKUIDelegate {
         navigationError = message
         if !didFinishNavigation {
             // Give a challenge redirect a short chance to recover before giving up.
-            pollCount += 1
-            if pollCount >= 4 {
+            errorPollCount += 1
+            if errorPollCount >= 4 {
                 finish(.failure(HeadlessWebViewError.navigationFailed(message)))
             } else {
                 startPollingIfNeeded()

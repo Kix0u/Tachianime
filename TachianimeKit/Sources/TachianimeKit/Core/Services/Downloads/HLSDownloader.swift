@@ -103,6 +103,12 @@ struct HLSDownloader: Sendable {
             var mediaText = playlistText
             var mediaBase = initialURL
             if playlistText.contains("#EXT-X-STREAM-INF") {
+                if Self.hasSeparateAudioRendition(playlistText) {
+                    return HLSDownloadResult(
+                        localPlaylist: nil,
+                        error: "Ce flux HLS diffuse l'audio dans une piste séparée, non prise en charge par le téléchargement hors-ligne. Choisissez une autre qualité ou une autre source."
+                    )
+                }
                 guard let variant = Self.selectVariant(from: playlistText, baseURL: initialURL) else {
                     return HLSDownloadResult(localPlaylist: nil, error: "Aucun flux HLS disponible dans le manifeste.")
                 }
@@ -299,6 +305,31 @@ struct HLSDownloader: Sendable {
             if !key.isEmpty { result[key] = value }
         }
         return result
+    }
+
+    /// Returns true when the master playlist routes audio through a separate `EXT-X-MEDIA` rendition,
+    /// which cannot be stored as a single self-contained offline stream by the segment downloader.
+    static func hasSeparateAudioRendition(_ text: String) -> Bool {
+        let lines = text.components(separatedBy: .newlines)
+        var audioGroupsWithURI = Set<String>()
+        var referencedGroups = Set<String>()
+        for raw in lines {
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.hasPrefix("#EXT-X-MEDIA:") {
+                let attributes = parseAttributes(String(line.dropFirst("#EXT-X-MEDIA:".count)))
+                if (attributes["TYPE"] ?? "").uppercased() == "AUDIO",
+                   attributes["URI"] != nil,
+                   let group = attributes["GROUP-ID"], !group.isEmpty {
+                    audioGroupsWithURI.insert(group)
+                }
+            } else if line.hasPrefix("#EXT-X-STREAM-INF:") {
+                let attributes = parseAttributes(String(line.dropFirst("#EXT-X-STREAM-INF:".count)))
+                if let group = attributes["AUDIO"], !group.isEmpty {
+                    referencedGroups.insert(group)
+                }
+            }
+        }
+        return !audioGroupsWithURI.isDisjoint(with: referencedGroups)
     }
 
     static func selectVariant(from text: String, baseURL: URL) -> URL? {

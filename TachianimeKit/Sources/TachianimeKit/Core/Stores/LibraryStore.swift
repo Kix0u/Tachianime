@@ -448,6 +448,14 @@ final class LibraryStore: ObservableObject {
             return episodes(for: anime, includeMerged: false)
         }
 
+        // Episodes can be loaded from a detail sheet before the anime joins the library;
+        // persist the parent row so tracker sync and history always resolve it.
+        if (try? database.fetchAnime(id: anime.id)) == nil {
+            var record = anime
+            record.inLibrary = false
+            try database.saveAnime(record)
+        }
+
         try database.saveEpisodes(mapped)
         let newIds = Set(mapped.map { $0.id })
         let staleIds = existing.filter { !newIds.contains($0.id) && !$0.downloaded }.map { $0.id }
@@ -763,6 +771,19 @@ final class LibraryStore: ObservableObject {
             oldRecord.mergedInto = nil
             try database.saveAnime(oldRecord)
         }
+
+        // Watch progress now lives on the migrated entry; keep the old rows only as history anchors.
+        let retiredEpisodes = try database.fetchEpisodes(animeId: old.id)
+        if !retiredEpisodes.isEmpty {
+            let cleared = retiredEpisodes.map { episode -> Episode in
+                var copy = episode
+                copy.seen = false
+                copy.lastSeenAt = nil
+                copy.lastPosition = 0
+                return copy
+            }
+            try database.saveEpisodes(cleared)
+        }
     }
 
     // MARK: - History and statistics
@@ -817,20 +838,11 @@ final class LibraryStore: ObservableObject {
 
         let library = allAnime.filter { $0.inLibrary && $0.mergedInto == nil }
         stats.animeInLibrary = library.count
-        var libraryEpisodeIds = Set<String>()
-        for item in library {
-            let ids = [item.id] + (mergedByPrimary[item.id] ?? [])
-            for id in ids {
-                for episode in episodesByAnime[id] ?? [] {
-                    libraryEpisodeIds.insert(episode.id)
-                }
-            }
-        }
 
-        // Only episodes that belong to a library entry (or one of its merged sources) count toward watch stats.
+        // Count every stored episode (including detail sheets not added to the library and merged sources).
+        // Migrated-out entries no longer hold watch progress, so episodes are never counted twice.
         for episode in allEpisodes {
             if episode.downloaded { stats.downloadedEpisodes += 1 }
-            guard libraryEpisodeIds.contains(episode.id) else { continue }
             if episode.seen {
                 stats.episodesWatched += 1
                 let watched = episode.duration > 0 ? episode.duration : episode.lastPosition

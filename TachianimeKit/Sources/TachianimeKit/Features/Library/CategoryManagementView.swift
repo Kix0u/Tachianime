@@ -7,6 +7,7 @@ struct CategoryManagementView: View {
     @State private var newName = ""
     @State private var renameTarget: Category?
     @State private var renameText = ""
+    @State private var deleteTarget: Category?
     @State private var errorMessage: String?
     @State private var showError = false
 
@@ -79,6 +80,27 @@ struct CategoryManagementView: View {
         } message: {
             Text(errorMessage ?? "")
         }
+        .confirmationDialog(
+            "Supprimer la catégorie ?",
+            isPresented: Binding(
+                get: { deleteTarget != nil },
+                set: { if !$0 { deleteTarget = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: deleteTarget
+        ) { category in
+            Button("Supprimer « \(category.name) »", role: .destructive) {
+                if let id = category.id {
+                    deleteCategory(id)
+                }
+                deleteTarget = nil
+            }
+            Button("Annuler", role: .cancel) {
+                deleteTarget = nil
+            }
+        } message: { _ in
+            Text("Les animés de cette catégorie seront déplacés vers une autre catégorie et ne seront pas supprimés.")
+        }
     }
 
     private var renameAlertBinding: Binding<Bool> {
@@ -127,7 +149,7 @@ struct CategoryManagementView: View {
                         Label("Définir par défaut", systemImage: "star")
                     }
                     Button(role: .destructive) {
-                        deleteCategory(id)
+                        deleteTarget = category
                     } label: {
                         Label("Supprimer", systemImage: "trash")
                     }
@@ -142,9 +164,9 @@ struct CategoryManagementView: View {
         }
         .padding(.vertical, 2)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if !category.isDefault, let id = category.id {
+            if !category.isDefault, category.id != nil {
                 Button(role: .destructive) {
-                    deleteCategory(id)
+                    deleteTarget = category
                 } label: {
                     Label("Supprimer", systemImage: "trash")
                 }

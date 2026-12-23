@@ -29,6 +29,7 @@ final class OnceContinuation<Value>: @unchecked Sendable {
 }
 
 /// Native OAuth browser session backed by `ASWebAuthenticationSession`.
+@MainActor
 final class TrackerOAuthSession: NSObject, ASWebAuthenticationPresentationContextProviding {
     private var activeSession: ASWebAuthenticationSession?
 

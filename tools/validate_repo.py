@@ -131,8 +131,8 @@ WORKFLOW_TOKENS = [
     "-configuration Release",
     "-sdk iphoneos",
     'CODE_SIGN_IDENTITY=""',
-    "CODE_SIGN_REQUIRED=NO",
     "CODE_SIGNING_ALLOWED=NO",
+    "CODE_SIGNING_REQUIRED=NO",
     "Payload",
     "Tachianime-unsigned.ipa",
     "actions/upload-artifact",
@@ -147,7 +147,7 @@ PROJECT_TOKENS = [
     "tachianime",
     "UIBackgroundModes",
     "NSAppTransportSecurity",
-    "NSPhotoLibraryUsageDescription",
+    "ITSAppUsesNonExemptEncryption",
     "CFBundleURLSchemes",
 ]
 

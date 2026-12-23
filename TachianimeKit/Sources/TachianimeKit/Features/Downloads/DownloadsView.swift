@@ -181,10 +181,18 @@ private struct S6DownloadsContent: View {
 
     private func play(_ item: DownloadItem) {
         guard item.status == .completed else { return }
+        // Composite identifiers are "sourceId|animeUrl"; the anime URL is everything after the first separator.
+        let fallbackAnimeURL: String = {
+            if let separator = item.animeId.firstIndex(of: "|") {
+                return String(item.animeId[item.animeId.index(after: separator)...])
+            }
+            return item.remoteURL
+        }()
         let storedAnime = env.library.anime(id: item.animeId)
         let anime = storedAnime ?? Anime(
+            id: item.animeId,
             sourceId: item.sourceId,
-            url: item.animeId,
+            url: fallbackAnimeURL,
             title: item.animeTitle
         )
         let storedEpisode = env.library.episode(id: item.episodeId)
@@ -193,7 +201,7 @@ private struct S6DownloadsContent: View {
             episode = storedEpisode
         } else {
             episode = Episode(
-                id: item.id,
+                id: item.episodeId,
                 animeId: item.animeId,
                 sourceId: item.sourceId,
                 url: item.remoteURL,

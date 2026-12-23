@@ -376,7 +376,7 @@ private struct S6BackupContent: View {
                 }
             }
             do {
-                let summary = try backup.importBackup(from: url)
+                let summary = try await backup.importBackup(from: url)
                 await env.reloadAll()
                 backup.refreshICloudBackups()
                 importSummary = summary

@@ -98,12 +98,12 @@ Le workflow `.github/workflows/build-ios.yml` s'exécute :
 
 ### 4.1 Étapes du workflow
 
-1. `actions/checkout@v4`.
+1. `actions/checkout@v5`.
 2. Affichage des versions (`xcodebuild -version`, `swift --version`, SDK disponibles).
 3. `brew install xcodegen`.
 4. `xcodegen generate` puis `xcodebuild -list` (vérifie la présence du schéma `Tachianime`).
 5. `xcodebuild -project Tachianime.xcodeproj -scheme Tachianime -resolvePackageDependencies`.
-6. Compilation `Release`, SDK `iphoneos`, destination `generic/platform=iOS`, avec `CODE_SIGN_IDENTITY=""`, `CODE_SIGN_REQUIRED=NO`, `CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, `-derivedDataPath build`.
+6. Compilation `Release`, SDK `iphoneos`, destination `generic/platform=iOS`, avec `CODE_SIGN_IDENTITY=""`, `CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, `-derivedDataPath build`.
 7. En cas d'échec : publication des diagnostics du compilateur sous forme d'annotations (`::error`) et de l'extrait de journal dans le résumé du job, puis envoi des journaux `build.log` / `resolve.log` dans l'artefact `build-logs` (conservé 7 jours).
 8. Empaquetage : `Payload/Tachianime.app` → `Tachianime-unsigned.ipa`, avec contrôle du binaire et de l'`Info.plist`.
 9. Publication de l'artefact **`Tachianime-unsigned-ipa`** (fichier `Tachianime-unsigned.ipa`, conservé 30 jours).

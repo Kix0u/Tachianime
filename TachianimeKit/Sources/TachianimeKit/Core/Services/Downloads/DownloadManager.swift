@@ -863,7 +863,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
         let identifier = session.configuration.identifier ?? DownloadStorage.sessionIdentifier
         guard let handler = BackgroundSessionRegistry.shared.takeHandler(for: identifier) else { return }
         DispatchQueue.main.async {
-            handler()
+            handler.run()
         }
     }
 }

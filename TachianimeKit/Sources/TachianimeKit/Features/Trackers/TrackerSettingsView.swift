@@ -127,6 +127,7 @@ private struct S6TrackerServiceCard: View {
     @State private var clientSecret = ""
     @State private var showSecret = false
     @State private var isLoggingIn = false
+    @State private var showLogoutConfirmation = false
     @State private var errorMessage: String?
 
     var body: some View {
@@ -149,6 +150,20 @@ private struct S6TrackerServiceCard: View {
         }
         .onDisappear {
             saveCredentials()
+        }
+        .confirmationDialog(
+            "Se déconnecter de \(tracker.displayName) ?",
+            isPresented: $showLogoutConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Se déconnecter", role: .destructive) {
+                trackers.logout(tracker: tracker)
+                errorMessage = nil
+                onNotice("Déconnecté de \(tracker.displayName).")
+            }
+            Button("Annuler", role: .cancel) {}
+        } message: {
+            Text("Le compte sera retiré de l'appareil et les synchronisations cesseront jusqu'à la prochaine connexion.")
         }
     }
 
@@ -206,9 +221,7 @@ private struct S6TrackerServiceCard: View {
 
             HStack {
                 Button(role: .destructive) {
-                    trackers.logout(tracker: tracker)
-                    errorMessage = nil
-                    onNotice("Déconnecté de \(tracker.displayName).")
+                    showLogoutConfirmation = true
                 } label: {
                     Label("Se déconnecter", systemImage: "rectangle.portrait.and.arrow.right")
                 }

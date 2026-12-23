@@ -1132,6 +1132,10 @@ final class PlayerViewModel: ObservableObject {
         if subtitleFormats.contains(where: { $0 == "ass" || $0 == "ssa" }) {
             return .mpv
         }
+        if url.isFileURL && source.isHLS {
+            // AVPlayer cannot reliably open a downloaded local HLS playlist (file://…/index.m3u8).
+            return .mpv
+        }
         if source.isHLS {
             // AVPlayer cannot attach side-loaded subtitles to an HLS stream reliably.
             return source.subtitles.isEmpty ? .avplayer : .mpv

@@ -76,14 +76,11 @@ targets:
         UIViewControllerBasedStatusBarAppearance: true
         UIBackgroundModes:
           - audio
-          - fetch
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
           NSAllowsArbitraryLoadsForMedia: true
           NSAllowsArbitraryLoadsInWebContent: true
         ITSAppUsesNonExemptEncryption: false
-        NSPhotoLibraryUsageDescription: Tachianime uses your photo library only when you choose a custom cover image.
-        NSFaceIDUsageDescription: Tachianime can use Face ID to protect your library and backups.
         CFBundleURLTypes:
           - CFBundleURLName: app.tachianime.oauth
             CFBundleURLSchemes:

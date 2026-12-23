@@ -272,9 +272,16 @@ final class ExtensionManager: ObservableObject {
         let seedKey = "tachianime.bundledExtensionsSeeded"
         let alreadySeeded = UserDefaults.standard.bool(forKey: seedKey)
         let existingIds = Set(installed.map { $0.id })
+        if !installed.isEmpty, index.extensions.allSatisfy({ existingIds.contains($0.id) }) {
+            // Everything is already present (e.g. seeded before the flag existed): record the flag once.
+            if !alreadySeeded {
+                UserDefaults.standard.set(true, forKey: seedKey)
+            }
+            return 0
+        }
         // First launch (or a previous partial seeding): install every missing demo extension.
         // Once a complete seeding succeeded, respect deliberate uninstalls.
-        guard installed.isEmpty || (!alreadySeeded && !index.extensions.allSatisfy({ existingIds.contains($0.id) })) else { return 0 }
+        guard installed.isEmpty || !alreadySeeded else { return 0 }
         var count = 0
         for ext in index.extensions where !existingIds.contains(ext.id) {
             do {

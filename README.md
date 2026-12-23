@@ -34,8 +34,8 @@
 - Fiche complète : bannière en parallaxe, pochette, synopsis extensible, genres cliquables, statut, studio, année, favori, catégorie, suivi, édition des informations, recommandations.
 - Liste des épisodes : tri, filtres (non vus, téléchargés, filler), sélection multiple, marquage vu / non vu en masse, téléchargement individuel ou par lot.
 - **Lecteur natif** à double moteur :
-  - **AVPlayer** pour les flux HLS (`.m3u8`) et les fichiers MP4 / MOV / M4V, avec Picture-in-Picture natif, AirPlay et pistes audio / sous-titres.
-  - **MPV (MPVKit / FFmpeg / libass)** pour les conteneurs MKV, WebM et les sous-titres `.ass` / `.ssa` animés, avec rendu fidèle, choix des pistes et en-têtes HTTP personnalisés.
+  - **AVPlayer** pour la lecture en streaming des flux HLS (`.m3u8`) et les fichiers MP4 / MOV / M4V, avec Picture-in-Picture natif, AirPlay et pistes audio / sous-titres.
+  - **MPV (MPVKit / FFmpeg / libass)** pour les conteneurs MKV, WebM, les playlists HLS téléchargées hors-ligne et les sous-titres `.ass` / `.ssa` animés, avec rendu fidèle, choix des pistes et en-têtes HTTP personnalisés.
 - Gestes tactiles : glissement vertical gauche (luminosité), glissement vertical droit (volume), glissement horizontal (déplacement avec aperçu), double-tap gauche / droite (± 10 s configurable), appui long (vitesse 2×).
 - Vitesse de lecture de 0,25× à 3×, modes d'affichage (Ajuster, Remplir, Zoom), verrouillage des gestes, sélection de la source et de la qualité.
 - **AniSkip** intégré : récupération automatique des intervalles d'intro, d'outro et de résumé via l'identifiant MyAnimeList / AniList, bouton « Passer l'intro / l'outro » et saut automatique optionnel.
@@ -45,7 +45,7 @@
 ### Trackers, téléchargements, historique et sauvegardes
 
 - **Trackers** : AniList, MyAnimeList, Kitsu, Simkl et Shikimori. Connexion OAuth2 native (`ASWebAuthenticationSession`), jetons stockés dans le trousseau iOS, synchronisation du nombre d'épisodes vus, du statut, du score et des dates.
-- **Téléchargements** : file d'attente (2 téléchargements simultanés), pause / reprise, téléchargement des flux HLS (segments, clés AES-128, sous-titres) ou des fichiers directs via `URLSession` en arrière-plan, téléchargement conditionné au Wi-Fi, suppression automatique après visionnage.
+- **Téléchargements** : file d'attente (2 téléchargements simultanés), pause / reprise, téléchargement des flux HLS (segments, clés AES-128, sous-titres ; assemblés localement hors de la session d'arrière-plan) ou des fichiers directs via `URLSession` en arrière-plan, téléchargement conditionné au Wi-Fi, suppression automatique après visionnage.
 - **Historique et statistiques** : historique chronologique avec reprise directe, temps de visionnage total, épisodes vus, animés complétés, répartition par genre, par score et activité mensuelle.
 - **Sauvegardes** : export / import local `.json` ou `.zip` (bibliothèque, catégories, épisodes, historique, extensions, dépôts, recherches sauvegardées, liens de tracking, réglages), partage via la feuille iOS, enregistrement compatible iCloud Drive. Les jetons des trackers ne sont jamais exportés.
 

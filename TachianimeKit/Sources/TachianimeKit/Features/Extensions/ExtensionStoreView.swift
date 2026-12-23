@@ -457,10 +457,15 @@ private struct S6ExtensionStoreContent: View {
         let key = "update:\(ext.id)"
         guard !busyKeys.contains(key) else { return }
         busyKeys.insert(key)
+        let previous = manager.installed.first(where: { $0.id == ext.id })
         Task { @MainActor in
             do {
                 if let updated = try await manager.updateExtension(id: ext.id) {
-                    noticeMessage = "\(updated.name) mise à jour (v\(updated.version))."
+                    if let previous, previous.version == updated.version, previous.sha256 == updated.sha256 {
+                        noticeMessage = "\(updated.name) est déjà à jour (v\(updated.version))."
+                    } else {
+                        noticeMessage = "\(updated.name) mise à jour (v\(updated.version))."
+                    }
                 } else {
                     noticeMessage = "Aucune mise à jour disponible pour \(ext.name)."
                 }
@@ -475,10 +480,15 @@ private struct S6ExtensionStoreContent: View {
         let key = "update:\(ext.id)"
         guard !busyKeys.contains(key) else { return }
         busyKeys.insert(key)
+        let previous = manager.installed.first(where: { $0.id == ext.id })
         Task { @MainActor in
             do {
                 if let updated = try await manager.updateExtension(id: ext.id) {
-                    noticeMessage = "\(updated.name) mise à jour (v\(updated.version))."
+                    if let previous, previous.version == updated.version, previous.sha256 == updated.sha256 {
+                        noticeMessage = "\(updated.name) est déjà à jour (v\(updated.version))."
+                    } else {
+                        noticeMessage = "\(updated.name) mise à jour (v\(updated.version))."
+                    }
                 } else {
                     noticeMessage = "\(ext.name) est déjà à jour."
                 }

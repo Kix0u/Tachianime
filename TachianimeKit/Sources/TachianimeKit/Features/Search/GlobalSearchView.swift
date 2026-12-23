@@ -9,6 +9,7 @@ struct GlobalSearchView: View {
     @State private var groups: [GlobalSearchGroup] = []
     @State private var isSearching = false
     @State private var hasSearched = false
+    @State private var searchToken = 0
 
     init(initialQuery: String? = nil, initialGenre: String? = nil) {
         self.initialGenre = initialGenre
@@ -50,6 +51,13 @@ struct GlobalSearchView: View {
             if !hasSearched, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 runSearch()
             }
+        }
+        .onChange(of: query) { _, _ in
+            // Invalidate any in-flight search and return to the hint until the user submits again.
+            searchToken += 1
+            isSearching = false
+            groups = []
+            hasSearched = false
         }
     }
 
@@ -107,10 +115,12 @@ struct GlobalSearchView: View {
         }
         isSearching = true
         hasSearched = true
+        searchToken += 1
+        let token = searchToken
         Task { @MainActor in
             let result = await env.extensions.globalSearch(query: trimmed)
-            // Discard results that arrive after the query changed.
-            guard trimmed == query.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+            // Discard results that arrive after the query changed or a newer search started.
+            guard token == searchToken else { return }
             groups = result
             isSearching = false
         }

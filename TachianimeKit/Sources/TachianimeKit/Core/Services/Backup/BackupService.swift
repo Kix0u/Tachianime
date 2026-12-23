@@ -175,7 +175,7 @@ final class BackupService: ObservableObject {
 
     // MARK: - Import
 
-    func importBackup(from url: URL) throws -> BackupImportSummary {
+    func importBackup(from url: URL) async throws -> BackupImportSummary {
         isBusy = true
         defer { isBusy = false }
         let scoped = url.startAccessingSecurityScopedResource()
@@ -183,7 +183,7 @@ final class BackupService: ObservableObject {
             if scoped { url.stopAccessingSecurityScopedResource() }
         }
         do {
-            try ensureDownloadedIfNeeded(url)
+            await Self.ensureDownloadedIfNeeded(url, fileManager: fileManager)
             let payload = try loadPayload(from: url)
             guard payload.formatVersion <= BackupPayload.currentFormatVersion else {
                 throw BackupError.unsupportedFormat(payload.formatVersion)
@@ -402,7 +402,8 @@ final class BackupService: ObservableObject {
         }
     }
 
-    private func ensureDownloadedIfNeeded(_ url: URL) throws {
+    /// Waits without blocking the main actor when an iCloud Drive backup is not yet materialized locally.
+    private nonisolated static func ensureDownloadedIfNeeded(_ url: URL, fileManager: FileManager) async {
         let keys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]
         guard let values = try? url.resourceValues(forKeys: keys) else { return }
         guard values.isUbiquitousItem == true else { return }
@@ -410,9 +411,10 @@ final class BackupService: ObservableObject {
         try? fileManager.startDownloadingUbiquitousItem(at: url)
         let deadline = Date().addingTimeInterval(6)
         while Date() < deadline {
+            if Task.isCancelled { return }
             let status = (try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]))?.ubiquitousItemDownloadingStatus
             if status == .current || status == nil { break }
-            Thread.sleep(forTimeInterval: 0.25)
+            try? await Task.sleep(nanoseconds: 250_000_000)
         }
     }
 

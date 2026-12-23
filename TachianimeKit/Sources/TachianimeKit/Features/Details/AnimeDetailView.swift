@@ -26,6 +26,7 @@ struct AnimeDetailView: View {
     @State private var isDownloadingBatch = false
     @State private var downloadBatchTotal = 0
     @State private var downloadBatchDone = 0
+    @State private var pendingRemoval: Episode?
 
     init(anime: Anime) {
         self.initialAnime = anime
@@ -153,6 +154,25 @@ struct AnimeDetailView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(libraryErrorMessage ?? "")
+        }
+        .confirmationDialog(
+            "Supprimer le téléchargement ?",
+            isPresented: Binding(
+                get: { pendingRemoval != nil },
+                set: { if !$0 { pendingRemoval = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingRemoval
+        ) { episode in
+            Button("Supprimer", role: .destructive) {
+                removeDownload(episode)
+                pendingRemoval = nil
+            }
+            Button("Annuler", role: .cancel) {
+                pendingRemoval = nil
+            }
+        } message: { _ in
+            Text("Le fichier hors-ligne de cet épisode sera supprimé de l'appareil.")
         }
         .onChange(of: activeSheet?.id) { _, newValue in
             if newValue == nil {
@@ -508,7 +528,7 @@ struct AnimeDetailView: View {
                 downloadEpisodes([episode], pickQuality: true)
             },
             onRemoveDownload: { episode in
-                removeDownload(episode)
+                pendingRemoval = episode
             },
             onToggleFiller: { episode in
                 toggleFiller(episode)
