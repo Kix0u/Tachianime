@@ -47,8 +47,29 @@ jobs:
       - name: Generate Xcode project
         run: |
           set -euo pipefail
-          xcodegen generate
-          xcodebuild -project Tachianime.xcodeproj -list
+          xcodegen generate 2>&1 | tee generate.log
+
+      - name: List Xcode project
+        run: |
+          set -o pipefail
+          xcodebuild -project Tachianime.xcodeproj -list 2>&1 | tee list.log
+
+      - name: Publish project setup diagnostics
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import os
+
+          for name in ('list.log', 'generate.log'):
+              if not os.path.exists(name):
+                  continue
+              raw = open(name, errors='replace').read()
+              lines = [line.strip() for line in raw.splitlines() if line.strip()]
+              for line in lines[-30:]:
+                  msg = ('[' + name + '] ' + line)[:900]
+                  msg = msg.replace('%', '%25').replace('\r', ' ')
+                  print('::error title=Project setup diagnostics::' + msg)
+          PY
 
       - name: Resolve Swift Package dependencies
         run: |
@@ -122,6 +143,8 @@ jobs:
         with:
           name: build-logs
           path: |
+            generate.log
+            list.log
             resolve.log
             build.log
           if-no-files-found: ignore
