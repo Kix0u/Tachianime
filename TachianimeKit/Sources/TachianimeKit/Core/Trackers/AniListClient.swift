@@ -91,11 +91,12 @@ struct AniListClient: TrackerClient {
             media(search: $search, type: ANIME) {
               id
               idMal
-              title { romaji english native }
+              title { romaji english native userPreferred }
               coverImage { large medium }
               episodes
               format
               startDate { year }
+              description(asHtml: false)
             }
           }
         }
@@ -107,17 +108,30 @@ struct AniListClient: TrackerClient {
         return media.compactMap { item -> RemoteTrackerResult? in
             guard let dict = item as? [String: Any], let id = dict.trInt("id") else { return nil }
             let titleDict = dict.trDict("title") ?? [:]
-            let title = titleDict.trString("romaji") ?? titleDict.trString("english") ?? titleDict.trString("native") ?? "Sans titre"
+            let title = titleDict.trString("userPreferred")
+                ?? titleDict.trString("romaji")
+                ?? titleDict.trString("english")
+                ?? titleDict.trString("native")
+                ?? "Sans titre"
             let cover = dict.trDict("coverImage") ?? [:]
             let coverURL = cover.trString("large") ?? cover.trString("medium")
             let year = (dict.trDict("startDate") ?? [:]).trInt("year")
+            let synopsis = TrackerAuthSupport.nonEmpty(dict.trString("description")).map { raw in
+                raw
+                    .replacingOccurrences(of: "<br>", with: "\n")
+                    .replacingOccurrences(of: "<br/>", with: "\n")
+                    .replacingOccurrences(of: "<br />", with: "\n")
+                    .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             return RemoteTrackerResult(
                 remoteId: String(id),
                 title: title,
                 coverURL: coverURL,
                 episodes: dict.trInt("episodes"),
                 format: dict.trString("format"),
-                year: year
+                year: year,
+                synopsis: TrackerAuthSupport.nonEmpty(synopsis)
             )
         }
     }

@@ -1,0 +1,203 @@
+// Documentation of the Protobuf wire schema used by `.tachibk` backups.
+//
+// `.tachibk` files are gzip-compressed serialisations of the root `Backup` message. Field numbers
+// and value types mirror the reference backup schema (kotlinx.serialization ProtoBuf annotations)
+// so archives stay interoperable with other clients of the same format.
+//
+// The Swift runtime models live in TachibkModels.swift and are encoded/decoded with SwiftProtobuf.
+
+syntax = "proto3";
+
+message Backup {
+  repeated BackupPreference backupPreferences = 104;
+  repeated BackupSourcePreferences backupSourcePreferences = 105;
+  bool isLegacy = 500; // always written, required by the reference schema
+  repeated BackupManga backupManga = 501;
+  repeated BackupCategory backupCategories = 502;
+  repeated BackupSource backupSources = 503;
+  repeated BackupExtension backupExtensions = 504;
+  repeated BackupExtensionRepos backupExtensionRepo = 505;
+  repeated BackupCustomButtons backupCustomButton = 506;
+  repeated BackupSavedSearch backupSavedSearches = 600;
+  repeated BackupFeed backupFeeds = 610;
+}
+
+message LegacyBackup {
+  repeated BackupManga backupManga = 3;
+  repeated BackupCategory backupCategories = 4;
+  repeated BackupSource backupSources = 103;
+  repeated BackupPreference backupPreferences = 104;
+  repeated BackupSourcePreferences backupSourcePreferences = 105;
+  repeated BackupExtension backupExtensions = 106;
+  repeated BackupExtensionRepos backupExtensionRepo = 107;
+  repeated BackupCustomButtons backupCustomButton = 109;
+  repeated BackupSavedSearch backupSavedSearches = 600;
+  repeated BackupFeed backupFeeds = 610;
+}
+
+message BackupManga {
+  int64 source = 1;
+  string url = 2;
+  string title = 3;
+  string artist = 4;
+  string author = 5;
+  string description = 6;
+  repeated string genre = 7;
+  int32 status = 8;
+  string thumbnailUrl = 9;
+  int64 dateAdded = 13;
+  repeated BackupChapter episodes = 16;
+  repeated int64 categories = 17;
+  repeated BackupTracking tracking = 18;
+  bool favorite = 100;
+  int32 episodeFlags = 101;
+  int32 viewer_flags = 103;
+  repeated BackupHistory history = 104;
+  int32 updateStrategy = 105;
+  int64 lastModifiedAt = 106;
+  int64 favoriteModifiedAt = 107;
+  repeated string excludedScanlators = 108;
+  int64 version = 109;
+  string notes = 110;
+  bool initialized = 111;
+  string backgroundUrl = 500;
+  int64 parentId = 502;
+  int64 id = 503;
+  int64 seasonFlags = 504;
+  double seasonNumber = 505;
+  int64 seasonSourceOrder = 506;
+  int32 fetchType = 507;
+  repeated BackupMergedMangaReference mergedMangaReferences = 600;
+  int32 customStatus = 602;
+  string customThumbnailUrl = 603;
+  string customTitle = 800;
+  string customArtist = 801;
+  string customAuthor = 802;
+  string customDescription = 804;
+  repeated string customGenre = 805;
+}
+
+message BackupChapter {
+  string url = 1;
+  string name = 2;
+  string scanlator = 3;
+  bool seen = 4;
+  bool bookmark = 5;
+  int64 lastSecondSeen = 6;
+  int64 dateFetch = 7;
+  int64 dateUpload = 8;
+  float episodeNumber = 9;
+  int64 sourceOrder = 10;
+  int64 lastModifiedAt = 11;
+  int64 version = 12;
+  bool fillermarkLegacy = 15;
+  int64 totalSeconds = 16;
+  bool fillermark = 501;
+  string summary = 502;
+  string previewUrl = 503;
+}
+
+message BackupHistory {
+  string url = 1;
+  int64 lastRead = 2;
+  int64 readDuration = 3;
+}
+
+message BackupTracking {
+  int32 syncId = 1;              // 1 MAL, 2 AniList, 3 Kitsu, 4 Shikimori, 101 Simkl
+  int64 libraryId = 2;
+  int32 mediaIdInt = 3;
+  string trackingUrl = 4;
+  string title = 5;
+  float lastEpisodeSeen = 6;
+  int32 totalEpisodes = 7;
+  float score = 8;
+  int32 status = 9;              // 11 watching, 17 rewatching, 16 planned, 4 on hold, 5 completed, 6 dropped
+  int64 startedWatchingDate = 10; // epoch milliseconds
+  int64 finishedWatchingDate = 11;
+  bool private = 12;
+  int64 mediaId = 100;
+}
+
+message BackupCategory {
+  string name = 1;
+  int64 order = 2;
+  int64 id = 3;
+  int64 flags = 100; // bit 0: default category
+  bool hidden = 900;
+}
+
+message BackupSource {
+  string name = 1; // Tachianime stores the original source identifier here
+  int64 sourceId = 2;
+}
+
+message BackupExtension {
+  string pkgName = 1;
+  bytes apk = 2;
+}
+
+message BackupExtensionRepos {
+  string baseUrl = 1;
+  string name = 2;
+  string shortName = 3;
+  string website = 4;
+  string signingKeyFingerprint = 5;
+}
+
+message BackupSavedSearch {
+  string name = 1;
+  string query = 2;
+  string filterList = 3;
+  int64 source = 4;
+}
+
+message BackupFeed {
+  int64 source = 1;
+  bool global = 2;
+  BackupSavedSearch savedSearch = 9;
+}
+
+// Preference values use a single consolidated message with typed fields (intValue, longValue,
+// floatValue, stringValue, boolValue, stringSetValue). This is a Tachianime representation for
+// the reference polymorphic PreferenceValue: strings starting with `{` or `[` are decoded as JSON
+// objects/arrays when restoring.
+message PreferenceValue {
+  int32 intValue = 1;
+  int64 longValue = 2;
+  float floatValue = 3;
+  string stringValue = 4;
+  bool boolValue = 5;
+  repeated string stringSetValue = 6;
+}
+
+message BackupPreference {
+  string key = 1;
+  PreferenceValue value = 2;
+}
+
+message BackupSourcePreferences {
+  string sourceKey = 1; // Tachianime extension preferences use the prefix `extension.<id>`
+  repeated BackupPreference prefs = 2;
+}
+
+message BackupMergedMangaReference {
+  bool isInfoManga = 1;
+  bool getChapterUpdates = 2;
+  int32 chapterSortMode = 3;
+  int32 chapterPriority = 4;
+  bool downloadChapters = 5;
+  string mergeUrl = 6;
+  string mangaUrl = 7;
+  int64 mangaSourceId = 8;
+}
+
+message BackupCustomButtons {
+  string name = 1;
+  bool isFavorite = 2;
+  int64 sortIndex = 3;
+  string content = 4;
+  string longPressContent = 5;
+  string onStartup = 6;
+}
+

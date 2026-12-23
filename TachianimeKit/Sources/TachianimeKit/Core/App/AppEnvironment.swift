@@ -72,6 +72,7 @@ final class AppEnvironment: ObservableObject {
             await self.extensions.bootstrap()
             self.extensions.reload()
             self.library.reload()
+            await self.backup.runScheduledBackupIfNeeded()
         }
         bootstrapTask = task
         await task.value

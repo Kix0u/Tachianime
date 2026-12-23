@@ -135,11 +135,14 @@ struct MyAnimeListClient: TrackerClient {
     // MARK: Search
 
     func search(query searchText: String, account: TrackerAccount?, credentials: TrackerCredentials) async throws -> [RemoteTrackerResult] {
-        let fields = "id,title,main_picture,num_episodes,start_season,media_type,alternative_titles"
+        let fields = "id,title,synopsis,main_picture,num_episodes,mean,status,start_season,media_type,start_date,alternative_titles"
+        // MAL rejects queries longer than 64 characters with HTTP 400.
+        let query = String(searchText.prefix(64))
         let data = try await apiRequest(
             path: "/anime",
             queryItems: [
-                URLQueryItem(name: "q", value: searchText),
+                URLQueryItem(name: "q", value: query),
+                URLQueryItem(name: "nsfw", value: "true"),
                 URLQueryItem(name: "limit", value: "10"),
                 URLQueryItem(name: "fields", value: fields)
             ],
@@ -155,13 +158,15 @@ struct MyAnimeListClient: TrackerClient {
             let picture = node.trDict("main_picture") ?? [:]
             let coverURL = picture.trString("large") ?? picture.trString("medium")
             let year = (node.trDict("start_season") ?? [:]).trInt("year")
+                ?? TrackerDate.year(from: node.trString("start_date"))
             return RemoteTrackerResult(
                 remoteId: String(id),
                 title: node.trString("title") ?? "Sans titre",
                 coverURL: coverURL,
                 episodes: node.trInt("num_episodes"),
                 format: node.trString("media_type"),
-                year: year
+                year: year,
+                synopsis: TrackerAuthSupport.nonEmpty(node.trString("synopsis"))
             )
         }
     }
@@ -202,7 +207,7 @@ struct MyAnimeListClient: TrackerClient {
     func pull(remoteId: String, account: TrackerAccount, credentials: TrackerCredentials) async throws -> TrackerRemoteEntry? {
         let data = try await apiRequest(
             path: "/anime/\(remoteId)",
-            queryItems: [URLQueryItem(name: "fields", value: "my_list_status,num_episodes")],
+            queryItems: [URLQueryItem(name: "fields", value: "my_list_status{start_date,finish_date},num_episodes")],
             account: account,
             credentials: credentials
         )
@@ -240,8 +245,7 @@ struct MyAnimeListClient: TrackerClient {
     /// Converts a link score (0...100 scale for MAL in this app) to MAL's 0...10 integer score.
     private static func malScore(from score: Double) -> Int {
         let clamped = min(max(score, 0), 100)
-        let converted = clamped > 10 ? (clamped / 10.0).rounded() : clamped.rounded()
-        return min(max(Int(converted), 0), 10)
+        return min(max(Int((clamped / 10.0).rounded()), 0), 10)
     }
 
     private static func parseListStatus(_ object: [String: Any], remoteId: String, totalEpisodes: Int? = nil) -> TrackerRemoteEntry {

@@ -171,8 +171,12 @@ struct RootTabView: View {
             TrackerSettingsView()
         case .history:
             HistoryView()
-        case .settings, .playerSettings, .about:
+        case .settings:
             SettingsView()
+        case .playerSettings:
+            SettingsPlayerScreen()
+        case .about:
+            AboutScreen()
         }
     }
 }

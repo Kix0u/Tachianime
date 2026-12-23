@@ -7,7 +7,7 @@ struct ShikimoriClient: TrackerClient {
     private static let authorizeURL = "https://shikimori.io/oauth/authorize"
     private static let tokenURL = "https://shikimori.io/oauth/token"
 
-    // MARK: OAuth (authorization code + PKCE S256)
+    // MARK: OAuth (authorization code + PKCE S256, optional client secret)
 
     func authorizationRequest(credentials: TrackerCredentials) throws -> TrackerOAuthRequest {
         guard let clientId = TrackerAuthSupport.nonEmpty(credentials.clientId) else {
@@ -136,8 +136,9 @@ struct ShikimoriClient: TrackerClient {
         let result = try await apiRequest(
             path: "/animes",
             queryItems: [
+                URLQueryItem(name: "order", value: "popularity"),
                 URLQueryItem(name: "search", value: searchText),
-                URLQueryItem(name: "limit", value: "10")
+                URLQueryItem(name: "limit", value: "20")
             ],
             account: account
         )
@@ -155,13 +156,16 @@ struct ShikimoriClient: TrackerClient {
             let title = dict.trString("russian") ?? dict.trString("name") ?? "Sans titre"
             let image = dict.trDict("image") ?? [:]
             let rawCover = image.trString("original") ?? image.trString("preview") ?? image.trString("x96")
+            let format = dict.trString("kind")?.uppercased()
+            let synopsis = Self.plainText(dict.trString("description"))
             return RemoteTrackerResult(
                 remoteId: String(id),
                 title: title,
                 coverURL: rawCover.map { Self.absoluteURL($0) },
                 episodes: dict.trInt("episodes"),
-                format: dict.trString("kind"),
-                year: TrackerDate.year(from: dict.trString("aired_on"))
+                format: format,
+                year: TrackerDate.year(from: dict.trString("aired_on")),
+                synopsis: synopsis
             )
         }
     }
@@ -249,14 +253,19 @@ struct ShikimoriClient: TrackerClient {
         guard let rate = rates.first(where: { ($0.trInt("target_id").map { String($0) } ?? $0.trString("target_id")) == remoteId }) ?? rates.first else {
             return nil
         }
+        // The rate payload does not carry the total episode count: read it from the anime record.
+        var totalEpisodes: Int?
+        if let rawAnime = try? await apiRequest(path: "/animes/\(remoteId)", account: resolved) {
+            totalEpisodes = (rawAnime as? [String: Any])?.trInt("episodes")
+        }
         return TrackerRemoteEntry(
             remoteId: remoteId,
             status: Self.localStatus(rate.trString("status")),
             score: min(max(rate.trDouble("score") ?? 0, 0), 10),
             progress: max(0, rate.trInt("episodes") ?? 0),
-            totalEpisodes: nil,
-            startDate: nil,
-            finishDate: nil
+            totalEpisodes: totalEpisodes,
+            startDate: TrackerDate.parseDay(rate.trString("created_at")),
+            finishDate: TrackerDate.parseDay(rate.trString("updated_at"))
         )
     }
 
@@ -288,6 +297,20 @@ struct ShikimoriClient: TrackerClient {
         if raw.lowercased().hasPrefix("http") { return raw }
         if raw.hasPrefix("/") { return "https://shikimori.io" + raw }
         return "https://shikimori.io/" + raw
+    }
+
+    /// Converts Shikimori's BB-code/HTML description into readable plain text.
+    private static func plainText(_ raw: String?) -> String? {
+        guard let raw = TrackerAuthSupport.nonEmpty(raw) else { return nil }
+        let cleaned = raw
+            .replacingOccurrences(of: "[br]", with: "\n")
+            .replacingOccurrences(of: "<br>", with: "\n")
+            .replacingOccurrences(of: "<br/>", with: "\n")
+            .replacingOccurrences(of: "<br />", with: "\n")
+            .replacingOccurrences(of: "\\[[^\\]]+\\]", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return TrackerAuthSupport.nonEmpty(cleaned)
     }
 
     private static func shikimoriStatus(_ status: TrackerStatus) -> String {

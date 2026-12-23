@@ -4,29 +4,32 @@ struct SimklClient: TrackerClient {
     let service: TrackerService = .simkl
 
     private static let apiBase = "https://api.simkl.com"
-    private static let authorizeURL = "https://simkl.com/oauth2/authorize"
-    private static let tokenURL = "https://api.simkl.com/oauth2/token"
+    private static let authorizeURL = "https://simkl.com/oauth/authorize"
+    private static let tokenURL = "https://api.simkl.com/oauth/token"
     private static let appName = "tachianime"
     private static let appVersion = "1.0"
 
-    // MARK: OAuth (authorization code + PKCE S256, public client)
+    // MARK: OAuth (authorization code; confidential clients use the client secret, public clients use PKCE S256)
 
     func authorizationRequest(credentials: TrackerCredentials) throws -> TrackerOAuthRequest {
         guard let clientId = TrackerAuthSupport.nonEmpty(credentials.clientId) else {
             throw TrackerError.missingClientID(.simkl)
         }
-        let verifier = TrackerPKCE.randomString(length: 64)
-        let challenge = TrackerPKCE.challengeS256(for: verifier)
         let state = TrackerPKCE.randomString(length: 24)
-        let url = URL(string: Self.authorizeURL)!.appendingTrackerQuery([
+        var items = [
             URLQueryItem(name: "response_type", value: "code"),
             URLQueryItem(name: "client_id", value: clientId),
             URLQueryItem(name: "redirect_uri", value: service.redirectURI),
-            URLQueryItem(name: "scope", value: "media:read media:write"),
-            URLQueryItem(name: "state", value: state),
-            URLQueryItem(name: "code_challenge", value: challenge),
-            URLQueryItem(name: "code_challenge_method", value: "S256")
-        ])
+            URLQueryItem(name: "state", value: state)
+        ]
+        var verifier: String?
+        if TrackerAuthSupport.nonEmpty(credentials.clientSecret) == nil {
+            let generated = TrackerPKCE.randomString(length: 64)
+            verifier = generated
+            items.append(URLQueryItem(name: "code_challenge", value: TrackerPKCE.challengeS256(for: generated)))
+            items.append(URLQueryItem(name: "code_challenge_method", value: "S256"))
+        }
+        let url = URL(string: Self.authorizeURL)!.appendingTrackerQuery(items)
         return TrackerOAuthRequest(url: url, codeVerifier: verifier, state: state)
     }
 
@@ -40,18 +43,27 @@ struct SimklClient: TrackerClient {
         guard let clientId = TrackerAuthSupport.nonEmpty(credentials.clientId) else {
             throw TrackerError.missingClientID(.simkl)
         }
-        let form: [String: String] = [
+        var payload: [String: Any] = [
             "grant_type": "authorization_code",
             "code": code,
             "redirect_uri": service.redirectURI,
-            "client_id": clientId,
-            "code_verifier": request.codeVerifier ?? ""
+            "client_id": clientId
         ]
+        if let secret = TrackerAuthSupport.nonEmpty(credentials.clientSecret) {
+            payload["client_secret"] = secret
+        }
+        if let verifier = TrackerAuthSupport.nonEmpty(request.codeVerifier) {
+            payload["code_verifier"] = verifier
+        }
         let httpRequest = TrackerHTTP.request(
             url: URL(string: Self.tokenURL)!,
             method: "POST",
-            headers: ["Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"],
-            body: TrackerHTTP.formEncoded(form)
+            headers: [
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "simkl-api-key": clientId
+            ],
+            body: try TrackerHTTP.jsonData(payload)
         )
         let (data, _) = try await TrackerHTTP.send(httpRequest)
         var account = try TrackerAuthSupport.tokenAccount(from: data, tracker: .simkl)
@@ -73,16 +85,23 @@ struct SimklClient: TrackerClient {
               let clientId = TrackerAuthSupport.nonEmpty(credentials.clientId) else {
             throw TrackerError.notAuthenticated(.simkl)
         }
-        let form: [String: String] = [
+        var payload: [String: Any] = [
             "grant_type": "refresh_token",
             "refresh_token": refreshToken,
             "client_id": clientId
         ]
+        if let secret = TrackerAuthSupport.nonEmpty(credentials.clientSecret) {
+            payload["client_secret"] = secret
+        }
         let httpRequest = TrackerHTTP.request(
             url: URL(string: Self.tokenURL)!,
             method: "POST",
-            headers: ["Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"],
-            body: TrackerHTTP.formEncoded(form)
+            headers: [
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "simkl-api-key": clientId
+            ],
+            body: try TrackerHTTP.jsonData(payload)
         )
         let (data, _) = try await TrackerHTTP.send(httpRequest)
         var refreshed = try TrackerAuthSupport.tokenAccount(from: data, tracker: .simkl, previous: account)
@@ -109,6 +128,9 @@ struct SimklClient: TrackerClient {
     private func get(_ path: String, queryItems: [URLQueryItem] = [], account: TrackerAccount?, credentials: TrackerCredentials) async throws -> Any {
         let url = try apiURL(path, queryItems: queryItems, clientId: credentials.clientId)
         var headers: [String: String] = ["Accept": "application/json"]
+        if let key = TrackerAuthSupport.nonEmpty(credentials.clientId) {
+            headers["simkl-api-key"] = key
+        }
         if let token = account?.accessToken, !token.isEmpty {
             headers["Authorization"] = "Bearer \(token)"
         }
@@ -124,11 +146,14 @@ struct SimklClient: TrackerClient {
 
     private func post(_ path: String, body: [String: Any], account: TrackerAccount, credentials: TrackerCredentials) async throws -> [String: Any] {
         let url = try apiURL(path, clientId: credentials.clientId)
-        let headers = [
+        var headers = [
             "Authorization": "Bearer \(account.accessToken)",
             "Content-Type": "application/json",
             "Accept": "application/json"
         ]
+        if let key = TrackerAuthSupport.nonEmpty(credentials.clientId) {
+            headers["simkl-api-key"] = key
+        }
         let request = TrackerHTTP.request(url: url, method: "POST", headers: headers, body: try TrackerHTTP.jsonData(body))
         let (data, _) = try await TrackerHTTP.send(request)
         if data.isEmpty { return [:] }
@@ -155,36 +180,74 @@ struct SimklClient: TrackerClient {
     // MARK: Search
 
     func search(query searchText: String, account: TrackerAccount?, credentials: TrackerCredentials) async throws -> [RemoteTrackerResult] {
-        let result = try await get(
-            "/search/anime",
-            queryItems: [
-                URLQueryItem(name: "q", value: searchText),
-                URLQueryItem(name: "limit", value: "10"),
-                URLQueryItem(name: "extended", value: "full")
-            ],
-            account: account,
-            credentials: credentials
-        )
-        let items = (result as? [Any]) ?? []
-        return items.compactMap { item -> RemoteTrackerResult? in
-            guard let dict = item as? [String: Any] else { return nil }
-            let ids = dict.trDict("ids") ?? [:]
-            let remoteId = TrackerJSON.numericId(ids["simkl_id"])
-                ?? TrackerJSON.numericId(ids["simkl"])
-                ?? TrackerJSON.numericId(dict["simkl_id"])
-                ?? TrackerJSON.numericId(dict["simkl"])
-            guard let remoteId else { return nil }
-            let title = dict.trString("title") ?? dict.trString("title_en") ?? dict.trString("title_romaji") ?? "Sans titre"
-            let episodes = dict.trInt("ep_count") ?? dict.trInt("total_episodes") ?? dict.trInt("episodes")
-            return RemoteTrackerResult(
-                remoteId: remoteId,
-                title: title,
-                coverURL: Self.posterURL(dict.trString("poster")),
-                episodes: episodes,
-                format: dict.trString("type"),
-                year: dict.trInt("year")
-            )
+        // Simkl splits anime across `anime`, `tv` and `movie`; query every category like the reference.
+        let types = ["anime", "tv", "movie"]
+        var seen = Set<String>()
+        var results: [RemoteTrackerResult] = []
+        var firstError: Error?
+        for (index, type) in types.enumerated() {
+            do {
+                let result = try await get(
+                    "/search/\(type)",
+                    queryItems: [
+                        URLQueryItem(name: "q", value: searchText),
+                        URLQueryItem(name: "limit", value: "10"),
+                        URLQueryItem(name: "extended", value: "full")
+                    ],
+                    account: account,
+                    credentials: credentials
+                )
+                let items = (result as? [Any]) ?? []
+                for item in items {
+                    guard let parsed = Self.parseSearchItem(item, fallbackType: type) else { continue }
+                    guard seen.insert(parsed.remoteId).inserted else { continue }
+                    results.append(parsed)
+                }
+            } catch {
+                if index == 0 { firstError = error }
+            }
         }
+        if results.isEmpty, let firstError {
+            throw firstError
+        }
+        return results
+    }
+
+    private static func parseSearchItem(_ item: Any, fallbackType: String) -> RemoteTrackerResult? {
+        guard let dict = item as? [String: Any] else { return nil }
+        let ids = dict.trDict("ids") ?? [:]
+        let remoteId = TrackerJSON.numericId(ids["simkl_id"])
+            ?? TrackerJSON.numericId(ids["simkl"])
+            ?? TrackerJSON.numericId(dict["simkl_id"])
+            ?? TrackerJSON.numericId(dict["simkl"])
+            ?? TrackerJSON.numericId(dict["id"])
+        guard let remoteId else { return nil }
+        let title = dict.trString("title")
+            ?? dict.trString("title_en")
+            ?? dict.trString("title_romaji")
+            ?? "Sans titre"
+        let episodes = dict.trInt("ep_count")
+            ?? dict.trInt("total_episodes")
+            ?? dict.trInt("episodes")
+        let rawType = dict.trString("type") ?? fallbackType
+        let format = rawType.lowercased() == "anime" ? "TV" : rawType.uppercased()
+        let rawSynopsis = dict.trString("overview") ?? dict.trString("description") ?? dict.trString("synopsis")
+        let synopsis = TrackerAuthSupport.nonEmpty(rawSynopsis).map { raw in
+            raw
+                .replacingOccurrences(of: "<br>", with: "\n")
+                .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let year = dict.trInt("year") ?? TrackerDate.year(from: dict.trString("released"))
+        return RemoteTrackerResult(
+            remoteId: remoteId,
+            title: title,
+            coverURL: posterURL(dict.trString("poster")),
+            episodes: episodes,
+            format: format,
+            year: year,
+            synopsis: TrackerAuthSupport.nonEmpty(synopsis)
+        )
     }
 
     // MARK: Push / pull

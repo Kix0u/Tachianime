@@ -1,39 +1,28 @@
 import Foundation
 import SwiftUI
 
-/// "Plus" tab root. Mirrors the reference hub: download queue, categories, statistics,
-/// data & storage, trackers, history, settings, player settings and about.
+/// "Plus" tab root: Tachianime header, quick switches (incognito, Wi-Fi only downloads)
+/// and direct access to the download queue, categories, statistics, backup, history,
+/// trackers, settings, player settings and about.
 struct MoreView: View {
     @EnvironmentObject private var env: AppEnvironment
 
-    var body: some View {
-        S6MoreContent(downloads: env.downloads, version: appVersion)
-            .background(TachianimeBackground())
-            .navigationTitle("Plus")
-            .navigationBarTitleDisplayMode(.large)
-    }
-
-    private var appVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0"
-    }
-}
-
-private struct S6MoreContent: View {
-    @ObservedObject var downloads: DownloadManager
-    let version: String
-
-    init(downloads: DownloadManager, version: String) {
-        self.downloads = downloads
-        self.version = version
-    }
+    private var settings: AppSettings { env.settings }
+    private var accent: Color { Color(hex: settings.accentHex) }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                headerCard
+                MoreHubHeaderCard(
+                    version: appVersion,
+                    libraryCount: env.library.entries.count,
+                    queueSummary: queueSubtitle
+                )
 
-                section(title: "Bibliothèque") {
-                    S6MoreRouteRow(
+                quickToggles
+
+                MoreHubSection(title: "Bibliothèque") {
+                    MoreHubRouteRow(
                         route: .downloads,
                         title: "File de téléchargement",
                         subtitle: queueSubtitle,
@@ -42,33 +31,33 @@ private struct S6MoreContent: View {
                         badgeCount: queueBadgeCount
                     )
                     Divider()
-                    S6MoreRouteRow(
+                    MoreHubRouteRow(
                         route: .categories,
                         title: "Catégories",
-                        subtitle: "Organiser les animés de la bibliothèque",
+                        subtitle: "Créer, renommer, trier et supprimer les catégories",
                         systemImage: "folder.fill",
                         tint: .orange
                     )
                     Divider()
-                    S6MoreRouteRow(
+                    MoreHubRouteRow(
                         route: .statistics,
                         title: "Statistiques",
-                        subtitle: "Temps visionné, épisodes, genres et activité",
+                        subtitle: "Temps visionné, épisodes, statuts, genres et sources",
                         systemImage: "chart.bar.fill",
                         tint: .purple
                     )
                 }
 
-                section(title: "Données") {
-                    S6MoreRouteRow(
+                MoreHubSection(title: "Suivi et données") {
+                    MoreHubRouteRow(
                         route: .backup,
-                        title: "Sauvegardes et stockage",
-                        subtitle: "Exporter, importer et restaurer la bibliothèque",
+                        title: "Sauvegarde et restauration",
+                        subtitle: "Exporter et restaurer au format .tachibk, .proto.gz ou .json",
                         systemImage: "externaldrive.fill",
                         tint: .teal
                     )
                     Divider()
-                    S6MoreRouteRow(
+                    MoreHubRouteRow(
                         route: .trackers,
                         title: "Trackers",
                         subtitle: "AniList, MyAnimeList, Kitsu, Simkl et Shikimori",
@@ -76,7 +65,7 @@ private struct S6MoreContent: View {
                         tint: .green
                     )
                     Divider()
-                    S6MoreRouteRow(
+                    MoreHubRouteRow(
                         route: .history,
                         title: "Historique",
                         subtitle: "Reprendre un épisode récemment regardé",
@@ -85,106 +74,91 @@ private struct S6MoreContent: View {
                     )
                 }
 
-                section(title: "Application") {
-                    S6MoreRouteRow(
+                MoreHubSection(title: "Application") {
+                    MoreHubRouteRow(
                         route: .settings,
                         title: "Paramètres",
-                        subtitle: "Apparence, lecture, contenu, téléchargements et données",
+                        subtitle: "Apparence, bibliothèque, lecteur, téléchargements, sécurité",
                         systemImage: "gearshape.fill",
                         tint: .gray
                     )
                     Divider()
-                    S6MoreRouteRow(
-                        route: .playerSettings,
+                    MoreHubDirectRow(
                         title: "Réglages du lecteur",
-                        subtitle: "AniSkip, vitesse, qualité, gestes et affichage",
+                        subtitle: "Orientation, gestes, sous-titres, AniSkip et marquage vu",
                         systemImage: "play.rectangle.fill",
                         tint: .pink
-                    )
+                    ) {
+                        SettingsPlayerScreen()
+                    }
                     Divider()
-                    S6MoreRouteRow(
-                        route: .about,
+                    MoreHubDirectRow(
                         title: "À propos",
-                        subtitle: "Version \(version) et composants open source",
+                        subtitle: "Version \(appVersion) et composants open source",
                         systemImage: "info.circle.fill",
                         tint: Color.secondary
-                    )
+                    ) {
+                        AboutScreen()
+                    }
                 }
 
-                Text("Application native de streaming et de gestion d'animés. La bibliothèque, les extensions et les réglages restent sur cet appareil.")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 4)
+                MoreHubFooterNote()
             }
             .padding(16)
         }
+        .background(TachianimeBackground())
+        .navigationTitle("Plus")
+        .navigationBarTitleDisplayMode(.large)
         .refreshable {
             await refreshDownloads()
         }
     }
 
-    @MainActor
-    private func refreshDownloads() async {
-        downloads.load()
-    }
+    // MARK: Quick toggles
 
-    private var headerCard: some View {
-        GlassCard(padding: 16, cornerRadius: 22) {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 15, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [Color(hex: "#6A5DF2"), Color(hex: "#FF5E7A")],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                    Image(systemName: "play.fill")
-                        .font(.title2.weight(.bold))
-                        .foregroundStyle(.white)
-                }
-                .frame(width: 56, height: 56)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Tachianime")
-                        .font(.title3.weight(.bold))
-                    Text("Version \(version)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text(queueSubtitle)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-                Spacer(minLength: 0)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func section<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+    private var quickToggles: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title)
+            Text("Accès rapide")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 4)
-            GlassCard(padding: 12, cornerRadius: 20) {
-                VStack(alignment: .leading, spacing: 10) {
-                    content()
+            GlassCard(padding: 14, cornerRadius: 20) {
+                VStack(alignment: .leading, spacing: 12) {
+                    MoreHubQuickToggle(
+                        title: "Mode Incognito",
+                        subtitle: "Suspend l'enregistrement de l'historique et le cache pendant la lecture.",
+                        systemImage: "eye.slash.fill",
+                        tint: .indigo,
+                        isOn: tachiSettingsBinding(settings, \.incognitoMode)
+                    )
+                    Divider()
+                    MoreHubQuickToggle(
+                        title: "Téléchargements uniquement en Wi-Fi",
+                        subtitle: "Bloque les téléchargements sur les réseaux mobiles.",
+                        systemImage: "wifi",
+                        tint: .blue,
+                        isOn: tachiSettingsBinding(settings, \.downloadsWiFiOnly)
+                    )
                 }
             }
         }
     }
 
+    // MARK: Helpers
+
+    private var appVersion: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0"
+    }
+
     private var queueSubtitle: String {
-        let active = downloads.queueItems.filter { $0.status == .downloading || $0.status == .queued }.count
-        let paused = downloads.queueItems.filter { $0.status == .paused }.count
+        let items = env.downloads.queueItems
+        let active = items.filter { $0.status == .downloading || $0.status == .queued }.count
+        let paused = items.filter { $0.status == .paused }.count
         if active == 0 && paused == 0 {
             return "Aucun téléchargement en attente"
         }
         var parts: [String] = []
-        if downloads.isQueuePaused {
+        if env.downloads.isQueuePaused {
             parts.append("File en pause")
         }
         if active > 0 {
@@ -197,11 +171,118 @@ private struct S6MoreContent: View {
     }
 
     private var queueBadgeCount: Int {
-        downloads.queueItems.count
+        env.downloads.queueItems.count
+    }
+
+    @MainActor
+    private func refreshDownloads() async {
+        env.downloads.load()
     }
 }
 
-private struct S6MoreRouteRow: View {
+// MARK: - Header
+
+private struct MoreHubHeaderCard: View {
+    let version: String
+    let libraryCount: Int
+    let queueSummary: String
+
+    var body: some View {
+        GlassCard(padding: 16, cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 14) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color(hex: "#6A5DF2"), Color(hex: "#FF5E7A")],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                        Image(systemName: "play.fill")
+                            .font(.title2.weight(.bold))
+                            .foregroundStyle(.white)
+                    }
+                    .frame(width: 56, height: 56)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Tachianime")
+                            .font(.title3.weight(.bold))
+                        Text("Version \(version)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(queueSummary)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 0)
+                }
+
+                HStack(spacing: 8) {
+                    PillBadge(text: "\(libraryCount) animé\(libraryCount > 1 ? "s" : "")", systemImage: "books.vertical.fill", tint: Color.accentColor)
+                    PillBadge(text: "100 % local", systemImage: "lock.fill", tint: .green)
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Sections and rows
+
+private struct MoreHubSection<Content: View>: View {
+    let title: String
+    let content: Content
+
+    init(title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+            GlassCard(padding: 12, cornerRadius: 20) {
+                VStack(alignment: .leading, spacing: 10) {
+                    content
+                }
+            }
+        }
+    }
+}
+
+private struct MoreHubQuickToggle: View {
+    let title: String
+    let subtitle: String
+    let systemImage: String
+    let tint: Color
+    @Binding var isOn: Bool
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            TachiSettingsIconTile(systemImage: systemImage, tint: tint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.body.weight(.medium))
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Toggle("", isOn: $isOn)
+                .labelsHidden()
+                .accessibilityLabel(title)
+        }
+    }
+}
+
+private struct MoreHubRouteRow: View {
     let route: MoreRoute
     let title: String
     let subtitle: String
@@ -211,16 +292,69 @@ private struct S6MoreRouteRow: View {
 
     var body: some View {
         NavigationLink(value: route) {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(tint.opacity(0.16))
-                    Image(systemName: systemImage)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(tint)
-                }
-                .frame(width: 38, height: 38)
+            rowContent
+        }
+        .buttonStyle(.plain)
+    }
 
+    private var rowContent: some View {
+        HStack(spacing: 12) {
+            TachiSettingsIconTile(systemImage: systemImage, tint: tint, size: 38)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.primary)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 6)
+            if badgeCount > 0 {
+                Text("\(badgeCount)")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(tint.opacity(0.16), in: Capsule())
+                    .accessibilityLabel("\(badgeCount) téléchargements")
+            }
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct MoreHubDirectRow<Destination: View>: View {
+    let title: String
+    let subtitle: String
+    let systemImage: String
+    let tint: Color
+    let destination: Destination
+
+    init(
+        title: String,
+        subtitle: String,
+        systemImage: String,
+        tint: Color,
+        @ViewBuilder destination: () -> Destination
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.systemImage = systemImage
+        self.tint = tint
+        self.destination = destination()
+    }
+
+    var body: some View {
+        NavigationLink {
+            destination
+        } label: {
+            HStack(spacing: 12) {
+                TachiSettingsIconTile(systemImage: systemImage, tint: tint, size: 38)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.body.weight(.medium))
@@ -231,15 +365,6 @@ private struct S6MoreRouteRow: View {
                         .lineLimit(2)
                 }
                 Spacer(minLength: 6)
-                if badgeCount > 0 {
-                    Text("\(badgeCount)")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(tint)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(tint.opacity(0.16), in: Capsule())
-                        .accessibilityLabel("\(badgeCount) téléchargements")
-                }
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
@@ -248,5 +373,15 @@ private struct S6MoreRouteRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct MoreHubFooterNote: View {
+    var body: some View {
+        Text("Application native de streaming et de gestion d'animés. La bibliothèque, les extensions et les réglages restent sur cet appareil.")
+            .font(.caption)
+            .foregroundStyle(.tertiary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 4)
     }
 }

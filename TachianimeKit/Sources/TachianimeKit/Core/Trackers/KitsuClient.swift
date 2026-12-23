@@ -179,10 +179,10 @@ struct KitsuClient: TrackerClient {
             attributes["ratingTwenty"] = NSNull()
         }
         if let start = link.startDate {
-            attributes["startedAt"] = TrackerDate.isoString(start)
+            attributes["startedAt"] = Self.kitsuDate(start)
         }
         if let finish = link.finishDate {
-            attributes["finishedAt"] = TrackerDate.isoString(finish)
+            attributes["finishedAt"] = Self.kitsuDate(finish)
         }
 
         let response: [String: Any]
@@ -272,7 +272,8 @@ struct KitsuClient: TrackerClient {
             coverURL: cover,
             episodes: attributes.trInt("episodeCount"),
             format: attributes.trString("subtype"),
-            year: year
+            year: year,
+            synopsis: TrackerAuthSupport.nonEmpty(attributes.trString("synopsis") ?? attributes.trString("description"))
         )
     }
 
@@ -328,5 +329,14 @@ struct KitsuClient: TrackerClient {
     private static func ratingTwenty(from score: Double) -> Int {
         let clamped = min(max(score, 0), 100)
         return min(max(Int((clamped / 5.0).rounded()), 1), 20)
+    }
+
+    /// Kitsu expects `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` timestamps in UTC.
+    private static func kitsuDate(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"
+        return formatter.string(from: date)
     }
 }

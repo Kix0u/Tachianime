@@ -554,7 +554,7 @@ struct PlayerSettingsSheet: View {
                             .font(.subheadline.weight(.semibold).monospacedDigit())
                             .foregroundStyle(Color.accentColor)
                     }
-                    Slider(value: doubleBinding(\.autoMarkSeenThreshold), in: 0.5...0.99, step: 0.01)
+                    Slider(value: doubleBinding(\.autoMarkSeenThreshold), in: 0.70...0.95, step: 0.05)
                         .tint(.accentColor)
                 }
 
@@ -578,7 +578,7 @@ struct PlayerSettingsSheet: View {
                 }
                 .tint(.accentColor)
 
-                Stepper(value: doubleBinding(\.doubleTapSeekSeconds), in: 5...30, step: 5) {
+                Stepper(value: doubleBinding(\.doubleTapSeekSeconds), in: 5...60, step: 5) {
                     HStack {
                         Text("Double-tap (avance / recul)")
                             .font(.subheadline)
