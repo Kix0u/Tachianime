@@ -11,6 +11,7 @@
   var PAGE_SIZE = 24;
   var VIDEO_EXTS = ['mp4', 'm4v', 'webm', 'mkv', 'ogv', 'mov'];
   var SUBTITLE_EXTS = ['srt', 'vtt', 'ass', 'ssa'];
+  var KNOWN_LANGUAGES = ['en', 'fr', 'es', 'de', 'it', 'pt', 'ru', 'ja', 'ar', 'zh', 'ko', 'nl', 'pl', 'sv', 'no', 'da', 'fi', 'cs', 'el', 'he', 'hu', 'id', 'ro', 'tr', 'uk', 'vi', 'th', 'hi'];
   var GROUP_NOISE = [
     'ia', '512kb', '256kb', '128kb', '64kb', '512k', '256k', '128k', '64k', '1mb', '2mb',
     'h264', 'x264', 'h265', 'hevc', 'mpeg4', 'mpeg', 'mp4', 'webm', 'mkv', 'ogv', 'mov',
@@ -97,9 +98,13 @@
   }
 
   function buildQuery(query, filters) {
-    var q = BASE_QUERY;
     filters = filters || {};
-    if (filters.collection && /^[a-z_]+$/.test(filters.collection)) {
+    var q = BASE_QUERY;
+    if (filters.collection === 'short_films') {
+      // Every short film also belongs to the moviesandfilms collection, so the default
+      // exclusion would always return zero results.
+      q = 'mediatype:movies AND collection:short_films AND -collection:television';
+    } else if (filters.collection && /^[a-z_]+$/.test(filters.collection)) {
       q += ' AND collection:' + filters.collection;
     }
     if (filters.decade && /^\d{4}$/.test(filters.decade)) {
@@ -287,7 +292,9 @@
       if (SUBTITLE_EXTS.indexOf(ext) === -1) return;
       var lang = 'und';
       var match = /(?:^|[._-])([a-z]{2})(?:[-_][a-z]{2})?\.(?:srt|vtt|ass|ssa)$/i.exec(name);
-      if (match) lang = match[1].toLowerCase();
+      if (match && KNOWN_LANGUAGES.indexOf(match[1].toLowerCase()) !== -1) {
+        lang = match[1].toLowerCase();
+      }
       out.push({
         url: downloadURL(identifier, name),
         lang: lang,

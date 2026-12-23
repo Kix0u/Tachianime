@@ -254,6 +254,10 @@ private final class Session: NSObject, WKNavigationDelegate, WKUIDelegate {
     private func pollOnce() async -> Bool {
         guard !finished, let webView else { return true }
         pollCount += 1
+        if let navigationError, !didFinishNavigation, pollCount >= 4 {
+            finish(.failure(HeadlessWebViewError.navigationFailed(navigationError)))
+            return true
+        }
 
         let probeScript = """
         (function () {

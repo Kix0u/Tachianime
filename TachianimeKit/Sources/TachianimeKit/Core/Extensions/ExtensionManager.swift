@@ -268,16 +268,26 @@ final class ExtensionManager: ObservableObject {
     @discardableResult
     func installBundledExtensionsIfNeeded() async -> Int {
         reload()
-        guard installed.isEmpty else { return 0 }
         guard let index = bundledIndex() else { return 0 }
+        let seedKey = "tachianime.bundledExtensionsSeeded"
+        let alreadySeeded = UserDefaults.standard.bool(forKey: seedKey)
+        let existingIds = Set(installed.map { $0.id })
+        // First launch (or a previous partial seeding): install every missing demo extension.
+        // Once a complete seeding succeeded, respect deliberate uninstalls.
+        guard installed.isEmpty || (!alreadySeeded && !index.extensions.allSatisfy({ existingIds.contains($0.id) })) else { return 0 }
         var count = 0
-        for ext in index.extensions {
+        for ext in index.extensions where !existingIds.contains(ext.id) {
             do {
                 _ = try await install(extension: ext, repositoryURL: Self.bundledRepositoryURL)
                 count += 1
             } catch {
                 lastError = "Installation de « \(ext.name) » impossible : \(error.localizedDescription)"
             }
+        }
+        reload()
+        let installedIds = Set(installed.map { $0.id })
+        if index.extensions.allSatisfy({ installedIds.contains($0.id) }) {
+            UserDefaults.standard.set(true, forKey: seedKey)
         }
         return count
     }

@@ -129,22 +129,23 @@ struct AniListClient: TrackerClient {
             throw TrackerAPIFailure(statusCode: 400, message: "Identifiant AniList invalide : \(link.remoteId)")
         }
         let gql = """
-        mutation ($mediaId: Int, $status: MediaListStatus, $progress: Int, $score: Float, $startedAt: FuzzyDateInput, $completedAt: FuzzyDateInput) {
-          SaveMediaListEntry(mediaId: $mediaId, status: $status, progress: $progress, score: $score, startedAt: $startedAt, completedAt: $completedAt) {
+        mutation ($mediaId: Int, $status: MediaListStatus, $progress: Int, $scoreRaw: Int, $startedAt: FuzzyDateInput, $completedAt: FuzzyDateInput) {
+          SaveMediaListEntry(mediaId: $mediaId, status: $status, progress: $progress, scoreRaw: $scoreRaw, startedAt: $startedAt, completedAt: $completedAt) {
             id
             status
             progress
-            score
+            score(format: POINT_100)
             startedAt { year month day }
             completedAt { year month day }
           }
         }
         """
+        // `scoreRaw` is always on the 0...100 scale, regardless of the user's AniList score format.
         var variables: [String: Any] = [
             "mediaId": mediaId,
             "status": Self.anilistStatus(link.status),
             "progress": max(0, link.progress),
-            "score": min(max(link.score, 0), 100)
+            "scoreRaw": Int(min(max(link.score, 0), 100).rounded())
         ]
         if let startedAt = Self.fuzzyDate(link.startDate) {
             variables["startedAt"] = startedAt
@@ -171,7 +172,7 @@ struct AniListClient: TrackerClient {
               id
               status
               progress
-              score
+              score(format: POINT_100)
               startedAt { year month day }
               completedAt { year month day }
             }

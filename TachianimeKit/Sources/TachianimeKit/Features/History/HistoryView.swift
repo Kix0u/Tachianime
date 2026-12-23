@@ -171,10 +171,18 @@ private struct S6HistoryContent: View {
     }
 
     private func resume(_ entry: HistoryEntry) {
+        // Identifiers are built as "sourceId|url" (anime) and "sourceId|animeUrl|episodeUrl" (episode).
+        let animeURL: String = {
+            if let separator = entry.animeId.firstIndex(of: "|") {
+                return String(entry.animeId[entry.animeId.index(after: separator)...])
+            }
+            return entry.animeId
+        }()
         let storedAnime = env.library.anime(id: entry.animeId)
         let anime = storedAnime ?? Anime(
+            id: entry.animeId,
             sourceId: entry.sourceId,
-            url: entry.animeId,
+            url: animeURL,
             title: entry.animeTitle,
             thumbnail: entry.thumbnail
         )
@@ -183,9 +191,9 @@ private struct S6HistoryContent: View {
         if let stored = env.library.episode(id: entry.episodeId) {
             episode = stored
         } else {
-            let parts = entry.episodeId.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
-            let rawURL = parts.count > 1 ? String(parts[1]) : entry.episodeId
-            guard !rawURL.isEmpty else {
+            let parts = entry.episodeId.split(separator: "|", omittingEmptySubsequences: false)
+            let rawURL = parts.last.map(String.init) ?? entry.episodeId
+            guard !rawURL.isEmpty, parts.count > 1 else {
                 errorMessage = "Cet épisode n'est plus disponible dans la source."
                 return
             }

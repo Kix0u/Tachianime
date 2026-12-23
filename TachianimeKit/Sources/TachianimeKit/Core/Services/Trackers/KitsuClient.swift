@@ -170,7 +170,8 @@ struct KitsuClient: TrackerClient {
         }
         var attributes: [String: Any] = [
             "status": Self.kitsuStatus(link.status),
-            "progress": progress
+            "progress": progress,
+            "reconsuming": link.status == .repeating
         ]
         if link.score > 0 {
             attributes["ratingTwenty"] = Self.ratingTwenty(from: link.score)
@@ -279,7 +280,8 @@ struct KitsuClient: TrackerClient {
         guard let data = object.trDict("data"), let attributes = data.trDict("attributes") else {
             return nil
         }
-        let status = localStatus(attributes.trString("status"))
+        let baseStatus = localStatus(attributes.trString("status"))
+        let status: TrackerStatus = attributes.trBool("reconsuming") == true ? .repeating : baseStatus
         let progress = attributes.trInt("progress") ?? link.progress
         let score = (attributes.trDouble("ratingTwenty") ?? 0) * 5
         var total = includedEpisodes

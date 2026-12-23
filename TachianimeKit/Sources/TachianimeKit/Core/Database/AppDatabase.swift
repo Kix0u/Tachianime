@@ -226,9 +226,46 @@ final class AppDatabase: @unchecked Sendable {
     }
 
     func addHistory(_ entry: HistoryEntry) throws {
+        try upsertHistory(entry)
+    }
+
+    /// Inserts a history row, or refreshes the existing row for the same episode so each episode appears once.
+    func upsertHistory(_ entry: HistoryEntry) throws {
         try dbQueue.write { db in
-            var value = entry
-            try value.insert(db)
+            if var existing = try HistoryEntry
+                .filter(Column("episodeId") == entry.episodeId)
+                .order(Column("watchedAt").desc, Column("id").desc)
+                .fetchOne(db) {
+                existing.animeId = entry.animeId
+                existing.animeTitle = entry.animeTitle
+                existing.episodeTitle = entry.episodeTitle
+                existing.episodeNumber = entry.episodeNumber
+                existing.sourceId = entry.sourceId
+                existing.thumbnail = entry.thumbnail
+                existing.watchedAt = entry.watchedAt
+                existing.position = entry.position
+                existing.duration = entry.duration
+                try existing.update(db)
+            } else {
+                var value = entry
+                try value.insert(db)
+            }
+        }
+    }
+
+    /// Updates the saved position of the most recent history row for an episode without creating a duplicate.
+    func updateHistory(episodeId: String, position: Double, duration: Double, watchedAt: Date = Date()) throws {
+        try dbQueue.write { db in
+            guard var existing = try HistoryEntry
+                .filter(Column("episodeId") == episodeId)
+                .order(Column("watchedAt").desc, Column("id").desc)
+                .fetchOne(db) else { return }
+            existing.position = max(0, position)
+            if duration > 0 {
+                existing.duration = max(0, duration)
+            }
+            existing.watchedAt = watchedAt
+            try existing.update(db)
         }
     }
 

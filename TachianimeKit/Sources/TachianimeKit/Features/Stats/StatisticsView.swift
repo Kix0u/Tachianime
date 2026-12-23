@@ -26,7 +26,7 @@ private struct S6StatisticsContent: View {
     }
 
     private var hasAnyData: Bool {
-        stats.totalWatchTime > 0 || stats.episodesWatched > 0 || stats.animeInLibrary > 0 || stats.episodesWatched > 0
+        stats.totalWatchTime > 0 || stats.episodesWatched > 0 || stats.animeInLibrary > 0 || stats.downloadedEpisodes > 0 || stats.animeCompleted > 0
     }
 
     private var averageEpisodeTime: String {

@@ -181,6 +181,9 @@ final class DownloadManager: NSObject, ObservableObject {
                 guard let self else { return }
                 self.networkReachable = reachable
                 self.networkIsWiFi = wifi
+                if reachable && !wifi && self.settings.downloadsWiFiOnly {
+                    self.pauseActiveDownloadsForWiFiPolicy()
+                }
                 self.pumpQueue()
             }
         }
@@ -244,9 +247,14 @@ final class DownloadManager: NSObject, ObservableObject {
         let stored = (try? database.fetchDownloads()) ?? []
         var loaded = stored
         for index in loaded.indices {
+            let id = loaded[index].id
+            let hasLiveTask = fileTasks[id] != nil || hlsTasks[id] != nil
             if loaded[index].status == .downloading {
-                loaded[index].status = .paused
-                loaded[index].errorMessage = nil
+                // Keep active transfers untouched when load() is triggered by a refresh; only orphaned rows are paused.
+                if !hasLiveTask {
+                    loaded[index].status = .paused
+                    loaded[index].errorMessage = nil
+                }
             } else if loaded[index].status == .completed {
                 let path = loaded[index].localPath ?? ""
                 if path.isEmpty || !FileManager.default.fileExists(atPath: path) {
@@ -254,8 +262,10 @@ final class DownloadManager: NSObject, ObservableObject {
                     loaded[index].status = .paused
                     loaded[index].localPath = nil
                     loaded[index].progress = 0
+                    loaded[index].bytesReceived = 0
                     loaded[index].completedAt = nil
                     loaded[index].errorMessage = "Fichier local introuvable. Reprenez ou supprimez ce téléchargement."
+                    setEpisodeDownloadedFlag(episodeId: loaded[index].episodeId, downloaded: false)
                 }
             }
         }
@@ -356,6 +366,13 @@ final class DownloadManager: NSObject, ObservableObject {
 
     // MARK: - Queue
 
+    private func pauseActiveDownloadsForWiFiPolicy() {
+        let activeIds = items.filter { $0.status == .downloading }.map { $0.id }
+        for id in activeIds {
+            pause(id: id)
+        }
+    }
+
     private func pumpQueue() {
         if settings.downloadsWiFiOnly && !networkIsWiFi {
             setWaitingMessage(DownloadStorage.waitingWiFiMessage)
@@ -372,6 +389,15 @@ final class DownloadManager: NSObject, ObservableObject {
         for item in queued {
             if downloading >= maxConcurrent { break }
             downloading += 1
+            if let control = hlsControls[item.id], hlsTasks[item.id] != nil {
+                // A paused HLS transfer keeps its task alive; resuming it only needs to release the control.
+                control.setPaused(false)
+                var updated = item
+                updated.status = .downloading
+                updated.errorMessage = nil
+                updateItem(updated)
+                continue
+            }
             start(item)
         }
     }
@@ -392,6 +418,7 @@ final class DownloadManager: NSObject, ObservableObject {
     }
 
     private func start(_ item: DownloadItem) {
+        guard fileTasks[item.id] == nil, hlsTasks[item.id] == nil else { return }
         guard let url = URL(string: item.remoteURL), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             markFailed(id: item.id, message: "URL de téléchargement invalide.")
             return
@@ -640,12 +667,13 @@ final class DownloadManager: NSObject, ObservableObject {
     func resume(id: String) {
         guard let item = items.first(where: { $0.id == id }) else { return }
         guard item.status == .paused || item.status == .failed || item.status == .cancelled else { return }
-        if item.status == .paused, let control = hlsControls[id], hlsTasks[id] != nil {
-            control.setPaused(false)
+        if item.status == .paused, hlsControls[id] != nil, hlsTasks[id] != nil {
+            // Re-enter the queue so the concurrency limit stays enforced before the paused HLS task resumes.
             var updated = item
-            updated.status = .downloading
+            updated.status = .queued
             updated.errorMessage = nil
             updateItem(updated)
+            pumpQueue()
             return
         }
         var updated = item

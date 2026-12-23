@@ -158,7 +158,7 @@ Tachianime ne peut pas embarquer d'identifiants OAuth secrets. Pour chaque servi
 | Service | URL de redirection à déclarer | Remarques |
 | --- | --- | --- |
 | AniList | `tachianime://oauth/callback` | Flux implicite : seul le Client ID est nécessaire (AniList → Settings → Developer). |
-| MyAnimeList | `tachianime://oauth/callback` | Flux code d'autorisation + PKCE (`plain`) ; Client ID et Client Secret. |
+| MyAnimeList | `tachianime://oauth/callback` | Flux code d'autorisation + PKCE (`plain`) ; Client ID (Client Secret facultatif pour les clients publics PKCE). |
 | Kitsu | `tachianime://oauth/callback` | Flux code d'autorisation ; Client ID et Client Secret. Certaines applications Kitsu ne permettent pas ce flux pour les clients publics : l'erreur renvoyée par l'API est alors affichée. |
 | Simkl | `tachianime://oauth/callback` | Flux code d'autorisation + PKCE (`S256`) ; Client ID. |
 | Shikimori | `tachianime://oauth/callback` | Flux code d'autorisation + PKCE (`S256`) ; Client ID et Client Secret. |

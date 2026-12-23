@@ -109,6 +109,8 @@ struct GlobalSearchView: View {
         hasSearched = true
         Task { @MainActor in
             let result = await env.extensions.globalSearch(query: trimmed)
+            // Discard results that arrive after the query changed.
+            guard trimmed == query.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
             groups = result
             isSearching = false
         }

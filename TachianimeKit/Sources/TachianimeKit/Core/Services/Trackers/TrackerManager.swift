@@ -173,25 +173,42 @@ final class TrackerManager: ObservableObject {
 
     func link(anime: Anime, tracker: TrackerService, remote: RemoteTrackerResult) async throws -> TrackerLink {
         let seenEpisodes = (try? database.fetchEpisodes(animeId: anime.id))?.filter(\.seen).count ?? 0
-        let progress = max(seenEpisodes, 0)
-        let link = TrackerLink(
+        let localProgress = max(seenEpisodes, 0)
+        var link = TrackerLink(
             animeId: anime.id,
             tracker: tracker,
             remoteId: remote.remoteId,
             remoteTitle: remote.title,
             status: .current,
             score: 0,
-            progress: progress,
+            progress: localProgress,
             totalEpisodes: remote.episodes,
-            startDate: progress > 0 ? Date() : nil,
+            startDate: localProgress > 0 ? Date() : nil,
             finishDate: nil,
             lastSyncedAt: nil,
             enabled: true
         )
+        var hasRemoteEntry = false
+        if isAuthenticated(tracker), let client = clients[tracker] {
+            let pulled = try? await withAuthorized(tracker) { account, credentials in
+                try await client.pull(remoteId: remote.remoteId, account: account, credentials: credentials)
+            }
+            if let existing = pulled ?? nil {
+                // The entry already exists remotely: keep its status, score and dates, and never lower progress.
+                hasRemoteEntry = true
+                link.status = existing.status
+                link.score = min(max(existing.score, 0), tracker.maximumScore)
+                link.progress = max(existing.progress, localProgress)
+                link.totalEpisodes = existing.totalEpisodes ?? remote.episodes ?? link.totalEpisodes
+                link.startDate = existing.startDate ?? link.startDate
+                link.finishDate = existing.finishDate
+                link.lastSyncedAt = Date()
+            }
+        }
         try database.saveTrackerLink(link)
         refreshLinks()
         NotificationCenter.default.post(name: .tachianimeTrackersDidChange, object: nil)
-        if isAuthenticated(tracker) {
+        if isAuthenticated(tracker), !hasRemoteEntry || link.progress > 0 {
             do {
                 try await sync(link: link)
             } catch {

@@ -184,7 +184,7 @@ struct PlayerScreen: View {
 
     @ViewBuilder
     private var skipButton: some View {
-        if !model.isLocked, let interval = model.activeSkipInterval {
+        if let interval = model.activeSkipInterval {
             VStack {
                 Spacer()
                 HStack {

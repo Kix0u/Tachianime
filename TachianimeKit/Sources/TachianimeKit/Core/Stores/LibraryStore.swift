@@ -74,7 +74,8 @@ final class LibraryStore: ObservableObject {
                 for related in [item] + secondaries {
                     combined.append(contentsOf: groupedEpisodes[related.id] ?? [])
                 }
-                let links = linksByAnime[item.id] ?? []
+                let relatedIds = [item.id] + secondaries.map { $0.id }
+                let links = relatedIds.flatMap { linksByAnime[$0] ?? [] }
                 let primaryLink = links.first(where: { $0.enabled }) ?? links.first
                 builtEntries.append(
                     LibraryEntry(
@@ -166,8 +167,9 @@ final class LibraryStore: ObservableObject {
     }
 
     func isTracked(animeId: String) -> Bool {
-        if !(linkCache[animeId] ?? []).isEmpty { return true }
-        return !trackers.links(for: animeId).isEmpty
+        let ids = [animeId] + (mergedCache[animeId] ?? []).map { $0.id }
+        if ids.contains(where: { !(linkCache[$0] ?? []).isEmpty }) { return true }
+        return ids.contains(where: { !trackers.links(for: $0).isEmpty })
     }
 
     // MARK: - Library mutations
@@ -244,13 +246,7 @@ final class LibraryStore: ObservableObject {
     }
 
     func setCategory(animeId: String, categoryId: Int64?) {
-        let resolved: Int64?
-        if let categoryId {
-            resolved = categoryId
-        } else {
-            resolved = try? database.defaultCategory()?.id
-        }
-        mutateAnime(animeId) { $0.categoryId = resolved }
+        mutateAnime(animeId) { $0.categoryId = categoryId }
     }
 
     func markAllEpisodesSeen(animeId: String, seen: Bool) {
@@ -346,7 +342,7 @@ final class LibraryStore: ObservableObject {
             duration: cleanDuration
         )
         do {
-            try database.addHistory(entry)
+            try database.upsertHistory(entry)
             if var stored = self.episode(id: episode.id) {
                 stored.lastPosition = cleanPosition
                 if cleanDuration > 0 { stored.duration = cleanDuration }
@@ -356,6 +352,26 @@ final class LibraryStore: ObservableObject {
             history = try database.fetchHistory(limit: 500)
         } catch {
             print("[Tachianime] Unable to record history for \(episode.id): \(error)")
+        }
+        NotificationCenter.default.post(name: .tachianimeHistoryDidChange, object: nil)
+    }
+
+    /// Keeps the history row in sync with the player without creating duplicates.
+    func updateHistory(episodeId: String, position: Double, duration: Double) {
+        let cleanPosition = max(0, position)
+        let cleanDuration = max(0, duration)
+        do {
+            try database.updateHistory(episodeId: episodeId, position: cleanPosition, duration: cleanDuration)
+        } catch {
+            print("[Tachianime] Unable to update history for \(episodeId): \(error)")
+            return
+        }
+        if let index = history.firstIndex(where: { $0.episodeId == episodeId }) {
+            var entry = history.remove(at: index)
+            entry.position = cleanPosition
+            if cleanDuration > 0 { entry.duration = cleanDuration }
+            entry.watchedAt = Date()
+            history.insert(entry, at: 0)
         }
         NotificationCenter.default.post(name: .tachianimeHistoryDidChange, object: nil)
     }
@@ -788,18 +804,6 @@ final class LibraryStore: ObservableObject {
             return stats
         }
 
-        for episode in allEpisodes {
-            if episode.seen {
-                stats.episodesWatched += 1
-                let watched = episode.duration > 0 ? episode.duration : episode.lastPosition
-                stats.totalWatchTime += max(0, watched)
-            } else if episode.lastPosition > 0 {
-                let watched = episode.duration > 0 ? min(episode.lastPosition, episode.duration) : episode.lastPosition
-                stats.totalWatchTime += max(0, watched)
-            }
-            if episode.downloaded { stats.downloadedEpisodes += 1 }
-        }
-
         var mergedByPrimary: [String: [String]] = [:]
         for item in allAnime {
             if let primaryId = item.mergedInto, primaryId != item.id {
@@ -813,6 +817,30 @@ final class LibraryStore: ObservableObject {
 
         let library = allAnime.filter { $0.inLibrary && $0.mergedInto == nil }
         stats.animeInLibrary = library.count
+        var libraryEpisodeIds = Set<String>()
+        for item in library {
+            let ids = [item.id] + (mergedByPrimary[item.id] ?? [])
+            for id in ids {
+                for episode in episodesByAnime[id] ?? [] {
+                    libraryEpisodeIds.insert(episode.id)
+                }
+            }
+        }
+
+        // Only episodes that belong to a library entry (or one of its merged sources) count toward watch stats.
+        for episode in allEpisodes {
+            if episode.downloaded { stats.downloadedEpisodes += 1 }
+            guard libraryEpisodeIds.contains(episode.id) else { continue }
+            if episode.seen {
+                stats.episodesWatched += 1
+                let watched = episode.duration > 0 ? episode.duration : episode.lastPosition
+                stats.totalWatchTime += max(0, watched)
+            } else if episode.lastPosition > 0 {
+                let watched = episode.duration > 0 ? min(episode.lastPosition, episode.duration) : episode.lastPosition
+                stats.totalWatchTime += max(0, watched)
+            }
+        }
+
         for item in library {
             let ids = [item.id] + (mergedByPrimary[item.id] ?? [])
             let related = ids.flatMap { episodesByAnime[$0] ?? [] }
@@ -823,10 +851,13 @@ final class LibraryStore: ObservableObject {
 
         var genreCounts: [String: Int] = [:]
         for item in library {
-            for rawGenre in item.genres {
-                let genre = rawGenre.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !genre.isEmpty else { continue }
-                genreCounts[genre, default: 0] += 1
+            let relatedAnime = allAnime.filter { $0.id == item.id || $0.mergedInto == item.id }
+            for related in relatedAnime {
+                for rawGenre in related.genres {
+                    let genre = rawGenre.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !genre.isEmpty else { continue }
+                    genreCounts[genre, default: 0] += 1
+                }
             }
         }
         stats.genreBreakdown = genreCounts
@@ -876,7 +907,9 @@ final class LibraryStore: ObservableObject {
         }
         var episodesPerMonth: [Date: Int] = [:]
         var secondsPerMonth: [Date: Double] = [:]
+        var countedHistoryEpisodes = Set<String>()
         for entry in allHistory {
+            guard countedHistoryEpisodes.insert(entry.episodeId).inserted else { continue }
             guard let month = calendar.date(from: calendar.dateComponents([.year, .month], from: entry.watchedAt)) else { continue }
             let seconds = entry.duration > 0 ? max(0, min(entry.position, entry.duration)) : max(0, entry.position)
             episodesPerMonth[month, default: 0] += 1

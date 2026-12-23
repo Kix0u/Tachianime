@@ -59,8 +59,8 @@ enum TrackerService: String, Codable, CaseIterable, Identifiable, Hashable, Send
 
     var needsClientSecret: Bool {
         switch self {
-        case .anilist, .simkl: return false
-        case .myanimelist, .kitsu, .shikimori: return true
+        case .anilist, .simkl, .myanimelist: return false
+        case .kitsu, .shikimori: return true
         }
     }
 

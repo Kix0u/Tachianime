@@ -553,6 +553,9 @@ final class PlayerViewModel: ObservableObject {
             position = time
         }
         env.library.updatePlayback(episodeId: currentEpisode.id, position: position, duration: total)
+        if didRecordHistory {
+            env.library.updateHistory(episodeId: currentEpisode.id, position: position, duration: total)
+        }
         currentEpisode.lastPosition = position
         currentEpisode.duration = total
     }
@@ -587,7 +590,7 @@ final class PlayerViewModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 if Task.isCancelled { return }
                 guard let self else { return }
-                if self.phase == .ready || self.phase == .loading {
+                if self.phase == .ready {
                     self.persistProgress()
                 }
             }

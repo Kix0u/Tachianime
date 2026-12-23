@@ -145,7 +145,7 @@ struct AnimeDetailView: View {
             sheetContent(for: sheet)
                 .environmentObject(env)
         }
-        .fullScreenCover(item: $playbackRequest) { request in
+        .fullScreenCover(item: $playbackRequest, onDismiss: { refreshFromStore() }) { request in
             PlayerScreen(anime: request.anime, episode: request.episode, playlist: request.playlist)
                 .environmentObject(env)
         }
