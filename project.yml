@@ -101,3 +101,4 @@ targets:
           - $(inherited)
           - "@executable_path/Frameworks"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited)
+        SWIFT_OBJC_BRIDGING_HEADER: Tachianime/Tachianime-Bridging-Header.h

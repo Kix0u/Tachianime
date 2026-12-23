@@ -23,6 +23,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      - name: Verify C11 Dalvik engine
+        run: |
+          set -euo pipefail
+          python3 tools/dalvik_selftest/make_fixture.py /tmp/tachianime-dex-fixture.dex
+          cc -std=c11 -O2 -Wall -Wextra -I TachianimeKit/Sources/CDalvikVM/include \
+            tools/dalvik_selftest/selftest.c \
+            TachianimeKit/Sources/CDalvikVM/dex_parser.c \
+            TachianimeKit/Sources/CDalvikVM/dalvik_vm.c \
+            TachianimeKit/Sources/CDalvikVM/dalvik_interp.c \
+            -lm -o /tmp/tachianime-dalvik-selftest
+          /tmp/tachianime-dalvik-selftest /tmp/tachianime-dex-fixture.dex
+
       - name: Toolchain versions
         run: |
           xcodebuild -version

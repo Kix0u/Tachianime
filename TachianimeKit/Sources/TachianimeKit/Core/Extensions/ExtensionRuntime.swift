@@ -59,13 +59,18 @@ final class ExtensionRuntime: @unchecked Sendable {
     private let database: AppDatabase
     private let lock = NSLock()
     private var sessions: [String: ExtensionSession] = [:]
+    private let dalvik: DalvikRuntime
 
     init(database: AppDatabase) {
         self.database = database
+        self.dalvik = DalvikRuntime(database: database)
     }
 
     /// Calls an exported function of the extension script (`popular`, `search`, `details`, ...).
     func call(extension ext: InstalledExtension, method: String, arguments: [JSONValue]) async throws -> JSONValue {
+        if ext.kind == .dalvikAPK {
+            return try await dalvik.call(extension: ext, method: method, arguments: arguments)
+        }
         let session = session(for: ext)
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<JSONValue, Error>) in
             session.queue.async {
@@ -81,6 +86,9 @@ final class ExtensionRuntime: @unchecked Sendable {
 
     /// Loads the script (if needed) and returns its declared metadata and filters.
     func metadata(for ext: InstalledExtension) async throws -> ExtensionMetadata {
+        if ext.kind == .dalvikAPK {
+            return try await dalvik.metadata(for: ext)
+        }
         let session = session(for: ext)
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<ExtensionMetadata, Error>) in
             session.queue.async {
@@ -131,11 +139,23 @@ final class ExtensionRuntime: @unchecked Sendable {
         }
     }
 
+    /// Validates a downloaded APK before installation. Nothing is cached.
+    func validateAPK(apkData: Data, expectedId: String?) async throws -> DalvikValidation {
+        try await dalvik.validate(apkData: apkData, expectedId: expectedId)
+    }
+
+    /// Dynamic preference form exposed by an extension (`setupPreferenceScreen`).
+    func preferenceFields(extensionId ext: InstalledExtension) async throws -> [ExtensionPreferenceField] {
+        guard ext.kind == .dalvikAPK else { return [] }
+        return try await dalvik.preferenceFields(extensionId: ext.id)
+    }
+
     func invalidate(extensionId: String) {
         lock.lock()
         let removed = sessions.removeValue(forKey: extensionId)
         lock.unlock()
         _ = removed
+        dalvik.invalidate(extensionId: extensionId)
     }
 
     /// Drops cached sessions of extensions that no longer exist (for example after a backup restore).
@@ -143,12 +163,14 @@ final class ExtensionRuntime: @unchecked Sendable {
         lock.lock()
         sessions = sessions.filter { extensionIds.contains($0.key) }
         lock.unlock()
+        dalvik.prune(keeping: extensionIds)
     }
 
     func invalidateAll() {
         lock.lock()
         sessions.removeAll()
         lock.unlock()
+        dalvik.invalidateAll()
     }
 
     private func session(for ext: InstalledExtension) -> ExtensionSession {

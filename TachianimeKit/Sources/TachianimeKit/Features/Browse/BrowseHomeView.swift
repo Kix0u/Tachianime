@@ -170,6 +170,9 @@ private struct S6ExtensionSourceCard: View {
                 HStack(alignment: .top, spacing: 10) {
                     S6ExtensionIcon(name: ext.name, iconURL: ext.icon.flatMap { URL(string: $0) }, size: 42)
                     Spacer(minLength: 4)
+                    if ext.isDalvik {
+                        PillBadge(text: "APK", systemImage: "shippingbox.fill", tint: .indigo)
+                    }
                     if ext.nsfw {
                         PillBadge(text: "18+", tint: .pink)
                     }

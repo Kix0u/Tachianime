@@ -51,7 +51,7 @@ private struct S6BackupContent: View {
                 importSection
                 iCloudSection
                 S6InlineMessage(
-                    text: "Les sauvegardes incluent la bibliothèque, les catégories, les épisodes, l'historique, les extensions, les dépôts, les recherches enregistrées, les liens de tracking, les téléchargements (métadonnées) et les réglages. Les jetons de tracking et les fichiers téléchargés ne sont jamais exportés.",
+                    text: "Les sauvegardes incluent la bibliothèque, les catégories, les épisodes, l'historique, les extensions, les dépôts, les recherches enregistrées, les liens de tracking, les téléchargements (métadonnées) et les réglages. Les archives .zip embarquent aussi les scripts JavaScript et les paquets APK des extensions ; les jetons de tracking et les fichiers vidéo téléchargés ne sont jamais exportés.",
                     systemImage: "lock.shield.fill",
                     tint: .blue
                 )
@@ -394,6 +394,9 @@ private struct S6BackupContent: View {
         lines.append("Catégories : \(summary.categories)")
         lines.append("Historique : \(summary.history) entrée(s)")
         lines.append("Extensions : \(summary.extensions) · Dépôts : \(summary.repositories)")
+        if summary.skippedExtensions > 0 {
+            lines.append("Extensions ignorées (archive APK absente ou illisible) : \(summary.skippedExtensions)")
+        }
         lines.append("Recherches sauvegardées : \(summary.savedSearches)")
         lines.append("Trackers : \(summary.trackerLinks) lien(s)")
         lines.append("Téléchargements : \(summary.downloads)")

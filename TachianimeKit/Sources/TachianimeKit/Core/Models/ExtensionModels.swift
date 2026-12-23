@@ -1,5 +1,96 @@
 import Foundation
 
+// MARK: - Extension kinds and shared value types
+
+enum ExtensionKind: String, Codable, Hashable, Sendable {
+    case javascript
+    case dalvikAPK = "apk"
+}
+
+struct RepositorySource: Codable, Hashable, Sendable, Identifiable {
+    var id: String
+    var name: String
+    var lang: String?
+    var baseUrl: String?
+    var versionId: Int?
+
+    init(id: String = "", name: String = "", lang: String? = nil, baseUrl: String? = nil, versionId: Int? = nil) {
+        self.id = id
+        self.name = name
+        self.lang = lang
+        self.baseUrl = baseUrl
+        self.versionId = versionId
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let rawId = container.flexibleString(.id) ?? ""
+        id = rawId
+        name = ExtensionNaming.sanitizeDisplayName(container.flexibleString(.name) ?? rawId)
+        lang = container.flexibleString(.lang)
+        baseUrl = container.flexibleString(.baseUrl)
+        versionId = container.flexibleInt(.versionId)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encodeIfPresent(lang, forKey: .lang)
+        try container.encodeIfPresent(baseUrl, forKey: .baseUrl)
+        try container.encodeIfPresent(versionId, forKey: .versionId)
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, name, lang, baseUrl, versionId }
+}
+
+enum ExtensionPreferenceKind: String, Codable, Hashable, Sendable {
+    case text
+    case secureText
+    case toggle
+    case list
+    case info
+}
+
+struct ExtensionPreferenceOption: Codable, Hashable, Sendable, Identifiable {
+    var value: String
+    var label: String
+
+    var id: String { value }
+
+    init(value: String, label: String) {
+        self.value = value
+        self.label = label
+    }
+}
+
+struct ExtensionPreferenceField: Codable, Hashable, Sendable, Identifiable {
+    var key: String
+    var title: String
+    var summary: String?
+    var kind: ExtensionPreferenceKind
+    var defaultValue: String?
+    var options: [ExtensionPreferenceOption]
+
+    var id: String { key }
+
+    init(
+        key: String,
+        title: String,
+        summary: String? = nil,
+        kind: ExtensionPreferenceKind = .text,
+        defaultValue: String? = nil,
+        options: [ExtensionPreferenceOption] = []
+    ) {
+        self.key = key
+        self.title = title
+        self.summary = summary
+        self.kind = kind
+        self.defaultValue = defaultValue
+        self.options = options
+    }
+}
+
 // MARK: - Installed extensions and repositories
 
 struct InstalledExtension: Identifiable, Codable, Hashable, Sendable {
@@ -16,6 +107,11 @@ struct InstalledExtension: Identifiable, Codable, Hashable, Sendable {
     var installedAt: Date
     var enabled: Bool
     var sha256: String?
+    var kind: ExtensionKind
+    var packageName: String?
+    var apkPath: String?
+    var versionCode: Int?
+    var sources: [RepositorySource]
 
     init(
         id: String,
@@ -30,7 +126,12 @@ struct InstalledExtension: Identifiable, Codable, Hashable, Sendable {
         code: String,
         installedAt: Date = Date(),
         enabled: Bool = true,
-        sha256: String? = nil
+        sha256: String? = nil,
+        kind: ExtensionKind = .javascript,
+        packageName: String? = nil,
+        apkPath: String? = nil,
+        versionCode: Int? = nil,
+        sources: [RepositorySource] = []
     ) {
         self.id = id
         self.name = name
@@ -45,7 +146,69 @@ struct InstalledExtension: Identifiable, Codable, Hashable, Sendable {
         self.installedAt = installedAt
         self.enabled = enabled
         self.sha256 = sha256
+        self.kind = kind
+        self.packageName = packageName
+        self.apkPath = apkPath
+        self.versionCode = versionCode
+        self.sources = sources
     }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = container.flexibleString(.id) ?? ""
+        name = container.flexibleString(.name) ?? id
+        version = container.flexibleString(.version) ?? "1.0.0"
+        lang = container.flexibleString(.lang) ?? "fr"
+        nsfw = container.flexibleBool(.nsfw) ?? false
+        icon = container.flexibleString(.icon)
+        summary = container.flexibleString(.summary)
+        scriptURL = container.flexibleString(.scriptURL)
+        repositoryURL = container.flexibleString(.repositoryURL)
+        code = (try? container.decodeIfPresent(String.self, forKey: .code)) ?? ""
+        if let date = try? container.decodeIfPresent(Date.self, forKey: .installedAt) {
+            installedAt = date
+        } else if let parsed = container.flexibleDate(.installedAt) {
+            installedAt = parsed
+        } else {
+            installedAt = Date()
+        }
+        enabled = container.flexibleBool(.enabled) ?? true
+        sha256 = container.flexibleString(.sha256)
+        kind = (try? container.decodeIfPresent(ExtensionKind.self, forKey: .kind)) ?? .javascript
+        packageName = container.flexibleString(.packageName)
+        apkPath = container.flexibleString(.apkPath)
+        versionCode = container.flexibleInt(.versionCode)
+        sources = (try? container.decodeIfPresent([RepositorySource].self, forKey: .sources)) ?? []
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(version, forKey: .version)
+        try container.encode(lang, forKey: .lang)
+        try container.encode(nsfw, forKey: .nsfw)
+        try container.encodeIfPresent(icon, forKey: .icon)
+        try container.encodeIfPresent(summary, forKey: .summary)
+        try container.encodeIfPresent(scriptURL, forKey: .scriptURL)
+        try container.encodeIfPresent(repositoryURL, forKey: .repositoryURL)
+        try container.encode(code, forKey: .code)
+        try container.encode(installedAt, forKey: .installedAt)
+        try container.encode(enabled, forKey: .enabled)
+        try container.encodeIfPresent(sha256, forKey: .sha256)
+        try container.encode(kind, forKey: .kind)
+        try container.encodeIfPresent(packageName, forKey: .packageName)
+        try container.encodeIfPresent(apkPath, forKey: .apkPath)
+        try container.encodeIfPresent(versionCode, forKey: .versionCode)
+        try container.encode(sources, forKey: .sources)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, version, lang, nsfw, icon, summary, scriptURL, repositoryURL, code
+        case installedAt, enabled, sha256, kind, packageName, apkPath, versionCode, sources
+    }
+
+    var isDalvik: Bool { kind == .dalvikAPK }
 }
 
 struct RepositoryRecord: Identifiable, Codable, Hashable, Sendable {
@@ -87,6 +250,12 @@ struct RepositoryIndex: Codable, Hashable, Sendable {
     }
 
     init(from decoder: Decoder) throws {
+        if let array = try? decoder.singleValueContainer().decode([RepositoryExtension].self) {
+            name = nil
+            version = nil
+            extensions = array
+            return
+        }
         let container = try decoder.container(keyedBy: CodingKeys.self)
         name = container.flexibleString(.name)
         version = container.flexibleInt(.version)
@@ -106,6 +275,11 @@ struct RepositoryExtension: Codable, Hashable, Sendable, Identifiable {
     var summary: String?
     var script: String
     var sha256: String?
+    var kind: ExtensionKind
+    var packageName: String?
+    var apk: String?
+    var versionCode: Int?
+    var sources: [RepositorySource]
 
     init(
         id: String,
@@ -116,7 +290,12 @@ struct RepositoryExtension: Codable, Hashable, Sendable, Identifiable {
         icon: String? = nil,
         summary: String? = nil,
         script: String = "",
-        sha256: String? = nil
+        sha256: String? = nil,
+        kind: ExtensionKind = .javascript,
+        packageName: String? = nil,
+        apk: String? = nil,
+        versionCode: Int? = nil,
+        sources: [RepositorySource] = []
     ) {
         self.id = id
         self.name = name
@@ -127,19 +306,33 @@ struct RepositoryExtension: Codable, Hashable, Sendable, Identifiable {
         self.summary = summary
         self.script = script
         self.sha256 = sha256
+        self.kind = kind
+        self.packageName = packageName
+        self.apk = apk
+        self.versionCode = versionCode
+        self.sources = sources
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = container.flexibleString(.id) ?? ""
-        name = container.flexibleString(.name) ?? id
+        let rawPkg = container.flexibleNonEmptyString(.pkg)
+        let rawApk = container.flexibleNonEmptyString(.apk) ?? container.flexibleNonEmptyString(.apkUrl)
+        let rawId = container.flexibleNonEmptyString(.id) ?? rawPkg ?? ""
+        let isAPK = rawApk != nil || rawPkg != nil
+        id = rawId
+        packageName = rawPkg ?? rawId
+        name = ExtensionNaming.sanitizeDisplayName(container.flexibleNonEmptyString(.name) ?? rawId)
         version = container.flexibleString(.version) ?? "1.0.0"
-        lang = container.flexibleString(.lang) ?? "fr"
+        kind = isAPK ? .dalvikAPK : .javascript
+        lang = container.flexibleString(.lang) ?? (isAPK ? "all" : "fr")
         nsfw = container.flexibleBool(.nsfw) ?? false
-        icon = container.flexibleString(.icon)
+        icon = container.flexibleNonEmptyString(.icon) ?? container.flexibleNonEmptyString(.iconUrl)
         summary = container.flexibleString(.summary) ?? container.flexibleString(.description)
         script = container.flexibleString(.script) ?? container.flexibleString(.scriptURL) ?? ""
-        sha256 = container.flexibleString(.sha256)
+        sha256 = container.flexibleNonEmptyString(.sha256)
+        apk = rawApk
+        versionCode = container.flexibleInt(.code) ?? container.flexibleInt(.versionCode)
+        sources = (try? container.decodeIfPresent([RepositorySource].self, forKey: .sources)) ?? []
     }
 
     func encode(to encoder: Encoder) throws {
@@ -153,20 +346,32 @@ struct RepositoryExtension: Codable, Hashable, Sendable, Identifiable {
         try container.encodeIfPresent(summary, forKey: .summary)
         try container.encode(script, forKey: .script)
         try container.encodeIfPresent(sha256, forKey: .sha256)
+        try container.encode(kind, forKey: .kind)
+        try container.encodeIfPresent(packageName, forKey: .packageName)
+        try container.encodeIfPresent(apk, forKey: .apk)
+        try container.encodeIfPresent(versionCode, forKey: .versionCode)
+        try container.encode(sources, forKey: .sources)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, version, lang, nsfw, icon, summary, description, script, scriptURL, sha256
+        case id, name, version, lang, nsfw, icon, iconUrl, summary, description, script, scriptURL, sha256
+        case pkg, apk, apkUrl, code, versionCode, sources, kind, packageName
     }
+
+    var isDalvik: Bool { kind == .dalvikAPK }
 }
 
 // MARK: - Source filters
 
 enum FilterType: String, Codable, Sendable {
     case select
+    case multiSelect = "multi-select"
+    case sort
     case text
     case checkbox
     case triState = "tri-state"
+    case header
+    case separator
 
     init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
@@ -175,6 +380,10 @@ enum FilterType: String, Codable, Sendable {
         case "text", "string", "input": self = .text
         case "checkbox", "check", "boolean", "bool": self = .checkbox
         case "tri-state", "tristate", "tri_state", "tristatecheckbox": self = .triState
+        case "multi-select", "multiselect", "multi_select", "multiselectlistpreference": self = .multiSelect
+        case "sort": self = .sort
+        case "header": self = .header
+        case "separator", "divider": self = .separator
         default: self = .select
         }
     }
@@ -658,6 +867,7 @@ enum ExtensionError: LocalizedError, Sendable {
     case notFound(String)
     case invalidScript(String)
     case runtime(String)
+    case dalvik(String)
     case network(String)
     case decoding(String)
     case cancelled
@@ -668,6 +878,7 @@ enum ExtensionError: LocalizedError, Sendable {
         case let .notFound(name): return "Extension introuvable : \(name)"
         case let .invalidScript(reason): return "Script d'extension invalide : \(reason)"
         case let .runtime(reason): return "Erreur d'exécution de l'extension : \(reason)"
+        case let .dalvik(reason): return "Erreur du moteur Dalvik : \(reason)"
         case let .network(reason): return "Erreur réseau : \(reason)"
         case let .decoding(reason): return "Réponse illisible : \(reason)"
         case .cancelled: return "Opération annulée"

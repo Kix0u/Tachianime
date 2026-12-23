@@ -38,6 +38,7 @@ private struct S6ExtensionBrowseContent: View {
     @State private var showSaveSearch = false
     @State private var saveSearchName = ""
     @State private var saveConfirmation: String?
+    @State private var showPreferences = false
 
     init(manager: ExtensionManager, extensionId: String, initialMode: ExtensionBrowseMode) {
         self.manager = manager
@@ -73,7 +74,11 @@ private struct S6ExtensionBrowseContent: View {
 
     private var activeFilterChips: [FilterChip] {
         appliedFilters
-            .map { key, value in FilterChip(id: key, label: filterChipLabel(id: key, value: value)) }
+            .compactMap { key, value -> FilterChip? in
+                let label = filterChipLabel(id: key, value: value)
+                guard !label.isEmpty else { return nil }
+                return FilterChip(id: key, label: label)
+            }
             .sorted { $0.label < $1.label }
     }
 
@@ -107,7 +112,15 @@ private struct S6ExtensionBrowseContent: View {
             }
         }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    showPreferences = true
+                } label: {
+                    Label("Préférences", systemImage: "slider.horizontal.3")
+                }
+                .disabled(record == nil)
+                .accessibilityLabel("Préférences de l'extension")
+
                 Button {
                     saveSearchName = defaultSearchName
                     showSaveSearch = true
@@ -123,6 +136,9 @@ private struct S6ExtensionBrowseContent: View {
                 appliedFilters = newFilters
                 submitSearch()
             }
+        }
+        .sheet(isPresented: $showPreferences) {
+            ExtensionPreferencesView(extensionId: extensionId, extensionName: record?.name ?? "Extension")
         }
         .alert("Enregistrer la recherche", isPresented: $showSaveSearch) {
             TextField("Nom de la recherche", text: $saveSearchName)
@@ -173,6 +189,9 @@ private struct S6ExtensionBrowseContent: View {
                         HStack(spacing: 6) {
                             PillBadge(text: "v\(record.version)", systemImage: "tag")
                             PillBadge(text: record.lang.uppercased(), systemImage: "globe")
+                            if record.isDalvik {
+                                PillBadge(text: "APK", systemImage: "shippingbox.fill", tint: .indigo)
+                            }
                             if !record.enabled {
                                 PillBadge(text: "Désactivée", systemImage: "pause.circle.fill", tint: .orange)
                             }
@@ -450,23 +469,46 @@ private struct S6ExtensionBrowseContent: View {
     }
 
     private func filterChipLabel(id: String, value: String) -> String {
-        guard let definition = filterDefinitions.first(where: { $0.id == id }) else { return value }
-        let valueLabel: String
+        guard let definition = filterDefinitions.first(where: { $0.id == id }) else {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "" : trimmed
+        }
         switch definition.type {
+        case .header, .separator:
+            return ""
         case .select:
-            valueLabel = definition.options.first(where: { $0.value == value })?.label ?? value
+            let selected = definition.options.first(where: { $0.value == value })?.label ?? value
+            return "\(definition.name) : \(selected)"
+        case .multiSelect:
+            let selectedLabels = value
+                .split(separator: ",")
+                .map { String($0).trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+                .map { optionValue in
+                    definition.options.first(where: { $0.value == optionValue })?.label ?? optionValue
+                }
+            let joined = selectedLabels.joined(separator: ", ")
+            return joined.isEmpty ? "" : "\(definition.name) : \(joined)"
+        case .sort:
+            let parts = value.split(separator: ":", maxSplits: 1).map(String.init)
+            let index = parts.first ?? ""
+            let optionLabel = definition.options.first(where: { $0.value == index })?.label ?? index
+            let direction = parts.count > 1 ? parts[1].lowercased() : "asc"
+            let descending = direction == "desc" || direction == "false"
+            return "\(definition.name) : \(optionLabel) · \(descending ? "décroissant" : "croissant")"
         case .checkbox:
-            valueLabel = "Oui"
+            return "\(definition.name) : Oui"
         case .triState:
+            let valueLabel: String
             switch value {
             case "include": valueLabel = "Inclure"
             case "exclude": valueLabel = "Exclure"
             default: valueLabel = value
             }
+            return "\(definition.name) : \(valueLabel)"
         case .text:
-            valueLabel = value
+            return "\(definition.name) : \(value)"
         }
-        return "\(definition.name) : \(valueLabel)"
     }
 
     private func saveCurrentSearch() {

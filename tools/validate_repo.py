@@ -48,7 +48,11 @@ _IDENTITY_URLS = [
 ]
 IDENTITY_URL_PATTERNS = [re.compile(re.escape(part), re.IGNORECASE) for part in _IDENTITY_URLS]
 
-IDENTITY_SUFFIXES = {".md", ".swift", ".js", ".yml", ".yaml", ".json", ".plist", ".txt"}
+# Single technical alignment reference, allowed only in docs/ARCHITECTURE.md.
+ALLOWED_REFERENCE_URL = "https://github.com/" + "komi" + "kku-app/" + "ani" + "kku"
+ALLOWED_REFERENCE_PATH = "docs/ARCHITECTURE.md"
+
+IDENTITY_SUFFIXES = {".md", ".swift", ".js", ".c", ".h", ".yml", ".yaml", ".json", ".plist", ".txt"}
 IDENTITY_NAMES = {"README.md", "project.yml"}
 IDENTITY_PREFIXES = ("docs/", ".github/")
 
@@ -119,6 +123,34 @@ REQUIRED_PATHS = [
     "TachianimeKit/Sources/TachianimeKit/Resources/ExtensionRepo/index.min.json",
     "TachianimeKit/Sources/TachianimeKit/Resources/ExtensionRepo/openarchive.js",
     "TachianimeKit/Sources/TachianimeKit/Resources/ExtensionRepo/blenderopen.js",
+    "TachianimeKit/Sources/TachianimeKit/Features/Extensions/ExtensionPreferencesView.swift",
+    "TachianimeKit/Sources/CDalvikVM/include/CDalvikVM.h",
+    "TachianimeKit/Sources/CDalvikVM/dalvik_internal.h",
+    "TachianimeKit/Sources/CDalvikVM/dex_parser.c",
+    "TachianimeKit/Sources/CDalvikVM/dalvik_vm.c",
+    "TachianimeKit/Sources/CDalvikVM/dalvik_interp.c",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/DalvikTypes.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/DalvikVM.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/DalvikRuntime.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/DalvikSession.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/DalvikApkExtractor.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/DalvikExtensionStorage.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/ExtensionSourceShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/LangCoreShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/LangKotlinShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/LangKotlinExtraShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/LangCollectionShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/LangJsoupShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/LangMiscJavaShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/PlatformOkHttpShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/PlatformAndroidShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/PlatformPreferenceShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/PlatformSerializationShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/PlatformWebViewShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/Dalvik/Shims/PlatformWebSupport.swift",
+    "Tachianime/Tachianime-Bridging-Header.h",
+    "tools/dalvik_selftest/make_fixture.py",
+    "tools/dalvik_selftest/selftest.c",
 ]
 
 WORKFLOW_TOKENS = [
@@ -139,6 +171,9 @@ WORKFLOW_TOKENS = [
     "Tachianime-unsigned-ipa",
     "actions/checkout@v5",
     "actions/upload-artifact",
+    "Verify C11 Dalvik engine",
+    "tools/dalvik_selftest/make_fixture.py",
+    "tools/dalvik_selftest/selftest.c",
 ]
 
 PROJECT_TOKENS = [
@@ -152,6 +187,14 @@ PROJECT_TOKENS = [
     "NSAppTransportSecurity",
     "ITSAppUsesNonExemptEncryption",
     "CFBundleURLSchemes",
+    "SWIFT_OBJC_BRIDGING_HEADER",
+    "Tachianime-Bridging-Header.h",
+]
+
+PACKAGE_TOKENS = [
+    "CDalvikVM",
+    "Sources/CDalvikVM",
+    "publicHeadersPath",
 ]
 
 SWIFT_KEYWORDS = {
@@ -389,7 +432,7 @@ def main():
         eligible = (
             name in IDENTITY_NAMES
             or (rel_path.startswith(IDENTITY_PREFIXES) and ext in IDENTITY_SUFFIXES)
-            or ext in {".swift", ".js"}
+            or ext in {".swift", ".js", ".c", ".h"}
         )
         if not eligible:
             continue
@@ -398,8 +441,11 @@ def main():
             continue
         identity_scanned += 1
         for lineno, line in enumerate(text.split("\n"), start=1):
+            scan_line = line
+            if rel_path == ALLOWED_REFERENCE_PATH:
+                scan_line = scan_line.replace(ALLOWED_REFERENCE_URL, "")
             for pattern in IDENTITY_PATTERNS + IDENTITY_URL_PATTERNS:
-                match = pattern.search(line)
+                match = pattern.search(scan_line)
                 if match:
                     fail("identite", "%s:%d : référence interdite « %s »" % (rel_path, lineno, match.group(0)))
                     break
@@ -522,6 +568,13 @@ def main():
                 fail("ci", "project.yml : jeton attendu absent « %s »" % token)
         if "TachianimeKit" not in project_text or "package: TachianimeKit" not in project_text:
             fail("ci", "project.yml : la dépendance du paquet local TachianimeKit est incomplète")
+
+    package_path = os.path.join(root, "TachianimeKit", "Package.swift")
+    if os.path.isfile(package_path):
+        package_text = read_text(package_path) or ""
+        for token in PACKAGE_TOKENS:
+            if token not in package_text:
+                fail("ci", "Package.swift : jeton attendu absent « %s »" % token)
 
     # 9. Bundled extension repository --------------------------------------
     repo_dir = os.path.join(root, "TachianimeKit", "Sources", "TachianimeKit", "Resources", "ExtensionRepo")

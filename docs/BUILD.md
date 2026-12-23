@@ -16,8 +16,8 @@ La cible de déploiement est **iOS 17.0**. Les familles d'appareils prises en ch
 
 ## 2. Structure générée
 
-- `project.yml` est la source de vérité XcodeGen : cible `Tachianime`, schéma partagé `Tachianime`, Info.plist généré dans `Tachianime/Info.plist`, dépendance du paquet local `TachianimeKit`.
-- `TachianimeKit/Package.swift` déclare les dépendances SPM et la cible `TachianimeKit` (code + ressources `Resources/ExtensionRepo`).
+- `project.yml` est la source de vérité XcodeGen : cible `Tachianime`, schéma partagé `Tachianime`, Info.plist généré dans `Tachianime/Info.plist`, dépendance du paquet local `TachianimeKit` et bridging header `Tachianime/Tachianime-Bridging-Header.h` (`SWIFT_OBJC_BRIDGING_HEADER`).
+- `TachianimeKit/Package.swift` déclare les dépendances SPM, la cible C11 `CDalvikVM` (`Sources/CDalvikVM`, en-tête public `include/CDalvikVM.h`) et la cible `TachianimeKit` (code + ressources `Resources/ExtensionRepo`), qui dépend de `CDalvikVM`.
 - `Tachianime.xcodeproj`, `Tachianime/Info.plist` et `TachianimeKit/Package.resolved` sont générés : ils ne sont pas versionnés.
 
 ## 3. Compilation locale
@@ -85,7 +85,24 @@ unzip -l Tachianime-unsigned.ipa | head
 python3 tools/validate_repo.py
 ```
 
-Le script contrôle l'identité du projet (aucune référence à d'autres applications), la validité des JSON, la syntaxe des scripts JavaScript avec `node --check`, l'absence de marqueurs `TODO` / `FIXME` / `not implemented`, les doublons de types Swift de premier niveau, l'équilibre des délimiteurs et la présence des fichiers requis. Il renvoie un code de sortie non nul en cas d'écart.
+Le script contrôle l'identité du projet (aucune référence à d'autres applications ; une seule URL de référence technique est autorisée dans `docs/ARCHITECTURE.md`), la validité des JSON, la syntaxe des scripts JavaScript avec `node --check`, l'absence de marqueurs `TODO` / `FIXME` / `not implemented`, les doublons de types Swift de premier niveau, l'équilibre des délimiteurs, la présence des fichiers requis (y compris le parseur DEX, la VM, les shims et les shim Dalvik) et les jetons de `project.yml`, `Package.swift` et du workflow. Il renvoie un code de sortie non nul en cas d'écart.
+
+### 3.5 Auto-test du moteur Dalvik (C11)
+
+Sans Xcode ni simulateur, le moteur C11 se compile et s'auto-teste avec un simple compilateur C11 :
+
+```bash
+python3 tools/dalvik_selftest/make_fixture.py /tmp/tachianime-dex-fixture.dex
+cc -std=c11 -O2 -Wall -Wextra -I TachianimeKit/Sources/CDalvikVM/include \
+  tools/dalvik_selftest/selftest.c \
+  TachianimeKit/Sources/CDalvikVM/dex_parser.c \
+  TachianimeKit/Sources/CDalvikVM/dalvik_vm.c \
+  TachianimeKit/Sources/CDalvikVM/dalvik_interp.c \
+  -lm -o /tmp/tachianime-dalvik-selftest
+/tmp/tachianime-dalvik-selftest /tmp/tachianime-dex-fixture.dex
+```
+
+Le programme vérifie l'analyse du DEX et l'exécution d'opcodes (arithmétique, récursion, callback natif, tableaux, `try`/`catch`, chaînes, champs, instanciation, méthode inconnue) puis affiche `PASS`. Il peut être compilé avec `-fsanitize=address,undefined` pour un contrôle mémoire renforcé.
 
 ## 4. Compilation automatique : GitHub Actions
 
@@ -98,14 +115,15 @@ Le workflow `.github/workflows/build-ios.yml` s'exécute :
 ### 4.1 Étapes du workflow
 
 1. `actions/checkout@v5`.
-2. Affichage des versions (`xcodebuild -version`, `swift --version`, SDK disponibles).
-3. `brew install xcodegen`.
-4. `xcodegen generate` puis `xcodebuild -list` (vérifie la présence du schéma `Tachianime`).
-5. `xcodebuild -project Tachianime.xcodeproj -scheme Tachianime -resolvePackageDependencies`.
-6. Compilation `Release`, SDK `iphoneos`, destination `generic/platform=iOS`, avec `CODE_SIGN_IDENTITY=""`, `CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, `-derivedDataPath build`.
-7. En cas d'échec : publication des diagnostics du compilateur sous forme d'annotations (`::error`) et de l'extrait de journal dans le résumé du job, puis envoi des journaux `build.log` / `resolve.log` dans l'artefact `build-logs` (conservé 7 jours).
-8. Empaquetage : `Payload/Tachianime.app` → `Tachianime-unsigned.ipa`, avec contrôle du binaire et de l'`Info.plist`.
-9. Publication de l'artefact **`Tachianime-unsigned-ipa`** (fichier `Tachianime-unsigned.ipa`, conservé 30 jours).
+2. Auto-test C11 du moteur Dalvik : génération de la fixture DEX (`tools/dalvik_selftest/make_fixture.py`), compilation de `selftest.c` avec les trois sources C et exécution. Un échec arrête le job avant la compilation Xcode.
+3. Affichage des versions (`xcodebuild -version`, `swift --version`, SDK disponibles).
+4. `brew install xcodegen`.
+5. `xcodegen generate` puis `xcodebuild -list` (vérifie la présence du schéma `Tachianime`).
+6. `xcodebuild -project Tachianime.xcodeproj -scheme Tachianime -resolvePackageDependencies`.
+7. Compilation `Release`, SDK `iphoneos`, destination `generic/platform=iOS`, avec `CODE_SIGN_IDENTITY=""`, `CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, `-derivedDataPath build`.
+8. En cas d'échec : publication des diagnostics du compilateur sous forme d'annotations (`::error`) et de l'extrait de journal dans le résumé du job, puis envoi des journaux `build.log` / `resolve.log` dans l'artefact `build-logs` (conservé 7 jours).
+9. Empaquetage : `Payload/Tachianime.app` → `Tachianime-unsigned.ipa`, avec contrôle du binaire et de l'`Info.plist`.
+10. Publication de l'artefact **`Tachianime-unsigned-ipa`** (fichier `Tachianime-unsigned.ipa`, conservé 30 jours).
 
 Le job s'exécute sur `macos-latest` et utilise le SDK iPhoneOS le plus récent installé avec Xcode. Les blocs `#available(iOS 26.0, *)` sont compilés dès que le SDK le permet ; sinon le code reste compilable car ils sont optionnels à l'exécution, mais le SDK doit au minimum être iOS 17.
 
@@ -178,6 +196,9 @@ SideStore et AltStore gèrent le renouvellement automatique pendant que l'appare
 | iCloud indisponible dans l'écran Sauvegardes | L'IPA non signé n'a pas d'entitlement iCloud. Utiliser « Exporter » puis la feuille de partage vers iCloud Drive / Fichiers. |
 | Connexion tracker refusée | Vérifier l'identifiant client, le secret éventuel et l'URL de redirection `tachianime://oauth/callback` déclarée chez le fournisseur. Certains fournisseurs refusent les clients publics : lire le message d'erreur affiché. |
 | Écran noir en lecture MPV | Vérifier que l'appareil n'est pas dans un état limitant Metal ; relancer la lecture ou choisir une autre source / qualité. Les erreurs détaillées apparaissent dans l'interface. |
+| Échec de l'étape « Verify C11 Dalvik engine » | Relancer localement les commandes de la section 3.5 pour voir l'erreur de compilation ou de test ; vérifier que `python3` et un compilateur C11 (`cc`) sont disponibles. |
+| Installation d'une extension APK refusée | Vérifier que l'index du dépôt est accessible, que l'URL `apk` relative est correcte et que l'archive est un APK valide contenant `classes.dex` ; le message d'erreur français affiché dans l'application précise la cause. |
+| Extension APK installée mais catalogue vide ou erreur Dalvik | Ouvrir l'extension puis relancer l'action ; les limites connues du moteur sont décrites dans `docs/EXTENSIONS.md` (sections 13 et 14). |
 
 ## 8. Notes de licence
 

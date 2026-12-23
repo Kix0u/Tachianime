@@ -34,6 +34,7 @@ private struct S6ExtensionStoreContent: View {
     @State private var scriptURL = ""
     @State private var confirmation: S6StoreConfirmation?
     @State private var isRefreshingAll = false
+    @State private var preferencesExtension: InstalledExtension?
 
     init(manager: ExtensionManager, settings: AppSettings) {
         self.manager = manager
@@ -80,6 +81,9 @@ private struct S6ExtensionStoreContent: View {
                 noticeMessage = "Dépôt ajouté : \(index.name ?? url) (\(index.extensions.count) extension(s))."
             }
         }
+        .sheet(item: $preferencesExtension) { ext in
+            ExtensionPreferencesView(extensionId: ext.id, extensionName: ext.name)
+        }
         .alert("Installer un script par URL", isPresented: $showScriptInstall) {
             TextField("https://exemple.tld/extension.js", text: $scriptURL)
             Button("Installer") { installScriptFromURL() }
@@ -119,7 +123,7 @@ private struct S6ExtensionStoreContent: View {
             )
             if sortedInstalled.isEmpty {
                 GlassCard {
-                    Text("Les extensions de démonstration sont installées automatiquement au premier lancement. Vous pouvez aussi ajouter un dépôt ou installer un script par URL.")
+                    Text("Les extensions de démonstration sont installées automatiquement au premier lancement. Vous pouvez aussi ajouter un dépôt d'extensions (index.min.json) ou installer un script par URL.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -142,6 +146,9 @@ private struct S6ExtensionStoreContent: View {
                             Text(ext.name)
                                 .font(.headline)
                                 .lineLimit(2)
+                            if ext.kind == .dalvikAPK {
+                                PillBadge(text: "APK", systemImage: "shippingbox.fill", tint: .indigo)
+                            }
                             if ext.nsfw {
                                 PillBadge(text: "18+", tint: .pink)
                             }
@@ -193,6 +200,14 @@ private struct S6ExtensionStoreContent: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                     }
+                    Button {
+                        preferencesExtension = ext
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityLabel("Préférences de \(ext.name)")
                     Spacer()
                     Button(role: .destructive) {
                         confirmation = .uninstall(ext)
@@ -314,6 +329,9 @@ private struct S6ExtensionStoreContent: View {
                     Text(ext.name)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(2)
+                    if ext.kind == .dalvikAPK {
+                        PillBadge(text: "APK", systemImage: "shippingbox.fill", tint: .indigo)
+                    }
                     if ext.nsfw {
                         PillBadge(text: "18+", tint: .pink)
                     }
@@ -419,7 +437,7 @@ private struct S6ExtensionStoreContent: View {
     private var confirmationMessage: String {
         switch confirmation {
         case .uninstall:
-            return "Le script et ses préférences seront supprimés de l'appareil."
+            return "Le script ou l'archive APK et ses préférences seront supprimés de l'appareil."
         case .removeRepository:
             return "Les extensions déjà installées restent disponibles, mais elles ne pourront plus être mises à jour depuis ce dépôt."
         case .none:
@@ -580,7 +598,12 @@ private struct S6AddRepositorySheet: View {
                     }
                 }
                 Section("Format attendu") {
-                    Text("Le dépôt expose un fichier index JSON qui liste les extensions disponibles (identifiant, nom, version, langue, résumé et URL du script). Les scripts sont ensuite exécutés localement sur l'appareil.")
+                    Text("Le dépôt expose un fichier index JSON (par exemple index.min.json). Deux formats sont acceptés : un objet { \"extensions\": [...] } décrivant des scripts JavaScript, ou un tableau d'entrées { \"pkg\", \"apk\", \"version\", \"lang\", \"nsfw\", \"sources\" } dont les archives APK sont téléchargées puis exécutées localement par le moteur Dalvik. Les archives restent stockées sur l'appareil.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Section("Confiance") {
+                    Text("N'ajoutez et n'installez que des dépôts et des archives de confiance : les extensions s'exécutent sur l'appareil et accèdent au réseau.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

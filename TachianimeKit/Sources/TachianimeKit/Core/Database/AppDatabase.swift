@@ -425,6 +425,38 @@ final class AppDatabase: @unchecked Sendable {
     func deleteRepository(url: String) throws {
         try dbQueue.write { db in
             try RepositoryRecord.deleteOne(db, key: url)
+            try db.execute(sql: "DELETE FROM repositoryIndex WHERE url = ?", arguments: [url])
+        }
+    }
+
+    /// Caches the raw `index.min.json` payload of a repository for offline use.
+    func saveRepositoryIndex(url: String, payload: String, fetchedAt: Date = Date()) throws {
+        try dbQueue.write { db in
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO repositoryIndex (url, payload, fetchedAt) VALUES (?, ?, ?)",
+                arguments: [url, payload, fetchedAt]
+            )
+        }
+    }
+
+    func fetchRepositoryIndex(url: String) throws -> (payload: String, fetchedAt: Date)? {
+        try dbQueue.read { db in
+            guard let row = try Row.fetchOne(
+                db,
+                sql: "SELECT payload, fetchedAt FROM repositoryIndex WHERE url = ?",
+                arguments: [url]
+            ) else {
+                return nil
+            }
+            let payload: String = row["payload"]
+            let fetchedAt: Date = row["fetchedAt"]
+            return (payload, fetchedAt)
+        }
+    }
+
+    func deleteRepositoryIndex(url: String) throws {
+        try dbQueue.write { db in
+            try db.execute(sql: "DELETE FROM repositoryIndex WHERE url = ?", arguments: [url])
         }
     }
 

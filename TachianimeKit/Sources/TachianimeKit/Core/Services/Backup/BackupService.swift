@@ -116,15 +116,30 @@ final class BackupService: ObservableObject {
             try jsonData.write(to: staging.appendingPathComponent("backup.json"), options: .atomic)
 
             let extensionsDirectory = staging.appendingPathComponent("extensions", isDirectory: true)
+            let apkDirectory = extensionsDirectory.appendingPathComponent("apk", isDirectory: true)
             if !payload.extensions.isEmpty {
                 try fileManager.createDirectory(at: extensionsDirectory, withIntermediateDirectories: true)
                 for installed in payload.extensions {
-                    let fileName = Self.safeFileName(installed.id) + ".js"
-                    try installed.code.write(
-                        to: extensionsDirectory.appendingPathComponent(fileName),
-                        atomically: true,
-                        encoding: .utf8
-                    )
+                    if installed.kind == .dalvikAPK {
+                        guard let relativePath = installed.apkPath,
+                              let apkURL = DalvikExtensionStorage.apkURL(relativePath: relativePath),
+                              fileManager.fileExists(atPath: apkURL.path) else {
+                            continue
+                        }
+                        try fileManager.createDirectory(at: apkDirectory, withIntermediateDirectories: true)
+                        let destination = apkDirectory.appendingPathComponent(Self.safeFileName(installed.id) + ".apk")
+                        if fileManager.fileExists(atPath: destination.path) {
+                            try fileManager.removeItem(at: destination)
+                        }
+                        try fileManager.copyItem(at: apkURL, to: destination)
+                    } else {
+                        let fileName = Self.safeFileName(installed.id) + ".js"
+                        try installed.code.write(
+                            to: extensionsDirectory.appendingPathComponent(fileName),
+                            atomically: true,
+                            encoding: .utf8
+                        )
+                    }
                 }
             }
 
@@ -184,11 +199,24 @@ final class BackupService: ObservableObject {
         }
         do {
             await Self.ensureDownloadedIfNeeded(url, fileManager: fileManager)
-            let payload = try loadPayload(from: url)
+            var payload = try loadPayload(from: url)
             guard payload.formatVersion <= BackupPayload.currentFormatVersion else {
                 throw BackupError.unsupportedFormat(payload.formatVersion)
             }
+            try restoreAPKArchives(from: url, payload: &payload)
+            // APK extensions whose archive is not available on this device are skipped and counted.
+            let availableExtensions = payload.extensions.filter { ext in
+                guard ext.kind == .dalvikAPK else { return true }
+                guard let relativePath = ext.apkPath,
+                      let apkURL = DalvikExtensionStorage.apkURL(relativePath: relativePath) else {
+                    return false
+                }
+                return fileManager.fileExists(atPath: apkURL.path)
+            }
+            let skippedExtensions = payload.extensions.count - availableExtensions.count
+            payload.extensions = availableExtensions
             var summary = try database.restore(payload: payload, replaceExisting: true)
+            summary.skippedExtensions = skippedExtensions
             if !payload.settings.isEmpty {
                 settings.replaceAll(payload.settings)
                 summary.settings = payload.settings.count
@@ -263,6 +291,38 @@ final class BackupService: ObservableObject {
             throw BackupError.unreadableFile
         }
         return try decodePayload(data)
+    }
+
+    /// Restores APK archives stored in a ZIP backup (`extensions/apk/<id>.apk`) into the
+    /// on-device extension storage and updates the restored records with their relative path.
+    private func restoreAPKArchives(from url: URL, payload: inout BackupPayload) throws {
+        guard let archive = try? Archive(url: url, accessMode: .read) else { return }
+        var indexesByBaseName: [String: Int] = [:]
+        for (index, ext) in payload.extensions.enumerated() where ext.kind == .dalvikAPK {
+            indexesByBaseName[Self.safeFileName(ext.id)] = index
+        }
+        guard !indexesByBaseName.isEmpty else { return }
+        for entry in archive {
+            guard entry.type == .file else { continue }
+            let path = entry.path
+            guard path.hasPrefix("extensions/apk/"), path.lowercased().hasSuffix(".apk") else { continue }
+            if entry.uncompressedSize > UInt64(maxBackupBytes) { continue }
+            let baseName = String((path as NSString).lastPathComponent.dropLast(4))
+            guard let index = indexesByBaseName[baseName] else { continue }
+            let tempURL = fileManager.temporaryDirectory.appendingPathComponent("tachianime-apk-\(UUID().uuidString).apk")
+            defer { try? fileManager.removeItem(at: tempURL) }
+            do {
+                _ = try archive.extract(entry, to: tempURL)
+                let data = try Data(contentsOf: tempURL)
+                guard !data.isEmpty else { continue }
+                var record = payload.extensions[index]
+                let relativePath = try DalvikExtensionStorage.saveAPK(data, extensionId: record.id, version: record.version)
+                record.apkPath = relativePath
+                payload.extensions[index] = record
+            } catch {
+                continue
+            }
+        }
     }
 
     private func decodePayload(_ data: Data) throws -> BackupPayload {

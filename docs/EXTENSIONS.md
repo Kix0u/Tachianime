@@ -1,14 +1,17 @@
-# Tachianime — Guide des extensions JavaScript
+# Tachianime — Guide des extensions (Dalvik/APK et JavaScript)
 
-Tachianime exécute **toutes les extensions sur l'appareil**, sans serveur intermédiaire. Une extension est un fichier JavaScript autonome, installé depuis un dépôt (index JSON) ou depuis une URL directe, puis exécuté dans un contexte **JavaScriptCore** dédié, sur une file d'exécution en arrière-plan. Les fonctions natives exposées (`http`, `html`, `webview`, `crypto`, `preferences`) sont **synchrones** du point de vue du script : elles bloquent uniquement la file de l'extension, jamais l'interface.
+Tachianime exécute **toutes les extensions sur l'appareil**, sans serveur intermédiaire. Deux formats sont pris en charge :
 
-Ce document décrit le format exact attendu par le moteur de Tachianime (version 1).
+- **Extensions APK (moteur Dalvik)** : archives `.apk` téléchargées depuis un dépôt `index.min.json`, dont les fichiers `classes.dex` / `classesN.dex` sont analysés puis interprétés par un moteur C11/Swift embarqué, avec des shims natifs iOS (réseau, HTML, WebView, préférences, JSON, bibliothèques Kotlin/Java). Voir les sections 9 à 14.
+- **Extensions JavaScript (JavaScriptCore)** : scripts autonomes exécutés dans un contexte JavaScriptCore dédié avec un pont natif synchrone (`http`, `html`, `webview`, `crypto`, `preferences`). Voir les sections 1 à 8.
+
+Dans les deux cas, les fonctions exposées sont **synchrones** du point de vue de l'extension : elles bloquent uniquement la file d'exécution dédiée à cette extension, jamais l'interface. Ce document décrit les formats exacts attendus par Tachianime.
 
 ---
 
 ## 1. Dépôts d'extensions
 
-Un dépôt est un fichier JSON (généralement `index.min.json`) accessible en HTTP(S) :
+Un dépôt JavaScript est un fichier JSON (généralement `index.min.json`) accessible en HTTP(S). Le même gestionnaire accepte le format tableau des dépôts d'extensions APK (`pkg`, `apk`, `sources[]`), décrit au § 9. Exemple de format objet :
 
 ```json
 {
@@ -503,3 +506,153 @@ Leur code source se trouve dans `TachianimeKit/Sources/TachianimeKit/Resources/E
 2. **Test du catalogue** : hébergez l'index et le script sur un serveur HTTPS (GitHub Pages, archive statique, etc.), ajoutez l'URL de l'index dans l'application, installez l'extension et testez recherche, détails, épisodes et lecture.
 3. **Test hors application** : vous pouvez simuler le pont natif dans Node en fournissant `__tachianimeNativeCall(action, payloadJSON)` (voir le bootstrap du moteur) ou tester les fonctions pures directement.
 4. **Publication** : publiez `index.min.json` et les fichiers `.js`. Incrémentez `version` et `sha256` à chaque modification ; les utilisateurs peuvent alors mettre à jour l'extension depuis le gestionnaire d'extensions.
+
+---
+
+## 9. Extensions APK : dépôt `index.min.json` et installation
+
+Un dépôt d'extensions APK est un fichier `index.min.json` accessible en HTTP(S). Son contenu est un **tableau JSON** dont chaque entrée décrit un paquet d'extension et ses sources :
+
+```json
+[
+  {
+    "name": "Ma source",
+    "pkg": "org.example.extension.fr",
+    "apk": "apk/org.example.extension.fr-1.2.3.apk",
+    "lang": "fr",
+    "code": 123,
+    "version": "1.2.3",
+    "nsfw": false,
+    "sources": [
+      {
+        "id": "1234567890",
+        "name": "Ma source",
+        "lang": "fr",
+        "baseUrl": "https://exemple.org"
+      }
+    ]
+  }
+]
+```
+
+| Champ | Rôle |
+| --- | --- |
+| `pkg` | Identifiant de paquet de l'extension ; sert d'identifiant installé (`id`) et de clé de préférences. |
+| `apk` | URL de l'archive APK, absolue ou relative à l'URL de l'index (`apk/...`). |
+| `version` / `code` | Version lisible et code de version numérique de l'extension. |
+| `lang` | Code de langue de l'extension (`fr`, `en`, `all`…). |
+| `nsfw` | Masque l'extension et ses résultats quand « Masquer le contenu NSFW » est actif. |
+| `name` | Nom affiché (les préfixes de marque éventuels sont retirés à l'affichage). |
+| `sources[]` | Liste des sources fournies par le paquet : `id`, `name`, `lang`, `baseUrl`. Un même APK peut en déclarer plusieurs. |
+
+Un index au format objet (`extensions[]` avec `pkg` et `apk`) est également accepté. Le contenu brut de l'index est mis en cache dans la table `repositoryIndex` ; si le réseau échoue au prochain rafraîchissement, le cache est réutilisé (mode hors ligne). Les URL relatives sont résolues par rapport à l'URL de l'index.
+
+### Installation
+
+1. Ajouter l'URL de l'index dans **Explorer → Extensions → Dépôts** (ou rafraîchir le dépôt).
+2. Installer une extension depuis la liste : l'archive APK est téléchargée (taille contrôlée), ses fichiers `classes.dex` / `classesN.dex` sont extraits et validés dans une session Dalvik temporaire, puis la source est découverte et ses métadonnées lues.
+3. L'APK est enregistré sous `Application Support/Tachianime/Extensions/<id>/<version>.apk` ; le record SQLite complet est créé (paquet, version, code de version, langue, NSFW, sources, chemin de l'APK, dépôt d'origine).
+4. En cas d'échec (APK illisible, aucun DEX, aucune source instanciable), aucun fichier ni record n'est conservé.
+
+La mise à jour remplace l'APK et invalide la session en conservant les préférences ; la désinstallation supprime le record, ses préférences et le dossier de l'extension. Les sauvegardes `.zip` incluent les APK (`extensions/apk/<id>.apk`) ; une sauvegarde `.json` ne contient que les métadonnées et l'extension APK est ignorée à la restauration si l'archive n'est pas présente.
+
+---
+
+## 10. Architecture du moteur Dalvik (C11 + Swift)
+
+Le moteur vit dans `TachianimeKit/Sources/CDalvikVM` (C11) et `Core/Extensions/Dalvik` (Swift) :
+
+| Étape | Fichier | Rôle |
+| --- | --- | --- |
+| Extraction des DEX | `Dalvik/DalvikApkExtractor.swift` | Lecture ZIP de l'APK (ZIPFoundation), sélection de `classes.dex` et `classesN.dex`, limites de taille et de nombre de fichiers. |
+| Analyse DEX | `CDalvikVM/dex_parser.c` | En-tête `dex\n035`–`039`, contrôle d'intégrité, tables strings/types/protos/fields/methods/class_defs, décodage LEB128 et `encoded_*`. |
+| Machine virtuelle | `CDalvikVM/dalvik_vm.c` | Registres virtuels, tas d'objets et tableaux, classes et instances, champs statiques, résolution de méthodes, exceptions, appels natifs. |
+| Interpréteur | `CDalvikVM/dalvik_interp.c` | Exécution des opcodes (constantes, mouvements, conversions, arithmétique entière et flottante, comparaisons, sauts, tableaux, champs, appels `invoke-*`, `new-instance`, `new-array`, `filled-new-array`, `throw`, `check-cast`, `instance-of`, `monitor-*`). |
+| Pont Swift | `Dalvik/DalvikVM.swift`, `DalvikTypes.swift` | Wrapper `DalvikVM`, `DVValue`, registre de shims `DalvikShimRegistry` (handlers exacts, préfixes, plusieurs solutions de repli), conversions C ↔ Swift. |
+| Session | `Dalvik/DalvikSession.swift`, `Dalvik/DalvikRuntime.swift` | Découverte des sources, index des classes et méthodes, invocation des hooks, conversion des réponses en DTO, file série par extension. |
+| Stockage | `Dalvik/DalvikExtensionStorage.swift` | Chemins des APK, lecture/écriture/suppression atomiques. |
+| Hôte | `Dalvik/ExtensionSourceShims.swift` | Shims des classes de source : modèles, filtres, requêtes HTTP par défaut, extraction HTML, `setupPreferenceScreen`. |
+
+Caractéristiques principales :
+
+- **Registres et valeurs** : chaque frame possède ses registres virtuels ; les valeurs manipulées par le pont sont des `dv_value` (entier, flottant, double, référence d'objet ou nul).
+- **Classes et dispatch** : les méthodes natives (shims) sont résolues avant le bytecode ; le dispatch virtuel remonte la hiérarchie des classes, les méthodes `abstract`/`native` sans shim déclenchent une erreur explicite.
+- **Constructeurs et champs statiques** : `<clinit>` est exécuté au premier accès ; les champs statiques hors DEX passent par des handlers natifs (`<sget>`/`<sput>` conventionnels).
+- **Exceptions** : `throw`, conversions et erreurs d'exécution sont représentés comme exceptions Dalvik ; les blocs `try`/`catch` du bytecode sont pris en charge et une exception non interceptée devient une `ExtensionError.dalvik` lisible.
+- **Pas de ramasse-miettes** : les objets alloués restent valides jusqu'à la destruction de la VM ; la profondeur d'appel est bornée (128 niveaux).
+- **API C stable** : `include/CDalvikVM.h` expose le chargement d'un DEX (`dv_dex_load`), la création/destruction de VM (`dv_vm_create`, `dv_vm_destroy`), l'ajout de DEX (`dv_vm_add_dex`), l'enregistrement de handlers natifs, l'instanciation, l'invocation de méthodes et l'accès aux valeurs.
+
+L'auto-test `tools/dalvik_selftest` génère une fixture DEX (Python) et vérifie l'exécution d'une méthode arithmétique, d'une récursion (factorielle), d'un callback natif, des tableaux, d'un `try`/`catch` sur division par zéro, des chaînes constantes, des champs, d'une instanciation et d'une méthode inconnue. Le workflow CI l'exécute avant la compilation Xcode.
+
+---
+
+## 11. Shims natifs iOS
+
+Les shims sont enregistrés par `installPlatformShims`, `installLanguageShims` et `installSourceShims` avant le chargement des DEX.
+
+| Paquet / classe | Fichier | Implémentation |
+| --- | --- | --- |
+| `okhttp3.*` | `Shims/PlatformOkHttpShims.swift` | `OkHttpClient`, `Request`/`Request.Builder`, `Response`/`Response.Builder`, `ResponseBody`, `Headers`/`Headers.Builder`, `FormBody`/`FormBody.Builder`, `MultipartBody`, `HttpUrl`, `MediaType`, `RequestBody`, `Call`, intercepteur. Les requêtes passent par `URLSession` (via `DalvikPlatformSupport`) avec en-têtes, redirections, délais et cookies partagés. |
+| `android.webkit.*`, `android.content.Context` | `Shims/PlatformWebViewShims.swift`, `Shims/PlatformWebSupport.swift` | `WebView` (WKWebView invisible sur le `@MainActor`), `WebViewClient`, `WebChromeClient`, `WebSettings`, `CookieManager`, `ValueCallback`, `Context`/`ContextWrapper` : chargement d'URL ou de HTML, attente de fin de navigation, exécution de JavaScript, extraction HTML/URL/cookies/User-Agent, résolution des défis navigateur. |
+| `androidx.preference.*`, `android.content.SharedPreferences` | `Shims/PlatformPreferenceShims.swift`, `Shims/PlatformAndroidShims.swift` | `PreferenceScreen`, `PreferenceCategory`, `PreferenceGroup`, `Preference`, `PreferenceManager`, `ListPreference`, `EditTextPreference`, `SwitchPreference`, `SwitchPreferenceCompat`, `CheckBoxPreference`, `MultiSelectListPreference`, `SharedPreferences` et son éditeur. Les valeurs sont persistées dans `extensionPreference` via `DalvikPreferenceStore` et exposées à SwiftUI par `ExtensionPreferenceField`. |
+| `org.json.*`, `com.google.gson.*`, `kotlinx.serialization.json.*` | `Shims/PlatformSerializationShims.swift` | `JSONObject`/`JSONArray`, `JsonObject`/`JsonArray`/`JsonPrimitive`/`JsonNull`/`Gson`, `Json`/`JsonElement` (arbres JSON), primitives JSON. |
+| `android.net.*`, `android.util.*`, `android.os.*`, `java.net.*`, `java.io.*` | `Shims/PlatformAndroidShims.swift`, `Shims/LangMiscJavaShims.swift` | `Uri`, `Log`, `Toast`, `URL` (sans `openConnection`), flux d'octets en mémoire, encodages, `Pattern`. |
+| `java.lang.*`, `java.util.*`, `java.text.*`, `java.math.*` | `Shims/LangCoreShims.swift`, `LangMiscJavaShims.swift`, `LangCollectionShims.swift` | Chaînes, nombres, `StringBuilder`, `Math`, `System`, dates, collections (`ArrayList`, `HashMap`, `HashSet`, `LinkedHashMap`, listes/ensembles immuables, `Arrays`, `Collections`, `Objects`), `BigInteger`/`BigDecimal`… |
+| `kotlin.*`, `kotlin.collections.*`, `kotlin.text.*`, `kotlin.ranges.*`, `kotlin.jvm.*` | `Shims/LangKotlinShims.swift`, `LangKotlinExtraShims.swift`, `LangCollectionShims.swift` | `Unit`, `Pair`, `Triple`, `Result`, séquences, `IntRange`/`LongRange`, `Regex`, fonctions d'extension `String`/`Collection`/`List` (`isNullOrBlank`, `trim`, `split`, `toIntOrNull`, `filter`, `map`, `firstOrNull`, `joinToString`, `plus`, `getOrElse`…), `Lazy`, types fonction `Function0`…`Function2`. |
+| `org.jsoup.*` | `Shims/LangJsoupShims.swift` | `Jsoup.parse`, `Document`, `Element`, `Elements`, `TextNode`, `Comment`, `DataNode`, `Attributes`, sélecteurs CSS, attributs, `absUrl`, texte possédé, HTML. |
+| Classes de source | `ExtensionSourceShims.swift` | `AnimeSource`, `AnimeHttpSource`, `ParsedAnimeHttpSource`, `ConfigurableAnimeSource`, `AnimeSourceFactory`, modèles de filtres, `AnimeFilterList`, `AnimesPage`, requêtes par défaut et hooks de recherche. |
+
+Les URL et en-têtes (Référent, User-Agent, cookies) issus des requêtes d'extension sont conservés dans les `VideoSource` renvoyés à l'interface et transmis au lecteur AVPlayer/MPV.
+
+---
+
+## 12. Contrat d'une extension APK
+
+Une extension APK est une application Kotlin/Java compilée en bytecode Dalvik, sans interface graphique. Le moteur :
+
+1. charge tous les DEX de l'APK ;
+2. recherche une fabrique de sources (`AnimeSourceFactory` exposant `createSources`) ou, à défaut, une classe concrète dérivant de `AnimeSource` ;
+3. instancie chaque source et lit ses propriétés (`name`, `lang`, `baseUrl`, `supportsLatest` ou hooks associés) ;
+4. appelle les hooks suivants, selon ce que la classe implémente :
+
+| Hook | Arguments | Rôle |
+| --- | --- | --- |
+| `getPopularAnime(page)` | page entière | Page de populaires (repli : `popularAnimeRequest` + `popularAnimeParse`). |
+| `getLatestUpdates(page)` | page entière | Derniers ajouts (repli : `latestUpdatesRequest` / `latestAnimeRequest` + `latestUpdatesParse` / `latestAnimeParse`). |
+| `getSearchAnime(page, query, filters)` | page, requête, `AnimeFilterList` | Recherche avec filtres (repli : `searchAnimeRequest` + `searchAnimeParse`). |
+| `getAnimeDetails(anime)` | animé | Fiche complète. |
+| `getEpisodeList(anime)` | animé | Épisodes. |
+| `getVideoList(episode)` | épisode | Sources vidéo et sous-titres. |
+| `getFilterList()` | aucun | Définitions de filtres dynamiques. |
+| `setupPreferenceScreen(screen)` | `PreferenceScreen` | Écran de préférences natif. |
+
+Les classes de base fournissent les squelettes usuels : `request`/`parse` de listes, `animeDetailsRequest`/`animeDetailsParse`, `episodeListRequest`/`episodeListParse`, `videoListRequest`/`videoListParse`. Les objets renvoyés (pages, animés, épisodes, vidéos) sont convertis en `AnimeDTO`, `EpisodeDTO` et `VideoSource` ; les champs facultatifs (couverture, genres, statut, auteur, description, sous-titres, headers, qualité) sont lus de façon tolérante.
+
+### Filtres et préférences
+
+- `getFilterList()` peut renvoyer des filtres de type en-tête, séparateur, groupe, texte, case à cocher, tri-état, liste déroulante, tri (index + sens) et multi-sélection. Ils s'affichent dans la feuille de filtres existante. Les valeurs transmises sont : pour `select`, la valeur de l'option (index de la liste) ; pour `checkbox`, `true` ; pour `triState`, `include` ou `exclude` ; pour `multiSelect`, les index sélectionnés séparés par des virgules ; pour `sort`, `index:asc` ou `index:desc`. Les en-têtes et séparateurs ne sont pas transmis.
+- `setupPreferenceScreen(screen)` remplit un écran de préférences natif ; le moteur en extrait une liste de champs (`info`, `toggle`, `list`, `text`, `secureText`) avec titre, résumé, valeur par défaut et options. Le formulaire SwiftUI `ExtensionPreferencesView` enregistre chaque modification dans la table `extensionPreference` et les shims `SharedPreferences` relisent ces valeurs au démarrage de la session.
+
+---
+
+## 13. Limites connues du moteur Dalvik
+
+- **Coroutines réellement suspendues** : une méthode qui renvoie `COROUTINE_SUSPENDED` (suspension haut niveau) produit une erreur explicite (« la source suspend sa requête ») ; les chaînes d'appels synchrones et les callbacks Kotlin usuels fonctionnent.
+- **Sérialisation typée** : les arbres JSON `kotlinx.serialization` (`JsonObject`, `JsonArray`, `JsonElement`) sont pris en charge ; le décodage générique `decodeFromString` vers une classe générée n'est pas émulé.
+- **Flux et entrées-sorties** : `ResponseBody.byteStream()`, `source()` et `charStream()` ne sont pas émulés ; utilisez `string()` ou `bytes()`. `java.net.URL.openConnection()` et `openStream()` ne sont pas disponibles (utilisez le client HTTP `OkHttpClient`).
+- **Réflexion** : les classes de source et les modèles émulés sont accessibles ; la réflexion arbitraire sur des classes Java absentes n'est pas disponible.
+- **Pas de ramasse-miettes** et profondeur d'appel limitée à 128 niveaux : les extensions doivent éviter les allocations massives en boucle.
+- **Manifeste** : le paquet et la version proviennent de l'index du dépôt ; le manifeste binaire Android n'est pas analysé et les sources sont découvertes directement dans les DEX.
+
+---
+
+## 14. Dépannage d'une extension APK
+
+| Symptôme | Cause probable et piste |
+| --- | --- |
+| « APK invalide » ou « aucun fichier DEX » | L'URL `apk` de l'index ne pointe pas sur une archive ZIP valide ou l'archive ne contient pas de `classes.dex`. |
+| « Aucune source instanciable » | La fabrique de sources n'expose pas `createSources` et aucune classe concrète ne dérive de la classe de base des sources ; vérifier l'obfuscation éventuelle du paquet. |
+| Erreur « méthode native non prise en charge » | Le bytecode appelle une classe ou une méthode Java/Android non émulée ; le message indique la classe et la méthode concernées. |
+| Liste vide sans erreur | La source a renvoyé une page vide ou une exception a été interceptée par son propre `try`/`catch`. |
+| Absence de filtres | La source n'implémente pas `getFilterList` ; les filtres restent indisponibles mais le catalogue fonctionne. |
+| Défi navigateur (Cloudflare) | Le shim WebView charge la page dans une WKWebView invisible et attend la résolution ; les cookies obtenus sont partagés avec `OkHttpClient`. |

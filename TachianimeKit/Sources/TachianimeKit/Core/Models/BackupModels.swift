@@ -77,6 +77,7 @@ struct BackupImportSummary: Sendable {
     var categories: Int = 0
     var history: Int = 0
     var extensions: Int = 0
+    var skippedExtensions: Int = 0
     var repositories: Int = 0
     var savedSearches: Int = 0
     var trackerLinks: Int = 0

@@ -4,6 +4,7 @@ import GRDB
 enum AppMigrations {
     /// All tables used by Tachianime, in the order used to wipe the database.
     static let tableNames: [String] = [
+        "repositoryIndex",
         "extensionPreference",
         "download",
         "trackerLink",
@@ -21,6 +22,21 @@ enum AppMigrations {
         migrator.registerMigration("v1_initial") { db in
             try createInitialSchema(db)
             try seedDefaultCategory(db)
+        }
+        migrator.registerMigration("v2_dalvik_extensions") { db in
+            try db.alter(table: "extension") { t in
+                t.add(column: "kind", .text).notNull().defaults(to: "javascript")
+                t.add(column: "packageName", .text)
+                t.add(column: "apkPath", .text)
+                t.add(column: "versionCode", .integer)
+                t.add(column: "sources", .text).notNull().defaults(to: "[]")
+            }
+            try db.create(table: "repositoryIndex") { t in
+                t.primaryKey("url", .text).notNull()
+                t.column("payload", .text).notNull()
+                t.column("fetchedAt", .datetime).notNull()
+            }
+            try db.create(index: "extension_kind", on: "extension", columns: ["kind"])
         }
         try migrator.migrate(dbQueue)
     }

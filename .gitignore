@@ -18,3 +18,5 @@ Package.resolved
 *.log
 Payload/
 *.ipa
+__pycache__/
+*.pyc

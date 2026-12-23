@@ -36,6 +36,28 @@ enum ExtensionRepositoryService {
         return resolveScriptURL(script: script, repositoryURL: repositoryURL)?.absoluteString
     }
 
+    /// Resolves an APK path from a repository index. Absolute URLs are kept as-is,
+    /// relative paths resolve against the index directory and bare file names resolve
+    /// inside the `apk/` directory that sits next to `index.min.json`.
+    static func resolveAPKURL(apk: String, repositoryURL: String) -> URL? {
+        let trimmed = apk.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let absolute = URL(string: trimmed),
+           let scheme = absolute.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            return absolute
+        }
+        guard let base = URL(string: repositoryURL) else { return nil }
+        let directory = base.deletingLastPathComponent()
+        if trimmed.contains("/") {
+            return URL(string: trimmed, relativeTo: directory)?.absoluteURL
+        }
+        if let inAPKFolder = URL(string: "apk/" + trimmed, relativeTo: directory)?.absoluteURL {
+            return inAPKFolder
+        }
+        return URL(string: trimmed, relativeTo: base)?.absoluteURL
+    }
+
     // MARK: - Hashing
 
     static func sha256Hex(_ data: Data) -> String {

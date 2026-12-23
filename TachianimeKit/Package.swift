@@ -22,8 +22,14 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "CDalvikVM",
+            path: "Sources/CDalvikVM",
+            publicHeadersPath: "include"
+        ),
+        .target(
             name: "TachianimeKit",
             dependencies: [
+                "CDalvikVM",
                 .product(name: "GRDB", package: "GRDB.swift"),
                 .product(name: "Nuke", package: "Nuke"),
                 .product(name: "NukeUI", package: "Nuke"),
