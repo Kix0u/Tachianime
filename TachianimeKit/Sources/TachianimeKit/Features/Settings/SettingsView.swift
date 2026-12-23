@@ -286,7 +286,7 @@ private struct S6SettingsContent: View {
                     Label("Dépôt du projet", systemImage: "link")
                 }
                 .font(.footnote)
-                Text("Composants open source : GRDB.swift, MPVKit, Nuke, SwiftSoup, ZIPFoundation.")
+                Text("Composants open source : GRDB.swift, KSPlayer, LibTorrentSPM, Nuke, SwiftSoup, ZIPFoundation.")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }

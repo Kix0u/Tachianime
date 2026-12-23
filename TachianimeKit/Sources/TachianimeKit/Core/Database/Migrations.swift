@@ -38,6 +38,11 @@ enum AppMigrations {
             }
             try db.create(index: "extension_kind", on: "extension", columns: ["kind"])
         }
+        migrator.registerMigration("v3_download_queue_order") { db in
+            try db.alter(table: "download") { t in
+                t.add(column: "queuePosition", .integer).notNull().defaults(to: 0)
+            }
+        }
         try migrator.migrate(dbQueue)
     }
 

@@ -14,6 +14,7 @@ final class AppEnvironment: ObservableObject {
     let extensions: ExtensionManager
     let trackers: TrackerManager
     let library: LibraryStore
+    let torrents: TorrentStreamService
     let downloads: DownloadManager
     let backup: BackupService
 
@@ -41,7 +42,9 @@ final class AppEnvironment: ObservableObject {
             databaseManager: databaseManager
         )
         self.library = library
-        let downloads = DownloadManager(database: database, settings: settings)
+        let torrents = TorrentStreamService()
+        self.torrents = torrents
+        let downloads = DownloadManager(database: database, settings: settings, torrents: torrents)
         self.downloads = downloads
         let backup = BackupService(
             database: database,

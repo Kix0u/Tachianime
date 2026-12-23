@@ -21,6 +21,7 @@ struct AnimeDetailScreen: View {
     @State private var episodeError: String?
     @State private var activeSheet: AnimeDetailSheet?
     @State private var fullScreen: AnimeFullScreen?
+    @State private var showDownloadQueue = false
     @State private var libraryErrorMessage: String?
     @State private var showLibraryError = false
     @State private var downloadNotice: String?
@@ -287,6 +288,9 @@ struct AnimeDetailScreen: View {
         .fullScreenCover(item: $fullScreen, onDismiss: { refreshFromStore() }) { destination in
             fullScreenContent(for: destination)
                 .environmentObject(env)
+        }
+        .navigationDestination(isPresented: $showDownloadQueue) {
+            DownloadQueueScreen()
         }
         .alert("Erreur", isPresented: $showLibraryError) {
             Button("OK", role: .cancel) {}
@@ -645,18 +649,31 @@ struct AnimeDetailScreen: View {
     // MARK: - Download feedback
 
     private var downloadProgressCard: some View {
-        GlassCard(padding: 12, cornerRadius: 16) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Téléchargement \(downloadBatchDone)/\(max(downloadBatchTotal, 1))…")
-                        .font(.footnote.weight(.medium))
+        Button {
+            showDownloadQueue = true
+        } label: {
+            GlassCard(padding: 12, cornerRadius: 16) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Téléchargement \(downloadBatchDone)/\(max(downloadBatchTotal, 1))…")
+                            .font(.footnote.weight(.medium))
+                        Spacer(minLength: 4)
+                        Text("Voir la file")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(accent)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    ProgressView(value: Double(downloadBatchDone), total: Double(max(downloadBatchTotal, 1)))
+                        .tint(accent)
                 }
-                ProgressView(value: Double(downloadBatchDone), total: Double(max(downloadBatchTotal, 1)))
-                    .tint(accent)
             }
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Voir la file de téléchargement")
     }
 
     private func downloadNoticeCard(_ notice: String) -> some View {
@@ -669,6 +686,14 @@ struct AnimeDetailScreen: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
+                Button {
+                    showDownloadQueue = true
+                } label: {
+                    Image(systemName: "arrow.down.circle")
+                        .foregroundStyle(accent)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Voir la file de téléchargement")
                 Button {
                     downloadNotice = nil
                 } label: {

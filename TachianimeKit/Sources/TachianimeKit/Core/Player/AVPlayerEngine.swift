@@ -177,6 +177,12 @@ final class AVPlayerEngine: NSObject, PlayerEngine, AVPictureInPictureController
         case .zoom:
             surface.playerLayer.videoGravity = .resizeAspectFill
             surface.transform = CGAffineTransform(scaleX: 1.18, y: 1.18)
+        case .stretch:
+            surface.playerLayer.videoGravity = .resize
+            surface.transform = .identity
+        case .original:
+            surface.playerLayer.videoGravity = .resizeAspect
+            surface.transform = .identity
         }
     }
 

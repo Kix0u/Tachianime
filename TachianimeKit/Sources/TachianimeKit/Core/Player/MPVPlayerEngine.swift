@@ -1,3 +1,4 @@
+#if canImport(MPVKit)
 import Foundation
 import QuartzCore
 import UIKit
@@ -425,3 +426,5 @@ final class MPVPlayerEngine: PlayerEngine {
         isBuffering = false
     }
 }
+
+#endif

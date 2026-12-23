@@ -7,6 +7,8 @@ enum PlayerAspectMode: String, CaseIterable, Identifiable, Sendable {
     case fit
     case fill
     case zoom
+    case stretch
+    case original
 
     var id: String { rawValue }
 
@@ -15,6 +17,8 @@ enum PlayerAspectMode: String, CaseIterable, Identifiable, Sendable {
         case .fit: return "Ajuster"
         case .fill: return "Remplir"
         case .zoom: return "Zoom"
+        case .stretch: return "Étirer"
+        case .original: return "100 %"
         }
     }
 
@@ -23,6 +27,8 @@ enum PlayerAspectMode: String, CaseIterable, Identifiable, Sendable {
         case .fit: return "rectangle.arrowtriangle.2.inward"
         case .fill: return "rectangle.arrowtriangle.2.outward"
         case .zoom: return "plus.magnifyingglass"
+        case .stretch: return "arrow.up.left.and.arrow.down.right"
+        case .original: return "1.circle"
         }
     }
 }
@@ -34,6 +40,16 @@ struct PlaybackTrack: Identifiable, Hashable, Sendable {
     var isSelected: Bool
     var isExternal: Bool
     var codec: String?
+}
+
+/// User-tunable subtitle rendering style shared by the player settings sheet and the engine.
+struct SubtitleStyle: Equatable, Sendable {
+    var fontSize: Double = 18
+    var textColorHex: String = "#FFFFFF"
+    var outlineColorHex: String = "#000000"
+    var shadowEnabled: Bool = true
+    /// Normalized vertical anchor: 0 is the top edge, 1 is the bottom edge.
+    var verticalPosition: Double = 0.86
 }
 
 enum PlayerPlaybackState: Equatable, Sendable {
@@ -79,4 +95,17 @@ protocol PlayerEngine: AnyObject {
     func selectSubtitleTrack(id: Int)
     func setPictureInPicture(_ enabled: Bool)
     func teardown()
+
+    // Optional engine capabilities. Engines that cannot honour them keep the default no-op.
+    func configureHardwareDecoding(_ enabled: Bool)
+    func setSubtitleDelay(_ milliseconds: Int)
+    func setAudioDelay(_ milliseconds: Int)
+    func applySubtitleStyle(_ style: SubtitleStyle)
+}
+
+extension PlayerEngine {
+    func configureHardwareDecoding(_: Bool) {}
+    func setSubtitleDelay(_: Int) {}
+    func setAudioDelay(_: Int) {}
+    func applySubtitleStyle(_: SubtitleStyle) {}
 }

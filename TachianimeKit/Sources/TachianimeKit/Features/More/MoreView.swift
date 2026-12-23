@@ -38,7 +38,8 @@ private struct S6MoreContent: View {
                         title: "File de téléchargement",
                         subtitle: queueSubtitle,
                         systemImage: "arrow.down.circle.fill",
-                        tint: .blue
+                        tint: .blue,
+                        badgeCount: queueBadgeCount
                     )
                     Divider()
                     S6MoreRouteRow(
@@ -177,12 +178,15 @@ private struct S6MoreContent: View {
     }
 
     private var queueSubtitle: String {
-        let active = downloads.items.filter { $0.status == .downloading || $0.status == .queued }.count
-        let paused = downloads.items.filter { $0.status == .paused }.count
+        let active = downloads.queueItems.filter { $0.status == .downloading || $0.status == .queued }.count
+        let paused = downloads.queueItems.filter { $0.status == .paused }.count
         if active == 0 && paused == 0 {
             return "Aucun téléchargement en attente"
         }
         var parts: [String] = []
+        if downloads.isQueuePaused {
+            parts.append("File en pause")
+        }
         if active > 0 {
             parts.append("\(active) en attente")
         }
@@ -190,6 +194,10 @@ private struct S6MoreContent: View {
             parts.append("\(paused) en pause")
         }
         return parts.joined(separator: " · ")
+    }
+
+    private var queueBadgeCount: Int {
+        downloads.queueItems.count
     }
 }
 
@@ -199,6 +207,7 @@ private struct S6MoreRouteRow: View {
     let subtitle: String
     let systemImage: String
     let tint: Color
+    var badgeCount: Int = 0
 
     var body: some View {
         NavigationLink(value: route) {
@@ -222,6 +231,15 @@ private struct S6MoreRouteRow: View {
                         .lineLimit(2)
                 }
                 Spacer(minLength: 6)
+                if badgeCount > 0 {
+                    Text("\(badgeCount)")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(tint)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(tint.opacity(0.16), in: Capsule())
+                        .accessibilityLabel("\(badgeCount) téléchargements")
+                }
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)

@@ -62,9 +62,20 @@ final class AppSettings: ObservableObject {
         static let playerGesturesEnabled = "player.gesturesEnabled"
         static let doubleTapSeekSeconds = "player.doubleTapSeekSeconds"
         static let keepScreenOn = "player.keepScreenOn"
+        static let quickSkipSeconds = "player.quickSkipSeconds"
+        static let hardwareDecode = "player.hardwareDecode"
+        static let incognitoMode = "player.incognitoMode"
+        static let subtitleDelayMs = "player.subtitleDelayMs"
+        static let audioDelayMs = "player.audioDelayMs"
+        static let subtitleFontSize = "player.subtitleFontSize"
+        static let subtitleTextColorHex = "player.subtitleTextColorHex"
+        static let subtitleOutlineColorHex = "player.subtitleOutlineColorHex"
+        static let subtitleShadowEnabled = "player.subtitleShadowEnabled"
+        static let subtitleVerticalPosition = "player.subtitleVerticalPosition"
 
         static let autoRemoveDownloadedAfterWatching = "downloads.autoRemoveAfterWatching"
         static let downloadsWiFiOnly = "downloads.wifiOnly"
+        static let downloadsMaxConcurrent = "downloads.maxConcurrent"
 
         static let autoSyncTrackers = "trackers.autoSync"
 
@@ -205,13 +216,13 @@ final class AppSettings: ObservableObject {
         set { set(min(max(newValue, 0.25), 3.0), forKey: Key.playerSpeed) }
     }
 
-    /// "fit", "fill" or "zoom"
+    /// "fit", "fill", "zoom", "stretch" or "original"
     var playerAspectMode: String {
         get {
             let raw = string(Key.playerAspectMode, default: "fit")
-            return ["fit", "fill", "zoom"].contains(raw) ? raw : "fit"
+            return PlayerAspectMode(rawValue: raw) != nil ? raw : "fit"
         }
-        set { set(["fit", "fill", "zoom"].contains(newValue) ? newValue : "fit", forKey: Key.playerAspectMode) }
+        set { set(PlayerAspectMode(rawValue: newValue) != nil ? newValue : "fit", forKey: Key.playerAspectMode) }
     }
 
     var playerGesturesEnabled: Bool {
@@ -229,6 +240,70 @@ final class AppSettings: ObservableObject {
         set { set(newValue, forKey: Key.keepScreenOn) }
     }
 
+    /// Duration of the dedicated quick-skip button (default +85 s).
+    var quickSkipSeconds: Double {
+        get { min(max(double(Key.quickSkipSeconds, default: 85), 5), 300) }
+        set { set(min(max(newValue, 5), 300), forKey: Key.quickSkipSeconds) }
+    }
+
+    /// Hardware decoding (Metal / VideoToolbox) enabled by default.
+    var hardwareDecode: Bool {
+        get { bool(Key.hardwareDecode, default: true) }
+        set { set(newValue, forKey: Key.hardwareDecode) }
+    }
+
+    /// Incognito mode: pauses history and position persistence while active.
+    var incognitoMode: Bool {
+        get { bool(Key.incognitoMode, default: false) }
+        set { set(newValue, forKey: Key.incognitoMode) }
+    }
+
+    var subtitleDelayMs: Int {
+        get { min(max(int(Key.subtitleDelayMs, default: 0), -10_000), 10_000) }
+        set { set(min(max(newValue, -10_000), 10_000), forKey: Key.subtitleDelayMs) }
+    }
+
+    var audioDelayMs: Int {
+        get { min(max(int(Key.audioDelayMs, default: 0), -10_000), 10_000) }
+        set { set(min(max(newValue, -10_000), 10_000), forKey: Key.audioDelayMs) }
+    }
+
+    var subtitleFontSize: Double {
+        get { min(max(double(Key.subtitleFontSize, default: 18), 10), 48) }
+        set { set(min(max(newValue, 10), 48), forKey: Key.subtitleFontSize) }
+    }
+
+    var subtitleTextColorHex: String {
+        get { string(Key.subtitleTextColorHex, default: "#FFFFFF") }
+        set { set(newValue, forKey: Key.subtitleTextColorHex) }
+    }
+
+    var subtitleOutlineColorHex: String {
+        get { string(Key.subtitleOutlineColorHex, default: "#000000") }
+        set { set(newValue, forKey: Key.subtitleOutlineColorHex) }
+    }
+
+    var subtitleShadowEnabled: Bool {
+        get { bool(Key.subtitleShadowEnabled, default: true) }
+        set { set(newValue, forKey: Key.subtitleShadowEnabled) }
+    }
+
+    /// Normalized vertical subtitle anchor (0 = top, 1 = bottom).
+    var subtitleVerticalPosition: Double {
+        get { min(max(double(Key.subtitleVerticalPosition, default: 0.86), 0), 1) }
+        set { set(min(max(newValue, 0), 1), forKey: Key.subtitleVerticalPosition) }
+    }
+
+    var subtitleStyle: SubtitleStyle {
+        SubtitleStyle(
+            fontSize: subtitleFontSize,
+            textColorHex: subtitleTextColorHex,
+            outlineColorHex: subtitleOutlineColorHex,
+            shadowEnabled: subtitleShadowEnabled,
+            verticalPosition: subtitleVerticalPosition
+        )
+    }
+
     var autoRemoveDownloadedAfterWatching: Bool {
         get { bool(Key.autoRemoveDownloadedAfterWatching, default: false) }
         set { set(newValue, forKey: Key.autoRemoveDownloadedAfterWatching) }
@@ -237,6 +312,12 @@ final class AppSettings: ObservableObject {
     var downloadsWiFiOnly: Bool {
         get { bool(Key.downloadsWiFiOnly, default: false) }
         set { set(newValue, forKey: Key.downloadsWiFiOnly) }
+    }
+
+    /// Number of simultaneous downloads processed by the queue (1...5).
+    var downloadsMaxConcurrent: Int {
+        get { min(max(int(Key.downloadsMaxConcurrent, default: 2), 1), 5) }
+        set { set(min(max(newValue, 1), 5), forKey: Key.downloadsMaxConcurrent) }
     }
 
     var autoSyncTrackers: Bool {

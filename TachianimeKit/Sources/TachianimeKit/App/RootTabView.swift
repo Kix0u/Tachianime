@@ -36,6 +36,7 @@ enum MoreRoute: Hashable {
 /// The system renders the Liquid Glass tab bar on iOS 26; on iOS 17–25 the tab bar
 /// uses an `.ultraThinMaterial` background and the shared surfaces fall back to materials.
 struct RootTabView: View {
+    @EnvironmentObject private var env: AppEnvironment
     @State private var selection: AppTab = .library
     @State private var updatesPath = NavigationPath()
     @State private var browsePath = NavigationPath()
@@ -65,7 +66,7 @@ struct RootTabView: View {
                     .navigationDestination(for: UpdatesRoute.self) { route in
                         switch route {
                         case .downloads:
-                            DownloadsView()
+                            DownloadQueueScreen()
                         }
                     }
             }
@@ -105,8 +106,14 @@ struct RootTabView: View {
             .tabItem {
                 Label("Plus", systemImage: "ellipsis.circle.fill")
             }
+            .badge(downloadBadgeCount)
             .tag(AppTab.more)
         }
+    }
+
+    /// Number of queued, downloading or paused items shown as the download badge.
+    private var downloadBadgeCount: Int {
+        env.downloads.items.filter { $0.status == .queued || $0.status == .downloading || $0.status == .paused }.count
     }
 
     /// Tracks the selected tab and triggers the reference reselect actions on a second tap.
@@ -153,7 +160,7 @@ struct RootTabView: View {
     private func moreDestination(_ route: MoreRoute) -> some View {
         switch route {
         case .downloads:
-            DownloadsView()
+            DownloadQueueScreen()
         case .categories:
             CategoryManagementView()
         case .statistics:
