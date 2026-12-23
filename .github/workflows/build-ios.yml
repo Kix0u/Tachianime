@@ -35,6 +35,14 @@ jobs:
             -lm -o /tmp/tachianime-dalvik-selftest
           /tmp/tachianime-dalvik-selftest /tmp/tachianime-dex-fixture.dex
 
+      - name: Select newest installed Xcode
+        run: |
+          set -euo pipefail
+          # macos-15 defaults to Xcode 16.4 (Swift 6.1); newer packages need Swift 6.2+.
+          XCODE_APP=$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)
+          echo "Selected $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+
       - name: Toolchain versions
         run: |
           xcodebuild -version
@@ -72,16 +80,27 @@ jobs:
         run: |
           python3 - <<'PY'
           import os
+          import re
 
-          for name in ('list.log', 'generate.log'):
+          lines = []
+          for name in ('generate.log', 'list.log'):
               if not os.path.exists(name):
                   continue
               raw = open(name, errors='replace').read()
-              lines = [line.strip() for line in raw.splitlines() if line.strip()]
-              for line in lines[-30:]:
-                  msg = ('[' + name + '] ' + line)[:900]
-                  msg = msg.replace('%', '%25').replace('\r', ' ')
-                  print('::error title=Project setup diagnostics::' + msg)
+              for line in raw.splitlines():
+                  line = line.strip()
+                  if line:
+                      lines.append('[' + name + '] ' + line)
+
+          # GitHub keeps only 10 annotations per step: emit error lines first.
+          errors = [l for l in lines if re.search(r'(?i)\berror\b|fatal|failed|could not|requires|unable', l)]
+          picked = []
+          for line in errors + lines[-6:]:
+              if line not in picked:
+                  picked.append(line)
+          for line in picked[-8:]:
+              msg = line[:900].replace('%', '%25').replace('\r', ' ')
+              print('::error title=Project setup diagnostics::' + msg)
           PY
 
       - name: Resolve Swift Package dependencies
