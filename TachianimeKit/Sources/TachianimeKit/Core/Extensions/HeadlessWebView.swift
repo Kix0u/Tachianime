@@ -73,7 +73,13 @@ final class HeadlessWebViewSolver: NSObject {
             sessions.removeValue(forKey: id)
             session.cleanup()
         }
-        return try await session.waitForResult()
+        return try await withTaskCancellationHandler {
+            try await session.waitForResult()
+        } onCancel: {
+            Task { @MainActor in
+                session.cancel()
+            }
+        }
     }
 
     private static func activeWindowScene() -> UIWindowScene? {
@@ -109,6 +115,7 @@ private final class Session: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var timeoutTask: Task<Void, Never>?
     private var pollCount = 0
     private var errorPollCount = 0
+    private var isFinalizing = false
     private var navigationError: String?
     private var lastURLString: String = ""
 
@@ -217,6 +224,11 @@ private final class Session: NSObject, WKNavigationDelegate, WKUIDelegate {
                 self.continuation = continuation
             }
         }
+    }
+
+    /// Cancels the session when the calling task is cancelled (resumes the continuation exactly once).
+    func cancel() {
+        finish(.failure(CancellationError()))
     }
 
     private func finish(_ result: Result<JSONValue, Error>) {
@@ -335,7 +347,8 @@ private final class Session: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     private func finalizeResult() async {
-        guard !finished, let webView else { return }
+        guard !finished, !isFinalizing, let webView else { return }
+        isFinalizing = true
         let htmlScript = "document.documentElement ? document.documentElement.outerHTML : (document.body ? document.body.innerHTML : '')"
         let html = ((try? await webView.evaluateJavaScript(htmlScript)) as? String) ?? ""
         let userAgent = ((try? await webView.evaluateJavaScript("navigator.userAgent")) as? String)

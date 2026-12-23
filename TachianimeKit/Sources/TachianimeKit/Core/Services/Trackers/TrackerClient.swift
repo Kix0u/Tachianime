@@ -35,7 +35,7 @@ struct TrackerRemoteEntry: Sendable {
 /// One synchronized tracker provider.
 /// Scores stored in `TrackerLink.score` use the scale `0...TrackerService.maximumScore`.
 /// Clients convert to and from the provider scale.
-protocol TrackerClient {
+protocol TrackerClient: Sendable {
     var service: TrackerService { get }
     func authorizationRequest(credentials: TrackerCredentials) throws -> TrackerOAuthRequest
     func exchangeAuthorization(callbackURL: URL, request: TrackerOAuthRequest, credentials: TrackerCredentials) async throws -> TrackerAccount
@@ -57,7 +57,10 @@ enum TrackerAuthSupport {
 
     static func oauthError(from callback: [String: String], tracker: TrackerService) throws {
         guard let error = callback["error"], !error.isEmpty else { return }
-        if error == "access_denied" || error == "invalid_client" || error == "invalid_grant" || error == "unauthorized_client" {
+        if error == "access_denied" {
+            throw TrackerError.cancelled
+        }
+        if error == "invalid_client" || error == "invalid_grant" || error == "unauthorized_client" {
             throw TrackerError.invalidCredentials(tracker)
         }
         let description = callback["error_description"] ?? error

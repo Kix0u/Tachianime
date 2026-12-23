@@ -7,11 +7,54 @@ import UIKit
 enum S6Format {
     private static let frenchLocale = Locale(identifier: "fr_FR")
 
-    static func bytes(_ value: Int64) -> String {
+    // Formatters are expensive to build; reuse them across list rows instead of recreating them in body.
+    private static let byteFormatter: ByteCountFormatter = {
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
         formatter.allowedUnits = [.useKB, .useMB, .useGB]
-        return formatter.string(fromByteCount: max(0, value))
+        return formatter
+    }()
+
+    private static let shortDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = frenchLocale
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .none
+        return formatter
+    }()
+
+    private static let dateTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = frenchLocale
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
+    private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = frenchLocale
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
+    private static let relativeFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = frenchLocale
+        formatter.unitsStyle = .full
+        return formatter
+    }()
+
+    private static let dayTitleFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = frenchLocale
+        formatter.dateFormat = "EEEE d MMMM yyyy"
+        return formatter
+    }()
+
+    static func bytes(_ value: Int64) -> String {
+        byteFormatter.string(fromByteCount: max(0, value))
     }
 
     static func watchDuration(_ seconds: TimeInterval) -> String {
@@ -33,44 +76,26 @@ enum S6Format {
     }
 
     static func shortDate(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = frenchLocale
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .none
-        return formatter.string(from: date)
+        shortDateFormatter.string(from: date)
     }
 
     static func dateTime(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = frenchLocale
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return formatter.string(from: date)
+        dateTimeFormatter.string(from: date)
     }
 
     static func time(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = frenchLocale
-        formatter.dateStyle = .none
-        formatter.timeStyle = .short
-        return formatter.string(from: date)
+        timeFormatter.string(from: date)
     }
 
     static func relative(_ date: Date) -> String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = frenchLocale
-        formatter.unitsStyle = .full
-        return formatter.localizedString(for: date, relativeTo: Date())
+        relativeFormatter.localizedString(for: date, relativeTo: Date())
     }
 
     static func dayTitle(_ date: Date) -> String {
         let calendar = Calendar.current
         if calendar.isDateInToday(date) { return "Aujourd'hui" }
         if calendar.isDateInYesterday(date) { return "Hier" }
-        let formatter = DateFormatter()
-        formatter.locale = frenchLocale
-        formatter.dateFormat = "EEEE d MMMM yyyy"
-        let value = formatter.string(from: date)
+        let value = dayTitleFormatter.string(from: date)
         return value.prefix(1).uppercased() + value.dropFirst()
     }
 

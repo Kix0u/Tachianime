@@ -159,8 +159,8 @@ Les URL de démonstration ont été vérifiées (réponses HTTP 206 sur les méd
 
 Règles de sélection (dans `PlayerViewModel`) :
 
-- un flux HLS, MP4, MOV, M4V ou TS sans sous-titre ASS part sur AVPlayer ;
-- un MKV, WebM, un type inconnu ou une demande de sous-titre ASS part sur MPV ;
+- un flux HLS (streaming), MP4, MOV, M4V ou TS sans sous-titre ASS part sur AVPlayer ;
+- un MKV, WebM, un type inconnu, une playlist HLS téléchargée localement (`file://…/index.m3u8`) ou une demande de sous-titre ASS part sur MPV ;
 - en cas d'échec du moteur initial, l'autre moteur est tenté une fois (bascule automatique), puis une erreur claire est affichée ;
 - un téléchargement local est détecté avant tout appel réseau par `DownloadManager.localURL(for:)`.
 
@@ -171,7 +171,7 @@ Le moteur MPV est configuré avec `vo=gpu-next`, `gpu-api=vulkan`, `gpu-context=
 1. Résolution de la source : téléchargement local, sinon `initialSources`, sinon `ExtensionManager.videos(for:anime:)`.
 2. Choix de la qualité : préférence utilisateur (`auto`, `1080p`, `720p`, `480p`, `360p`) ou sélection manuelle dans la feuille des sources.
 3. Reprise : `episode.lastPosition` si le réglage de reprise est actif, au-delà de 5 s et avant 95 % de la durée.
-4. Mise à jour toutes les 5 s de la position (`LibraryStore.updatePlayback`), enregistrement de l'historique (`recordHistory`).
+4. Enregistrement de l'entrée d'historique (`LibraryStore.recordHistory`), puis mise à jour de la position (`LibraryStore.updatePlayback` + `updateHistory`) lorsque le moteur est prêt.
 5. Marquage « Vu » automatique quand `position / durée >= autoMarkSeenThreshold` (85 % par défaut) : `setEpisodeSeen`, qui synchronise les trackers.
 6. Suppression automatique du téléchargement après visionnage si l'option est active (`DownloadManager.setWatched`).
 7. À la fin de l'épisode, compte à rebours de 2 s puis épisode suivant de la playlist si la lecture automatique est active ; la fiche propriétaire de l'épisode est résolue via `LibraryStore.anime(id:)` (utile pour les fiches fusionnées).
@@ -209,8 +209,8 @@ Les identifiants client (ID) sont enregistrés dans `UserDefaults` (préfixe `ta
 
 - **Stockage** : `Application Support/Tachianime/Downloads/items/<sha256(episodeId)>/` avec le fichier vidéo, le dossier `subtitles/` et les segments HLS. La racine est exposée par `DownloadManager.storageDirectory()`.
 - **Fichiers directs** : `URLSessionConfiguration.background(withIdentifier: "app.tachianime.downloads")`, tâches de téléchargement avec reprise (`resumeData`), en-têtes personnalisés, déplacement atomique vers le dossier final.
-- **HLS** : `HLSDownloader.swift` lit la playlist maître, choisit la variante de plus haut débit, analyse la playlist média (`#EXTINF`, `#EXT-X-KEY` AES-128, `#EXT-X-MAP`, `#EXT-X-BYTERANGE`), télécharge clés, init et segments, déchiffre avec CommonCrypto, écrit `seg_00000.ts` / `.m4s` et un `index.m3u8` local sans chiffrement. Les segments déjà présents sont réutilisés à la reprise.
-- **Sous-titres** : chaque sous-titre est téléchargé dans `subtitles/`, puis les URL locales remplaçent les URL distantes dans l'élément terminé.
+- **HLS** : `HLSDownloader.swift` lit la playlist maître, choisit la variante de plus haut débit, analyse la playlist média (`#EXTINF`, `#EXT-X-KEY` AES-128, `#EXT-X-MAP`, `#EXT-X-BYTERANGE`), télécharge clés, init et segments, déchiffre avec CommonCrypto, écrit `seg_00000.ts` / `.m4s` et un `index.m3u8` local sans chiffrement. Les segments déjà présents sont réutilisés à la reprise. Une playlist maître qui délègue l'audio à une rendition `EXT-X-MEDIA` séparée est refusée avec un message explicite (pas de vidéo muette).
+- **Sous-titres** : chaque sous-titre est téléchargé dans `subtitles/`, puis les URL locales remplacent les URL distantes dans l'élément terminé.
 - **File d'attente** : deux téléchargements simultanés au maximum, états `queued`, `downloading`, `paused`, `completed`, `failed`, `cancelled`. `NWPathMonitor` applique l'option « Wi-Fi uniquement » et met les téléchargements en attente le cas échéant.
 - **Cohérence** : chaque changement d'état est enregistré dans la table `download`, répercute le drapeau `episode.downloaded`, publie les notifications et met à jour l'interface. `BackgroundDownloadAppDelegate.swift` fournit `TachianimeAppDelegate` et `BackgroundSessionRegistry` pour les réveils système.
 
@@ -268,7 +268,7 @@ ExtensionManager.episodes(for:) → LibraryStore.saveEpisodes(_:for:) → épiso
 Bouton épisode → PlaybackRequest → PlayerScreen
   → DownloadManager.localURL(for:) ?: ExtensionManager.videos(for:anime:)
   → PlayerViewModel choisit AVPlayer ou MPV → lecture
-  → toutes les 5 s : LibraryStore.updatePlayback + recordHistory
+  → LibraryStore.recordHistory puis updatePlayback + updateHistory (moteur prêt)
   → seuil atteint : LibraryStore.setEpisodeSeen → TrackerManager.syncEpisodeSeen → API du tracker
 ```
 
@@ -313,7 +313,7 @@ MassMigrationView → LibraryStore.migrationCandidates(from:to:)
 - **Trackers** : les jetons ne quittent jamais l'appareil et ne sont pas exportés. Les identifiants OAuth sont fournis par l'utilisateur ; Tachianime n'embarque aucun secret. Certains fournisseurs (Kitsu notamment) peuvent refuser l'autorisation des clients publics : l'erreur de l'API est remontée telle quelle.
 - **MPVKit** : le produit `MPVKit` est distribué sous LGPL v3 et embarque libmpv, FFmpeg et libass. Toute redistribution de l'application doit respecter cette licence (voir la documentation de la dépendance). Le produit `MPVKit-GPL` n'est pas utilisé.
 - **iCloud** : l'écriture directe dans le conteneur ubiquity nécessite un entitlement iCloud et une signature avec un compte développeur. L'IPA non signé ne l'inclut pas ; l'export via la feuille de partage vers iCloud Drive reste fonctionnel.
-- **Sessions d'arrière-plan** : pour que le système réveille l'application et transmette les événements de session après une suspension, `TachianimeAppDelegate` doit être branché dans la coquille via `@UIApplicationDelegateAdaptor(TachianimeAppDelegate.self)` dans `Tachianime/TachianimeApp.swift`. Sans ce branchement, les téléchargements se poursuivent tant que le processus reste actif, mais le gestionnaire de fin de session n'est pas appelé au réveil.
+- **Sessions d'arrière-plan** : `TachianimeAppDelegate` est branché dans la coquille via `@UIApplicationDelegateAdaptor(TachianimeAppDelegate.self)` dans `Tachianime/TachianimeApp.swift` ; il enregistre les gestionnaires de fin d'événements de session pour que le système les transmette au réveil.
 - **Vérification** : le dépôt est compilé par le workflow GitHub Actions (`macos-latest`, SDK iPhoneOS, Release, sans signature). Les tests sur appareil restent nécessaires pour valider le rendu MPV, le PiP, AirPlay, les défis WebView et les flux OAuth réels.
 
 ## 12. Reproductibilité
@@ -321,4 +321,4 @@ MassMigrationView → LibraryStore.migrationCandidates(from:to:)
 - `project.yml` (XcodeGen) décrit la cible, l'Info.plist généré, les réglages et un schéma partagé `Tachianime` utilisé par `xcodebuild`.
 - `TachianimeKit/Package.swift` épingle les dépendances SPM : GRDB 7, Nuke 13, SwiftSoup 2.8+, ZIPFoundation 0.9.19+ et MPVKit exactement 1.1.1.
 - Aucun `.xcodeproj` n'est versionné : il est régénéré à chaque build. `Tachianime/Info.plist` est généré par XcodeGen.
-- `tools/validate_repo.py` vérifie l'identité du projet, la validité des JSON et des scripts JS, l'absence de marqueurs inachevés, les délais de déclarations de types et l'équilibre des délimiteurs Swift.
+- `tools/validate_repo.py` vérifie l'identité du projet, la validité des JSON et des scripts JS, l'absence de marqueurs inachevés, les doublons de déclarations de types et l'équilibre des délimiteurs Swift.

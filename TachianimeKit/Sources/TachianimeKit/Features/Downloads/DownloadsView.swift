@@ -33,7 +33,6 @@ private struct S6DownloadsContent: View {
     @State private var filter: S6DownloadFilter = .all
     @State private var pendingDelete: DownloadItem?
     @State private var playback: PlaybackRequest?
-    @State private var errorMessage: String?
     @State private var didLoad = false
 
     init(downloads: DownloadManager) {
@@ -132,7 +131,6 @@ private struct S6DownloadsContent: View {
         } message: {
             Text("Le fichier local sera supprimé de l'appareil. Vous pourrez le télécharger à nouveau depuis la fiche de l'animé.")
         }
-        .s6ErrorAlert($errorMessage)
         .fullScreenCover(item: $playback) { request in
             PlayerScreen(anime: request.anime, episode: request.episode, playlist: request.playlist)
                 .environmentObject(env)

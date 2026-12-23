@@ -58,7 +58,7 @@ private struct S6ExtensionBrowseContent: View {
     }
 
     private var canSaveSearch: Bool {
-        record != nil && (!trimmedQuery.isEmpty || !appliedFilters.isEmpty)
+        record?.enabled == true && (!trimmedQuery.isEmpty || !appliedFilters.isEmpty)
     }
 
     private var defaultSearchName: String {
@@ -99,6 +99,12 @@ private struct S6ExtensionBrowseContent: View {
         )
         .onSubmit(of: .search) {
             submitSearch()
+        }
+        .onChange(of: query) { _, newValue in
+            // Clearing the field leaves the previous search results behind: return to the search hint.
+            if mode == .search, newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, appliedFilters.isEmpty {
+                resetToIdle()
+            }
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -212,7 +218,7 @@ private struct S6ExtensionBrowseContent: View {
 
                 Spacer()
 
-                if mode == .search && (!trimmedQuery.isEmpty || !appliedFilters.isEmpty) {
+                if mode == .search && canSaveSearch {
                     Button {
                         saveSearchName = defaultSearchName
                         showSaveSearch = true
@@ -269,23 +275,24 @@ private struct S6ExtensionBrowseContent: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+        } else if anime.isEmpty && mode == .search && trimmedQuery.isEmpty && appliedFilters.isEmpty {
+            AppEmptyState(
+                title: "Lancer une recherche",
+                message: "Saisissez un mot-clé dans la barre de recherche ou choisissez des filtres pour explorer cette source.",
+                systemImage: "magnifyingglass"
+            )
+            .padding(.vertical, 24)
         } else if didLoad && anime.isEmpty {
-            if mode == .search && trimmedQuery.isEmpty && appliedFilters.isEmpty {
-                AppEmptyState(
-                    title: "Lancer une recherche",
-                    message: "Saisissez un mot-clé dans la barre de recherche ou choisissez des filtres pour explorer cette source.",
-                    systemImage: "magnifyingglass"
-                )
-                .padding(.vertical, 24)
-            } else {
-                AppEmptyState(
-                    title: "Aucun résultat",
-                    message: mode == .search ? "Essayez d'autres mots-clés ou modifiez les filtres." : "Cette source n'a rien renvoyé pour le moment. Réessayez plus tard.",
-                    systemImage: "sparkles.tv"
-                )
-                .padding(.vertical, 24)
-            }
+            AppEmptyState(
+                title: "Aucun résultat",
+                message: mode == .search ? "Essayez d'autres mots-clés ou modifiez les filtres." : "Cette source n'a rien renvoyé pour le moment. Réessayez plus tard.",
+                systemImage: "sparkles.tv"
+            )
+            .padding(.vertical, 24)
         } else if !anime.isEmpty {
+            if let errorMessage, !errorMessage.isEmpty {
+                S6InlineMessage(text: errorMessage)
+            }
             LazyVGrid(
                 columns: [GridItem(.adaptive(minimum: 124), alignment: .top)],
                 alignment: .leading,
@@ -392,8 +399,9 @@ private struct S6ExtensionBrowseContent: View {
             guard token == loadToken else { return }
             if currentPage == 1 {
                 anime = []
-                errorMessage = s6Message(error)
             }
+            // Surface pagination failures inline instead of failing silently.
+            errorMessage = s6Message(error)
             hasNextPage = false
             didLoad = true
             isLoading = false

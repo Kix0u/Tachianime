@@ -521,6 +521,9 @@ struct AnimeDetailView: View {
             onToggleSeen: { episode in
                 toggleSeen(episode)
             },
+            onSetSeen: { targets, seen in
+                setSeen(targets, seen: seen)
+            },
             onDownloadEpisodes: { targets in
                 downloadEpisodes(targets, pickQuality: false)
             },
@@ -635,12 +638,9 @@ struct AnimeDetailView: View {
             }
         case .edit:
             AnimeEditSheet(anime: anime) { updated in
-                if anime.inLibrary {
-                    env.library.updateAnime(updated)
-                    anime = env.library.anime(id: anime.id) ?? updated
-                } else {
-                    anime = updated
-                }
+                // Persist edits for every anime (library or simple detail preview) so they survive reloads.
+                env.library.updateAnime(updated)
+                anime = env.library.anime(id: anime.id) ?? updated
             }
         case let .search(query):
             NavigationStack {
@@ -665,7 +665,9 @@ struct AnimeDetailView: View {
 
         do {
             let fresh = try await env.extensions.details(for: current)
-            current = mergedWithLibraryState(remote: fresh, stored: stored)
+            // Re-read the row after the network call so edits saved meanwhile are not overwritten.
+            let latestStored = env.library.anime(id: initialAnime.id) ?? stored
+            current = mergedWithLibraryState(remote: fresh, stored: latestStored)
             anime = current
             if current.inLibrary {
                 env.library.updateAnime(current)
@@ -747,8 +749,9 @@ struct AnimeDetailView: View {
             return
         }
         let extracted = await ArtworkThemeExtractor.extract(from: url)
-        guard !Task.isCancelled, let extracted else { return }
+        guard !Task.isCancelled else { return }
         withAnimation(.easeInOut(duration: 0.55)) {
+            // A failed extraction after a cover change must not leave the previous palette behind.
             palette = extracted
         }
     }
@@ -770,11 +773,28 @@ struct AnimeDetailView: View {
         merged.lastUpdated = stored.lastUpdated
         merged.lastFetched = stored.lastFetched
         merged.customCoverURL = stored.customCoverURL
-        if merged.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        // Locally stored metadata (edited from AnimeEditSheet) wins over the remote refresh.
+        let storedTitle = stored.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !storedTitle.isEmpty {
             merged.title = stored.title
         }
-        merged.malId = merged.malId ?? stored.malId
-        merged.anilistId = merged.anilistId ?? stored.anilistId
+        if !stored.alternativeTitles.isEmpty {
+            merged.alternativeTitles = stored.alternativeTitles
+        }
+        if let storedDescription = stored.description {
+            merged.description = storedDescription
+        }
+        if !stored.genres.isEmpty {
+            merged.genres = stored.genres
+        }
+        if let storedStudio = stored.studio, !storedStudio.isEmpty {
+            merged.studio = storedStudio
+        }
+        if let storedYear = stored.year {
+            merged.year = storedYear
+        }
+        merged.malId = stored.malId ?? merged.malId
+        merged.anilistId = stored.anilistId ?? merged.anilistId
         return merged
     }
 
@@ -901,6 +921,11 @@ struct AnimeDetailView: View {
         env.library.setEpisodeSeen(episodeId: episode.id, seen: !episode.seen)
         syncEpisodesFromStore()
         TachiHaptics.selection()
+    }
+
+    private func setSeen(_ targets: [Episode], seen: Bool) {
+        env.library.setEpisodesSeen(episodeIds: Set(targets.map { $0.id }), seen: seen)
+        syncEpisodesFromStore()
     }
 
     private func toggleFiller(_ episode: Episode) {

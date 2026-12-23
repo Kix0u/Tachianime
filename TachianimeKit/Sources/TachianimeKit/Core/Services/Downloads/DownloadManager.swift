@@ -39,6 +39,16 @@ enum DownloadStorage {
         return "video." + (allowed.contains(ext) ? ext : "mp4")
     }
 
+    /// Finds the downloaded direct video file in an item folder, whatever extension was saved.
+    static func directVideoFile(in folder: URL) -> URL? {
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: folder,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else { return nil }
+        return entries.first { $0.lastPathComponent.hasPrefix("video.") }
+    }
+
     static func fileSize(_ url: URL) -> Int64 {
         guard let values = try? url.resourceValues(forKeys: [.fileSizeKey]), let size = values.fileSize else { return 0 }
         return Int64(size)
@@ -149,9 +159,15 @@ final class DownloadManager: NSObject, ObservableObject {
     private let hlsDownloader = HLSDownloader()
     private let maxConcurrent = 2
     private var pathMonitor: NWPathMonitor?
-    private var networkReachable = true
-    private var networkIsWiFi = true
+    private var networkReachable = false
+    private var networkIsWiFi = false
     private var lastPersist: [String: Date] = [:]
+    private var orphanedDownloadingIds: Set<String> = []
+
+    private struct ReattachedTask: @unchecked Sendable {
+        let id: String
+        let task: URLSessionDownloadTask
+    }
 
     init(database: AppDatabase, settings: AppSettings) {
         self.database = database
@@ -159,6 +175,40 @@ final class DownloadManager: NSObject, ObservableObject {
         super.init()
         configureSession()
         startPathMonitor()
+        attachRunningBackgroundTasks()
+    }
+
+    /// Reconnects to background URLSession tasks that survived an app relaunch.
+    private func attachRunningBackgroundTasks() {
+        fileSession.getAllTasks { [weak self] tasks in
+            let active: [ReattachedTask] = tasks.compactMap { task in
+                guard let download = task as? URLSessionDownloadTask else { return nil }
+                let state = download.state
+                guard state == .running || state == .suspended,
+                      let id = download.taskDescription, !id.isEmpty else { return nil }
+                return ReattachedTask(id: id, task: download)
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                for entry in active where self.fileTasks[entry.id] == nil {
+                    self.fileTasks[entry.id] = entry.task
+                }
+                self.adoptRunningBackgroundTasks()
+            }
+        }
+    }
+
+    private func adoptRunningBackgroundTasks() {
+        for (id, task) in fileTasks where task.state == .running || task.state == .suspended {
+            guard orphanedDownloadingIds.contains(id) else { continue }
+            guard let item = items.first(where: { $0.id == id }), item.status == .paused else { continue }
+            var updated = item
+            updated.status = .downloading
+            updated.errorMessage = nil
+            updateItem(updated)
+            orphanedDownloadingIds.remove(id)
+        }
+        pumpQueue()
     }
 
     private func configureSession() {
@@ -253,7 +303,8 @@ final class DownloadManager: NSObject, ObservableObject {
                 // Keep active transfers untouched when load() is triggered by a refresh; only orphaned rows are paused.
                 if !hasLiveTask {
                     loaded[index].status = .paused
-                    loaded[index].errorMessage = nil
+                    loaded[index].errorMessage = "Téléchargement interrompu. Reprenez pour continuer."
+                    orphanedDownloadingIds.insert(id)
                 }
             } else if loaded[index].status == .completed {
                 let path = loaded[index].localPath ?? ""
@@ -361,6 +412,7 @@ final class DownloadManager: NSObject, ObservableObject {
         fileTasks[id] = nil
         resumeData.removeValue(forKey: id)
         lastPersist.removeValue(forKey: id)
+        orphanedDownloadingIds.remove(id)
         try? FileManager.default.removeItem(at: DownloadStorage.itemFolder(for: id))
     }
 
@@ -499,9 +551,15 @@ final class DownloadManager: NSObject, ObservableObject {
         if items.first(where: { $0.id == id }) == nil {
             items.append(existing)
         }
-        let destination = DownloadStorage.itemFolder(for: id)
-            .appendingPathComponent(DownloadStorage.directVideoFileName(forRemoteURL: existing.remoteURL))
-        guard FileManager.default.fileExists(atPath: destination.path) else {
+        let folder = DownloadStorage.itemFolder(for: id)
+        let expected = folder.appendingPathComponent(DownloadStorage.directVideoFileName(forRemoteURL: existing.remoteURL))
+        let destination: URL
+        if FileManager.default.fileExists(atPath: expected.path) {
+            destination = expected
+        } else if let fallback = DownloadStorage.directVideoFile(in: folder) {
+            // Resumed background tasks may not expose their original request URL, so the saved extension can differ.
+            destination = fallback
+        } else {
             markFailed(id: id, message: "Fichier téléchargé introuvable.")
             return
         }
@@ -511,21 +569,34 @@ final class DownloadManager: NSObject, ObservableObject {
     private func handleDirectError(id: String, message: String, resumeData data: Data?, isCancelled: Bool) {
         guard var current = items.first(where: { $0.id == id }) ?? (try? database.fetchDownload(id: id)) else { return }
         if current.status == .paused {
+            fileTasks[id] = nil
             if let data { storeResumeData(data, for: id) }
             if items.first(where: { $0.id == id }) == nil { updateItem(current, notify: false) }
             postChange()
             pumpQueue()
             return
         }
-        if current.status == .cancelled || isCancelled {
+        if current.status == .cancelled || current.status == .completed {
+            fileTasks[id] = nil
+            orphanedDownloadingIds.remove(id)
             postChange()
             pumpQueue()
             return
         }
-        if current.status == .completed { return }
+        fileTasks[id] = nil
+        orphanedDownloadingIds.remove(id)
+        if isCancelled {
+            // Unexpected system cancellation (not a user pause or cancel): keep the resume data so the user can resume.
+            if let data { storeResumeData(data, for: id) }
+            current.status = .paused
+            current.errorMessage = "Téléchargement interrompu. Reprenez pour continuer."
+            updateItem(current)
+            postChange()
+            pumpQueue()
+            return
+        }
         current.status = .failed
         current.errorMessage = message
-        fileTasks[id] = nil
         hlsTasks[id] = nil
         hlsControls[id] = nil
         updateItem(current)
@@ -609,6 +680,7 @@ final class DownloadManager: NSObject, ObservableObject {
         }
         let localSubtitles = await DownloadStorage.downloadSubtitles(for: existing)
         var item = items.first(where: { $0.id == id }) ?? existing
+        if item.status == .cancelled { return }
         item.localPath = localURL.path
         item.subtitles = localSubtitles
         item.status = .completed
@@ -625,6 +697,7 @@ final class DownloadManager: NSObject, ObservableObject {
         try? FileManager.default.removeItem(at: resumeFileURL(id))
         resumeData.removeValue(forKey: id)
         fileTasks[id] = nil
+        orphanedDownloadingIds.remove(id)
         setEpisodeDownloadedFlag(episodeId: item.episodeId, downloaded: true)
         pumpQueue()
     }
@@ -637,6 +710,7 @@ final class DownloadManager: NSObject, ObservableObject {
         fileTasks[id] = nil
         hlsTasks[id] = nil
         hlsControls[id] = nil
+        orphanedDownloadingIds.remove(id)
         updateItem(current)
         lastError = message
         pumpQueue()
@@ -695,6 +769,7 @@ final class DownloadManager: NSObject, ObservableObject {
         fileTasks[id]?.cancel()
         fileTasks[id] = nil
         resumeData.removeValue(forKey: id)
+        orphanedDownloadingIds.remove(id)
         try? FileManager.default.removeItem(at: resumeFileURL(id))
         item.status = .cancelled
         item.errorMessage = nil
@@ -728,6 +803,7 @@ final class DownloadManager: NSObject, ObservableObject {
         fileTasks[id] = nil
         resumeData.removeValue(forKey: id)
         lastPersist.removeValue(forKey: id)
+        orphanedDownloadingIds.remove(id)
         let removed = items.first(where: { $0.id == id })
         items.removeAll { $0.id == id }
         try? database.deleteDownload(id: id)
@@ -827,7 +903,10 @@ extension DownloadManager: URLSessionDownloadDelegate {
             }
             return
         }
-        let remote = downloadTask.originalRequest?.url?.absoluteString ?? ""
+        let remote = downloadTask.originalRequest?.url?.absoluteString
+            ?? downloadTask.currentRequest?.url?.absoluteString
+            ?? downloadTask.response?.url?.absoluteString
+            ?? ""
         let folder = DownloadStorage.itemFolder(for: id)
         let destination = folder.appendingPathComponent(DownloadStorage.directVideoFileName(forRemoteURL: remote))
         do {

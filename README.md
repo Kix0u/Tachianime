@@ -124,8 +124,8 @@ xcodebuild \
   -destination 'generic/platform=iOS' \
   -derivedDataPath build \
   CODE_SIGN_IDENTITY="" \
-  CODE_SIGN_REQUIRED=NO \
   CODE_SIGNING_ALLOWED=NO \
+  CODE_SIGNING_REQUIRED=NO \
   build
 
 rm -rf Payload Tachianime-unsigned.ipa
@@ -189,6 +189,7 @@ Une fois connecté, liez un animé à un tracker depuis sa fiche (**Suivi**), pu
 ├── docs/
 │   ├── ARCHITECTURE.md          Modules, flux, base de données, lecteur, services
 │   ├── BUILD.md                 Compilation locale, CI, installation
+│   ├── CONTRACTS.md             Contrats internes de conception (référence historique)
 │   └── EXTENSIONS.md            Guide complet des extensions JavaScript
 ├── tools/validate_repo.py       Vérifications statiques du dépôt
 ├── project.yml                  Définition XcodeGen

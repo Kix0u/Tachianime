@@ -71,6 +71,8 @@ private struct PlayerGestureRepresentable: UIViewRepresentable {
             volumeView.alpha = 0.01
             volumeView.isUserInteractionEnabled = false
             view.addSubview(volumeView)
+            volumeView.setNeedsLayout()
+            volumeView.layoutIfNeeded()
 
             view.onSingleTap = { [weak self] _ in
                 self?.handleSingleTap()
@@ -371,6 +373,11 @@ final class SystemVolumeControl {
         }
         set {
             let clamped = min(max(newValue, 0), 1)
+            if slider == nil {
+                // Force the hidden MPVolumeView to build its slider, then retry once.
+                volumeView.setNeedsLayout()
+                volumeView.layoutIfNeeded()
+            }
             guard let slider else { return }
             slider.value = clamped
             slider.sendActions(for: .touchUpInside)

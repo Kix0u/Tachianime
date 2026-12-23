@@ -218,7 +218,7 @@ Valeurs transmises à `search` : chaîne pour `select`/`text`, `"true"`/`"false"
 ```
 
 - Les URL invalides, non HTTP(S) ou vides sont ignorées.
-- Les sources `.m3u8` sont lues par le lecteur HLS natif (AVPlayer) ; les `.mp4`/`.mov`/`.m4v` également. Les `.mkv`, `.webm`, `.ogv` et les sous-titres `.ass`/`.ssa` passent par le moteur MPV (FFmpeg + libass) embarqué.
+- Les sources `.m3u8` sont lues en streaming par le lecteur HLS natif (AVPlayer) ; les `.mp4`/`.mov`/`.m4v` également. Les `.mkv`, `.webm`, `.ogv`, les playlists HLS téléchargées hors-ligne et les sous-titres `.ass`/`.ssa` passent par le moteur MPV (FFmpeg + libass) embarqué.
 - Les en-têtes `Referer`/`User-Agent`/`Cookie` sont transmis au lecteur et au gestionnaire de téléchargements.
 - Les sous-titres externes sont téléchargés et associés à la source.
 

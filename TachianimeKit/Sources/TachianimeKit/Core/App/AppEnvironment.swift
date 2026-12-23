@@ -12,7 +12,7 @@ final class AppEnvironment: ObservableObject {
     let downloads: DownloadManager
     let backup: BackupService
 
-    private var didBootstrap = false
+    private var bootstrapTask: Task<Void, Never>?
 
     init(database: AppDatabase = AppDatabase.makeDefault()) {
         self.database = database
@@ -39,14 +39,22 @@ final class AppEnvironment: ObservableObject {
 
     /// Loads persisted state and prepares the bundled extension repository. Safe to call more than once.
     func bootstrap() async {
-        guard !didBootstrap else { return }
-        didBootstrap = true
-        trackers.load()
-        library.reload()
-        downloads.load()
-        await extensions.bootstrap()
-        extensions.reload()
-        library.reload()
+        if let bootstrapTask {
+            await bootstrapTask.value
+            return
+        }
+        // An unstructured task keeps the first launch seeding alive even if the calling SwiftUI task is cancelled.
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.trackers.load()
+            self.library.reload()
+            self.downloads.load()
+            await self.extensions.bootstrap()
+            self.extensions.reload()
+            self.library.reload()
+        }
+        bootstrapTask = task
+        await task.value
     }
 
     /// Reloads every store after a large operation (restore, migration, reset).

@@ -1,6 +1,8 @@
 # Tachianime — Internal Build Contracts
 
-This file is the source of truth for module boundaries between parallel work streams.
+> Historical note: this document records the initial Phase 1 build contracts used to split the first implementation pass. The shipped code is the source of truth where behavior, file names, flags or APIs differ (for example local downloaded HLS playback now uses MPV, signing flags were cleaned up, and unused Info.plist keys were removed).
+
+It defined the module boundaries between the parallel work streams of the first implementation pass.
 Everything lives in the single module `TachianimeKit` (`TachianimeKit/Sources/TachianimeKit`).
 The app target only hosts `Tachianime/TachianimeApp.swift` and `TachianimeRootView`.
 

@@ -20,6 +20,7 @@ struct ShikimoriClient: TrackerClient {
             URLQueryItem(name: "response_type", value: "code"),
             URLQueryItem(name: "client_id", value: clientId),
             URLQueryItem(name: "redirect_uri", value: service.redirectURI),
+            URLQueryItem(name: "scope", value: "user_rates"),
             URLQueryItem(name: "state", value: state),
             URLQueryItem(name: "code_challenge", value: challenge),
             URLQueryItem(name: "code_challenge_method", value: "S256")

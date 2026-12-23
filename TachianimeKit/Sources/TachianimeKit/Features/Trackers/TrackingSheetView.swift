@@ -25,6 +25,7 @@ private struct S6TrackingContent: View {
     @State private var remoteResults: [RemoteTrackerResult] = []
     @State private var isSearching = false
     @State private var hasSearched = false
+    @State private var searchToken = 0
     @State private var linkingId: String?
     @State private var errorMessage: String?
     @State private var didInit = false
@@ -75,6 +76,10 @@ private struct S6TrackingContent: View {
         }
         .onChange(of: trackers.links) { _, _ in
             reconcileSelection()
+        }
+        .onChange(of: selectedTracker) { _, _ in
+            // Results from the previous service must never be linked to the newly selected one.
+            invalidateSearch()
         }
     }
 
@@ -233,33 +238,42 @@ private struct S6TrackingContent: View {
     }
 
     private func reconcileSelection() {
-        if !availableTrackers.contains(selectedTracker) {
-            if let first = availableTrackers.first {
-                selectedTracker = first
-            } else if let firstAuth = authenticatedTrackers.first {
-                selectedTracker = firstAuth
-            }
+        guard !availableTrackers.contains(selectedTracker) else { return }
+        if let first = availableTrackers.first {
+            selectedTracker = first
+        } else if let firstAuth = authenticatedTrackers.first {
+            selectedTracker = firstAuth
         }
+    }
+
+    private func invalidateSearch() {
+        searchToken += 1
+        isSearching = false
+        hasSearched = false
+        remoteResults = []
     }
 
     private func searchRemote() {
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let service = selectedTracker
+        searchToken += 1
+        let token = searchToken
         isSearching = true
         hasSearched = false
         remoteResults = []
         Task { @MainActor in
             do {
                 let results = try await trackers.searchRemote(tracker: service, query: trimmed)
-                if service == selectedTracker {
-                    remoteResults = results
-                    hasSearched = true
-                }
+                guard token == searchToken else { return }
+                remoteResults = results
+                hasSearched = true
+                isSearching = false
             } catch {
+                guard token == searchToken else { return }
                 errorMessage = s6Message(error)
+                isSearching = false
             }
-            isSearching = false
         }
     }
 

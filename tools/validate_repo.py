@@ -73,6 +73,7 @@ REQUIRED_PATHS = [
     "docs/ARCHITECTURE.md",
     "docs/BUILD.md",
     "docs/EXTENSIONS.md",
+    "docs/CONTRACTS.md",
     "TachianimeKit/Sources/TachianimeKit/App/TachianimeRootView.swift",
     "TachianimeKit/Sources/TachianimeKit/App/RootTabView.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/App/AppEnvironment.swift",
@@ -135,6 +136,8 @@ WORKFLOW_TOKENS = [
     "CODE_SIGNING_REQUIRED=NO",
     "Payload",
     "Tachianime-unsigned.ipa",
+    "Tachianime-unsigned-ipa",
+    "actions/checkout@v5",
     "actions/upload-artifact",
 ]
 
@@ -386,7 +389,7 @@ def main():
         eligible = (
             name in IDENTITY_NAMES
             or (rel_path.startswith(IDENTITY_PREFIXES) and ext in IDENTITY_SUFFIXES)
-            or (ext in {".swift", ".js"} and "TachianimeKit/" in rel_path)
+            or ext in {".swift", ".js"}
         )
         if not eligible:
             continue

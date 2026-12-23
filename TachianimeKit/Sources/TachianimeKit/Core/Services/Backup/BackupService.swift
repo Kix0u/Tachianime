@@ -280,6 +280,21 @@ final class BackupService: ObservableObject {
         if let payload = try? epochDecoder.decode(BackupPayload.self, from: data) {
             return payload
         }
+        // Last resort: mixed ISO-8601, fractional seconds and numeric timestamps inside the same file.
+        let tolerantDecoder = JSONDecoder()
+        tolerantDecoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            if let string = try? container.decode(String.self), let date = DateParser.parse(string) {
+                return date
+            }
+            if let value = try? container.decode(Double.self) {
+                return Date(timeIntervalSince1970: value > 10_000_000_000 ? value / 1000 : value)
+            }
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Date de sauvegarde illisible.")
+        }
+        if let payload = try? tolerantDecoder.decode(BackupPayload.self, from: data) {
+            return payload
+        }
         throw BackupError.unreadableFile
     }
 

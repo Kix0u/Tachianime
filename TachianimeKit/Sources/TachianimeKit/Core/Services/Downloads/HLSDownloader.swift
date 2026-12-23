@@ -31,12 +31,14 @@ struct HLSSegment: Sendable {
     var key: HLSKey?
     var map: URL?
     var byteRange: HLSByteRange?
+    var discontinuity: Bool = false
 }
 
 struct HLSMediaPlaylist: Sendable {
     var segments: [HLSSegment]
     var targetDuration: Int
     var endList: Bool
+    var unsupportedFeature: String? = nil
 }
 
 struct HLSDownloadResult: Sendable {
@@ -117,6 +119,12 @@ struct HLSDownloader: Sendable {
             }
 
             let playlist = Self.parseMediaPlaylist(mediaText, baseURL: mediaBase)
+            if let feature = playlist.unsupportedFeature {
+                return HLSDownloadResult(
+                    localPlaylist: nil,
+                    error: "Ce flux HLS utilise une fonctionnalité non prise en charge (\(feature)). Choisissez une autre qualité ou une autre source."
+                )
+            }
             guard !playlist.segments.isEmpty else {
                 return HLSDownloadResult(localPlaylist: nil, error: "La playlist HLS ne contient aucun segment.")
             }
@@ -126,6 +134,7 @@ struct HLSDownloader: Sendable {
             var segmentFiles: [String] = []
             var segmentDurations: [Double] = []
             var segmentMaps: [String?] = []
+            var segmentDiscontinuities: [Bool] = []
             var bytesReceived: Int64 = 0
             let totalDuration = max(playlist.segments.reduce(0) { $0 + max($1.duration, 0.001) }, 0.001)
             var completedDuration: Double = 0
@@ -188,21 +197,26 @@ struct HLSDownloader: Sendable {
                 segmentFiles.append(fileName)
                 segmentDurations.append(segment.duration)
                 segmentMaps.append(mapFileName)
+                segmentDiscontinuities.append(segment.discontinuity)
                 completedDuration += max(segment.duration, 0.001)
                 let fraction = min(0.999, completedDuration / totalDuration)
                 await progress(fraction, bytesReceived, 0)
             }
 
             // Local VOD playlist pointing to the downloaded, decrypted segments.
+            let hasInitMap = segmentMaps.contains { $0 != nil }
             var lines: [String] = [
                 "#EXTM3U",
-                "#EXT-X-VERSION:3",
+                "#EXT-X-VERSION:\(hasInitMap ? 7 : 3)",
                 "#EXT-X-TARGETDURATION:\(max(1, Int(ceil(Double(playlist.targetDuration)))))",
                 "#EXT-X-MEDIA-SEQUENCE:0",
                 "#EXT-X-PLAYLIST-TYPE:VOD"
             ]
             var currentMap: String?
             for index in segmentFiles.indices {
+                if segmentDiscontinuities.indices.contains(index), segmentDiscontinuities[index], index > 0 {
+                    lines.append("#EXT-X-DISCONTINUITY")
+                }
                 let mapForSegment = segmentMaps[index]
                 if let mapForSegment, mapForSegment != currentMap {
                     lines.append("#EXT-X-MAP:URI=\"\(mapForSegment)\"")
@@ -375,6 +389,8 @@ struct HLSDownloader: Sendable {
         var currentMap: URL?
         var pendingDuration: Double?
         var pendingByteRange: String?
+        var pendingDiscontinuity = false
+        var unsupportedFeature: String?
         var nextByteOffset: Int64 = 0
 
         for rawLine in lines {
@@ -402,14 +418,24 @@ struct HLSDownloader: Sendable {
                 } else if method == "AES-128", let uri = attributes["URI"], let keyURL = resolve(uri, base: baseURL) {
                     let iv = attributes["IV"].flatMap { parseIV($0) }
                     currentKey = HLSKey(url: keyURL, iv: iv)
+                } else {
+                    currentKey = nil
+                    unsupportedFeature = unsupportedFeature ?? "chiffrement \(method)"
                 }
                 continue
             }
             if line.hasPrefix("#EXT-X-MAP:") {
                 let attributes = parseAttributes(String(line.dropFirst("#EXT-X-MAP:".count)))
+                if let byteRange = attributes["BYTERANGE"], !byteRange.isEmpty {
+                    unsupportedFeature = unsupportedFeature ?? "EXT-X-MAP avec BYTERANGE"
+                }
                 if let uri = attributes["URI"], let mapURL = resolve(uri, base: baseURL) {
                     currentMap = mapURL
                 }
+                continue
+            }
+            if line.hasPrefix("#EXT-X-DISCONTINUITY"), !line.hasPrefix("#EXT-X-DISCONTINUITY-SEQUENCE") {
+                pendingDiscontinuity = true
                 continue
             }
             if line.hasPrefix("#EXT-X-BYTERANGE:") {
@@ -445,12 +471,19 @@ struct HLSDownloader: Sendable {
                 sequence: mediaSequence + segments.count,
                 key: currentKey,
                 map: currentMap,
-                byteRange: byteRange
+                byteRange: byteRange,
+                discontinuity: pendingDiscontinuity && !segments.isEmpty
             ))
             pendingDuration = nil
             pendingByteRange = nil
+            pendingDiscontinuity = false
         }
-        return HLSMediaPlaylist(segments: segments, targetDuration: targetDuration, endList: endList)
+        return HLSMediaPlaylist(
+            segments: segments,
+            targetDuration: targetDuration,
+            endList: endList,
+            unsupportedFeature: unsupportedFeature
+        )
     }
 
     // MARK: - Crypto helpers

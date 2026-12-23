@@ -117,9 +117,11 @@ final class MPVPlayerEngine: PlayerEngine {
         do {
             let core = try MPVCore(wid: layerPointer)
             self.core = core
-            core.onEvent = { [weak self] event in
-                Task { @MainActor [weak self] in
-                    self?.handle(event)
+            core.onEvent = { [weak self, weak core] event in
+                Task { @MainActor [weak self, weak core] in
+                    // Ignore events from a previous core after a rapid episode or source switch.
+                    guard let self, let core, self.core === core else { return }
+                    self.handle(event)
                 }
             }
             core.setFlag("pause", !autoplay)

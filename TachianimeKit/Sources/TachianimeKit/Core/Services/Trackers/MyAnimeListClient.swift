@@ -115,7 +115,12 @@ struct MyAnimeListClient: TrackerClient {
     // MARK: Profile
 
     func fetchProfile(account: TrackerAccount, credentials: TrackerCredentials) async throws -> TrackerAccount {
-        let data = try await apiRequest(path: "/users/@me", account: account, credentials: credentials)
+        let data = try await apiRequest(
+            path: "/users/@me",
+            queryItems: [URLQueryItem(name: "fields", value: "id,name,picture")],
+            account: account,
+            credentials: credentials
+        )
         let object = try TrackerHTTP.jsonObject(from: data)
         guard let id = object.trInt("id") ?? Int(object.trString("id") ?? "") else {
             throw TrackerError.invalidResponse
@@ -171,6 +176,9 @@ struct MyAnimeListClient: TrackerClient {
         ]
         if link.status == .repeating {
             form["is_rewatching"] = "true"
+        } else if link.status == .current {
+            // Explicitly end a rewatch when the user switches back to a normal watch.
+            form["is_rewatching"] = "false"
         }
         if let start = TrackerDate.dayString(link.startDate) {
             form["start_date"] = start
@@ -239,9 +247,11 @@ struct MyAnimeListClient: TrackerClient {
     private static func parseListStatus(_ object: [String: Any], remoteId: String, totalEpisodes: Int? = nil) -> TrackerRemoteEntry {
         let remoteScore = min(max(object.trDouble("score") ?? 0, 0), 10)
         let progress = object.trInt("num_episodes_watched") ?? object.trInt("num_watched_episodes") ?? 0
+        let baseStatus = localStatus(object.trString("status"))
+        let status: TrackerStatus = (baseStatus == .current && object.trBool("is_rewatching") == true) ? .repeating : baseStatus
         return TrackerRemoteEntry(
             remoteId: remoteId,
-            status: localStatus(object.trString("status")),
+            status: status,
             score: remoteScore * 10,
             progress: max(0, progress),
             totalEpisodes: totalEpisodes,

@@ -321,10 +321,9 @@ enum DateParser {
 // MARK: - JS output helpers
 
 enum JSONCoding {
-    static let decoder = JSONDecoder()
-
     static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
-        try decoder.decode(type, from: data)
+        // A fresh decoder per call keeps this helper safe to call from any concurrency domain.
+        try JSONDecoder().decode(type, from: data)
     }
 
     static func encode<T: Encodable>(_ value: T) throws -> Data {

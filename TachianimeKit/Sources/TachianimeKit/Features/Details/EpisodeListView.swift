@@ -49,6 +49,7 @@ struct EpisodeListView: View {
     let onRefresh: () -> Void
     let onPlay: (Episode) -> Void
     let onToggleSeen: (Episode) -> Void
+    let onSetSeen: ([Episode], Bool) -> Void
     let onDownloadEpisodes: ([Episode]) -> Void
     let onDownloadEpisode: (Episode) -> Void
     let onRemoveDownload: (Episode) -> Void
@@ -70,6 +71,7 @@ struct EpisodeListView: View {
         onRefresh: @escaping () -> Void,
         onPlay: @escaping (Episode) -> Void,
         onToggleSeen: @escaping (Episode) -> Void,
+        onSetSeen: @escaping ([Episode], Bool) -> Void,
         onDownloadEpisodes: @escaping ([Episode]) -> Void,
         onDownloadEpisode: @escaping (Episode) -> Void,
         onRemoveDownload: @escaping (Episode) -> Void,
@@ -85,6 +87,7 @@ struct EpisodeListView: View {
         self.onRefresh = onRefresh
         self.onPlay = onPlay
         self.onToggleSeen = onToggleSeen
+        self.onSetSeen = onSetSeen
         self.onDownloadEpisodes = onDownloadEpisodes
         self.onDownloadEpisode = onDownloadEpisode
         self.onRemoveDownload = onRemoveDownload
@@ -438,9 +441,7 @@ struct EpisodeListView: View {
             TachiHaptics.selection()
             return
         }
-        for episode in targets {
-            onToggleSeen(episode)
-        }
+        onSetSeen(targets, seen)
         TachiHaptics.success()
     }
 }

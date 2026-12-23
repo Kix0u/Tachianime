@@ -104,7 +104,9 @@ final class ExtensionRuntime: @unchecked Sendable {
             database: database
         )
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<ExtensionMetadata, Error>) in
+            let database = self.database
             session.queue.async {
+                defer { try? database.deleteExtensionPreferences(extensionId: scope) }
                 do {
                     let meta = try session.metadata()
                     if let expectedId, !expectedId.isEmpty {
@@ -134,6 +136,13 @@ final class ExtensionRuntime: @unchecked Sendable {
         let removed = sessions.removeValue(forKey: extensionId)
         lock.unlock()
         _ = removed
+    }
+
+    /// Drops cached sessions of extensions that no longer exist (for example after a backup restore).
+    func prune(keeping extensionIds: Set<String>) {
+        lock.lock()
+        sessions = sessions.filter { extensionIds.contains($0.key) }
+        lock.unlock()
     }
 
     func invalidateAll() {
@@ -462,6 +471,9 @@ final class ExtensionSession: @unchecked Sendable {
         case let .success(value):
             return value
         case let .failure(error):
+            if error is CancellationError {
+                throw ExtensionError.cancelled
+            }
             if let webError = error as? HeadlessWebViewError {
                 throw ExtensionError.network(webError.localizedDescription)
             }

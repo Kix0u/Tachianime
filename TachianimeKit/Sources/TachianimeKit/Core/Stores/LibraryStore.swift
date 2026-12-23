@@ -215,13 +215,18 @@ final class LibraryStore: ObservableObject {
     func removeFromLibrary(animeId: String) {
         guard var item = anime(id: animeId) else { return }
         item.inLibrary = false
-        try? database.saveAnime(item)
+        var updates: [Anime] = [item]
         // Entries merged into this one become visible again so nothing disappears from the library.
         for var secondary in mergedAnime(for: animeId) {
             secondary.mergedInto = nil
             secondary.inLibrary = true
             if secondary.dateAdded == nil { secondary.dateAdded = Date() }
-            try? database.saveAnime(secondary)
+            updates.append(secondary)
+        }
+        do {
+            try database.saveAnimeBatch(updates)
+        } catch {
+            print("[Tachianime] Unable to remove anime \(animeId) from library: \(error)")
         }
         reload()
     }
@@ -303,6 +308,43 @@ final class LibraryStore: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.trackers.syncEpisodeSeen(anime: root, episodeNumber: number)
+        }
+    }
+
+    /// Marks several episodes as seen or unseen in a single database write and one store reload.
+    func setEpisodesSeen(episodeIds: Set<String>, seen: Bool) {
+        guard !episodeIds.isEmpty else { return }
+        let now = Date()
+        var updated: [Episode] = []
+        var syncTargets: [(root: Anime, number: Double)] = []
+        for id in episodeIds {
+            guard var stored = self.episode(id: id), stored.seen != seen else { continue }
+            stored.seen = seen
+            if seen {
+                stored.lastSeenAt = now
+                stored.lastPosition = max(stored.duration, stored.lastPosition)
+            } else {
+                stored.lastSeenAt = nil
+                stored.lastPosition = 0
+            }
+            updated.append(stored)
+            if seen, settings.autoSyncTrackers, let owner = anime(id: stored.animeId) {
+                syncTargets.append((rootAnime(for: owner), stored.number))
+            }
+        }
+        guard !updated.isEmpty else { return }
+        do {
+            try database.saveEpisodes(updated)
+        } catch {
+            print("[Tachianime] Unable to update \(updated.count) episodes: \(error)")
+        }
+        reload()
+        guard !syncTargets.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            for target in syncTargets {
+                await self.trackers.syncEpisodeSeen(anime: target.root, episodeNumber: target.number)
+            }
         }
     }
 
@@ -394,56 +436,8 @@ final class LibraryStore: ObservableObject {
     @discardableResult
     func saveEpisodes(_ dtos: [EpisodeDTO], for anime: Anime) throws -> [Episode] {
         let existing = try database.fetchEpisodes(animeId: anime.id)
-        var existingById: [String: Episode] = [:]
-        var existingByNumber: [Double: Episode] = [:]
-        var numberCounts: [Double: Int] = [:]
-        for episode in existing {
-            existingById[episode.id] = episode
-            numberCounts[episode.number, default: 0] += 1
-            if existingByNumber[episode.number] == nil { existingByNumber[episode.number] = episode }
-        }
-
-        var mapped: [Episode] = []
-        var seenIds = Set<String>()
-        for (index, dto) in dtos.enumerated() {
-            let url = dto.url.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !url.isEmpty else { continue }
-            let number = dto.number ?? Double(index + 1)
-            let id = Episode.makeID(animeId: anime.id, url: url)
-            guard seenIds.insert(id).inserted else { continue }
-
-            let trimmedTitle = dto.title?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cleanedTitle = (trimmedTitle?.isEmpty ?? true) ? nil : trimmedTitle
-            var episode = Episode(
-                id: id,
-                animeId: anime.id,
-                sourceId: anime.sourceId,
-                url: url,
-                number: number,
-                title: cleanedTitle,
-                scanlator: dto.scanlator,
-                dateUpload: DateParser.parse(dto.dateUpload),
-                thumbnail: dto.thumbnail,
-                filler: dto.filler ?? false,
-                sortOrder: index
-            )
-
-            var previous = existingById[id]
-            if previous == nil, numberCounts[number] == 1 {
-                previous = existingByNumber[number]
-            }
-            if let previous {
-                episode.seen = previous.seen
-                episode.lastSeenAt = previous.lastSeenAt
-                episode.bookmark = previous.bookmark
-                episode.downloaded = previous.downloaded
-                episode.lastPosition = previous.lastPosition
-                episode.duration = previous.duration
-            }
-            mapped.append(episode)
-        }
-
-        guard !mapped.isEmpty else {
+        let result = mappedEpisodes(from: dtos, for: anime, existing: existing)
+        guard !result.episodes.isEmpty else {
             reload()
             return episodes(for: anime, includeMerged: false)
         }
@@ -456,11 +450,9 @@ final class LibraryStore: ObservableObject {
             try database.saveAnime(record)
         }
 
-        try database.saveEpisodes(mapped)
-        let newIds = Set(mapped.map { $0.id })
-        let staleIds = existing.filter { !newIds.contains($0.id) && !$0.downloaded }.map { $0.id }
-        if !staleIds.isEmpty {
-            try database.deleteEpisodes(ids: staleIds)
+        try database.saveEpisodes(result.episodes)
+        if !result.staleIds.isEmpty {
+            try database.deleteEpisodes(ids: result.staleIds)
         }
         reload()
         return episodes(for: anime, includeMerged: false)
@@ -489,42 +481,39 @@ final class LibraryStore: ObservableObject {
     }
 
     func deleteCategory(id: Int64) throws {
-        guard let category = categories.first(where: { $0.id == id }) else { throw LibraryError.categoryNotFound }
+        guard categories.contains(where: { $0.id == id }) else { throw LibraryError.categoryNotFound }
         let remaining = categories.filter { $0.id != id }
+        let hasDefault = remaining.contains(where: { $0.isDefault })
         let fallback = remaining.first(where: { $0.isDefault }) ?? remaining.first
 
-        let affected = try database.fetchAllAnime().filter { $0.categoryId == id }
-        for var item in affected {
-            item.categoryId = fallback?.id
-            try database.saveAnime(item)
-        }
-
-        try database.deleteCategory(id: id)
-
-        if let fallback, !remaining.contains(where: { $0.isDefault }) {
-            var updated = fallback
-            updated.isDefault = true
-            _ = try database.saveCategory(updated)
-        }
+        try database.deleteCategory(
+            id: id,
+            reassignTo: fallback?.id,
+            markFallbackDefault: fallback != nil && !hasDefault
+        )
         reload()
     }
 
     func setDefaultCategory(id: Int64) throws {
         guard categories.contains(where: { $0.id == id }) else { throw LibraryError.categoryNotFound }
+        var updates: [Category] = []
         for var category in categories {
             let shouldBeDefault = category.id == id
             guard category.isDefault != shouldBeDefault else { continue }
             category.isDefault = shouldBeDefault
-            _ = try database.saveCategory(category)
+            updates.append(category)
         }
+        try database.saveCategories(updates)
         reload()
     }
 
     func reorderCategories(_ ordered: [Category]) throws {
+        var updates: [Category] = []
         for (index, var category) in ordered.enumerated() where category.id != nil {
             category.sortOrder = index
-            _ = try database.saveCategory(category)
+            updates.append(category)
         }
+        try database.saveCategories(updates)
         reload()
     }
 
@@ -535,12 +524,19 @@ final class LibraryStore: ObservableObject {
         guard primary.mergedInto == nil else { throw LibraryError.invalidMerge }
         guard !secondaryIds.isEmpty else { return }
 
+        var pending: [String: Anime] = [:]
+        var order: [String] = []
+        func stage(_ item: Anime) {
+            if pending[item.id] == nil { order.append(item.id) }
+            pending[item.id] = item
+        }
+
         var updatedPrimary = primary
         if !updatedPrimary.inLibrary {
             updatedPrimary.inLibrary = true
             if updatedPrimary.dateAdded == nil { updatedPrimary.dateAdded = Date() }
             updatedPrimary.lastUpdated = Date()
-            try database.saveAnime(updatedPrimary)
+            stage(updatedPrimary)
         }
 
         let allAnime = try database.fetchAllAnime()
@@ -554,13 +550,17 @@ final class LibraryStore: ObservableObject {
             for child in allAnime where child.mergedInto == secondaryId && child.id != primaryId {
                 var updatedChild = child
                 updatedChild.mergedInto = primaryId
-                try database.saveAnime(updatedChild)
+                stage(updatedChild)
             }
 
             var updatedSecondary = secondary
             updatedSecondary.mergedInto = primaryId
             updatedSecondary.inLibrary = false
-            try database.saveAnime(updatedSecondary)
+            stage(updatedSecondary)
+        }
+        let updates = order.compactMap { pending[$0] }
+        if !updates.isEmpty {
+            try database.saveAnimeBatch(updates)
         }
         reload()
     }
@@ -569,6 +569,9 @@ final class LibraryStore: ObservableObject {
         guard var secondary = anime(id: secondaryId), secondary.mergedInto != nil else { return }
         secondary.mergedInto = nil
         secondary.inLibrary = true
+        if secondary.categoryId == nil {
+            secondary.categoryId = (try? database.defaultCategory())?.id
+        }
         if secondary.dateAdded == nil { secondary.dateAdded = Date() }
         secondary.lastUpdated = Date()
         do {
@@ -699,53 +702,52 @@ final class LibraryStore: ObservableObject {
         // Fetch the target episode list first so a network failure leaves the library untouched.
         let dtos = try await extensions.episodes(for: newAnime)
 
-        try database.saveAnime(newAnime)
+        // Build every database change in memory, then commit it in a single transaction.
+        let existingNewEpisodes = try database.fetchEpisodes(animeId: newId)
+        let mapping = mappedEpisodes(from: dtos, for: newAnime, existing: existingNewEpisodes)
+        let staleNewEpisodeIds = mapping.episodes.isEmpty ? [] : mapping.staleIds
+        var newEpisodes = mapping.episodes.isEmpty ? existingNewEpisodes : mapping.episodes
 
-        var newEpisodes: [Episode] = []
-        if !dtos.isEmpty {
-            newEpisodes = try saveEpisodes(dtos, for: newAnime)
-        } else {
-            newEpisodes = try database.fetchEpisodes(animeId: newId)
-        }
-
-        // Copy progress from the old source, matching episodes by number.
-        let oldEpisodes = episodes(for: old, includeMerged: true)
+        // Copy progress from the old primary entry, matching episodes by number.
+        // Merged children keep their own progress and follow the migration, so they are excluded here.
+        let oldEpisodes = episodes(for: old, includeMerged: false)
         if !oldEpisodes.isEmpty, !newEpisodes.isEmpty {
             var oldByNumber: [Double: Episode] = [:]
             for oldEpisode in oldEpisodes where oldByNumber[oldEpisode.number] == nil {
                 oldByNumber[oldEpisode.number] = oldEpisode
             }
-            var updated = newEpisodes
-            for index in updated.indices {
-                let current = updated[index]
+            for index in newEpisodes.indices {
+                let current = newEpisodes[index]
                 guard let oldEpisode = oldByNumber[current.number] else { continue }
-                if oldEpisode.bookmark { updated[index].bookmark = true }
-                if oldEpisode.filler { updated[index].filler = true }
+                if oldEpisode.bookmark { newEpisodes[index].bookmark = true }
+                if oldEpisode.filler { newEpisodes[index].filler = true }
                 if oldEpisode.seen {
-                    updated[index].seen = true
-                    updated[index].lastSeenAt = updated[index].lastSeenAt ?? oldEpisode.lastSeenAt ?? Date()
-                    updated[index].lastPosition = max(updated[index].duration, updated[index].lastPosition)
-                    updated[index].lastPosition = max(updated[index].lastPosition, oldEpisode.lastPosition)
-                } else if oldEpisode.lastPosition > 0, updated[index].lastPosition <= 0 {
-                    updated[index].lastPosition = oldEpisode.lastPosition
-                    if oldEpisode.duration > 0, updated[index].duration <= 0 {
-                        updated[index].duration = oldEpisode.duration
+                    newEpisodes[index].seen = true
+                    newEpisodes[index].lastSeenAt = newEpisodes[index].lastSeenAt ?? oldEpisode.lastSeenAt ?? Date()
+                    newEpisodes[index].lastPosition = max(newEpisodes[index].duration, newEpisodes[index].lastPosition)
+                    newEpisodes[index].lastPosition = max(newEpisodes[index].lastPosition, oldEpisode.lastPosition)
+                } else if oldEpisode.lastPosition > 0, newEpisodes[index].lastPosition <= 0 {
+                    newEpisodes[index].lastPosition = oldEpisode.lastPosition
+                    if oldEpisode.duration > 0, newEpisodes[index].duration <= 0 {
+                        newEpisodes[index].duration = oldEpisode.duration
                     }
                 }
             }
-            try database.saveEpisodes(updated)
-            newEpisodes = updated
         }
 
         // Move tracker links to the migrated entry.
         let oldLinks = try database.fetchTrackerLinks(animeId: old.id)
+        var trackerLinkIdsToDelete: [String] = []
+        var trackerLinksToSave: [TrackerLink] = []
         if !oldLinks.isEmpty {
             let seenCount = newEpisodes.filter { $0.seen }.count
             let existingNewLinkIds = Set((try database.fetchTrackerLinks(animeId: newId)).map { $0.id })
             for oldLink in oldLinks {
-                try database.deleteTrackerLink(id: oldLink.id)
+                trackerLinkIdsToDelete.append(oldLink.id)
                 let newLinkId = TrackerLink.makeID(animeId: newId, tracker: oldLink.tracker)
-                if existingNewLinkIds.contains(newLinkId) { continue }
+                if existingNewLinkIds.contains(newLinkId) || trackerLinksToSave.contains(where: { $0.id == newLinkId }) {
+                    continue
+                }
                 var moved = oldLink
                 moved.id = newLinkId
                 moved.animeId = newId
@@ -754,36 +756,48 @@ final class LibraryStore: ObservableObject {
                     moved.status = .completed
                     if moved.finishDate == nil { moved.finishDate = Date() }
                 }
-                try database.saveTrackerLink(moved)
+                trackerLinksToSave.append(moved)
             }
         }
+
+        var animeToSave: [Anime] = [newAnime]
 
         // Entries merged into the old anime follow the migration.
         let oldChildren = try database.fetchAllAnime().filter { $0.mergedInto == old.id }
         for var child in oldChildren where child.id != newId {
             child.mergedInto = newId
-            try database.saveAnime(child)
+            animeToSave.append(child)
         }
 
         // Retire the old entry without deleting its episodes (still reachable for history and merged views).
         if var oldRecord = try database.fetchAnime(id: old.id) {
             oldRecord.inLibrary = false
             oldRecord.mergedInto = nil
-            try database.saveAnime(oldRecord)
+            animeToSave.append(oldRecord)
         }
 
         // Watch progress now lives on the migrated entry; keep the old rows only as history anchors.
         let retiredEpisodes = try database.fetchEpisodes(animeId: old.id)
-        if !retiredEpisodes.isEmpty {
-            let cleared = retiredEpisodes.map { episode -> Episode in
-                var copy = episode
-                copy.seen = false
-                copy.lastSeenAt = nil
-                copy.lastPosition = 0
-                return copy
-            }
-            try database.saveEpisodes(cleared)
+        let clearedRetired = retiredEpisodes.map { episode -> Episode in
+            var copy = episode
+            copy.seen = false
+            copy.lastSeenAt = nil
+            copy.lastPosition = 0
+            return copy
         }
+
+        var episodesToSave = newEpisodes
+        episodesToSave.append(contentsOf: clearedRetired)
+
+        try database.applyMigration(
+            AppDatabase.MigrationBatch(
+                animeToSave: animeToSave,
+                episodesToSave: episodesToSave,
+                episodeIdsToDelete: staleNewEpisodeIds,
+                trackerLinkIdsToDelete: trackerLinkIdsToDelete,
+                trackerLinksToSave: trackerLinksToSave
+            )
+        )
     }
 
     // MARK: - History and statistics
@@ -938,6 +952,66 @@ final class LibraryStore: ObservableObject {
     }
 
     // MARK: - Private helpers
+
+    /// Maps source episode DTOs onto stored rows, preserving user flags and progress, and lists stale rows to delete.
+    private func mappedEpisodes(
+        from dtos: [EpisodeDTO],
+        for anime: Anime,
+        existing: [Episode]
+    ) -> (episodes: [Episode], staleIds: [String]) {
+        var existingById: [String: Episode] = [:]
+        var existingByNumber: [Double: Episode] = [:]
+        var numberCounts: [Double: Int] = [:]
+        for episode in existing {
+            existingById[episode.id] = episode
+            numberCounts[episode.number, default: 0] += 1
+            if existingByNumber[episode.number] == nil { existingByNumber[episode.number] = episode }
+        }
+
+        var mapped: [Episode] = []
+        var seenIds = Set<String>()
+        for (index, dto) in dtos.enumerated() {
+            let url = dto.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !url.isEmpty else { continue }
+            let number = dto.number ?? Double(index + 1)
+            let id = Episode.makeID(animeId: anime.id, url: url)
+            guard seenIds.insert(id).inserted else { continue }
+
+            let trimmedTitle = dto.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanedTitle = (trimmedTitle?.isEmpty ?? true) ? nil : trimmedTitle
+            var episode = Episode(
+                id: id,
+                animeId: anime.id,
+                sourceId: anime.sourceId,
+                url: url,
+                number: number,
+                title: cleanedTitle,
+                scanlator: dto.scanlator,
+                dateUpload: DateParser.parse(dto.dateUpload),
+                thumbnail: dto.thumbnail,
+                filler: dto.filler ?? false,
+                sortOrder: index
+            )
+
+            var previous = existingById[id]
+            if previous == nil, numberCounts[number] == 1 {
+                previous = existingByNumber[number]
+            }
+            if let previous {
+                episode.seen = previous.seen
+                episode.lastSeenAt = previous.lastSeenAt
+                episode.bookmark = previous.bookmark
+                episode.downloaded = previous.downloaded
+                episode.lastPosition = previous.lastPosition
+                episode.duration = previous.duration
+            }
+            mapped.append(episode)
+        }
+
+        let newIds = Set(mapped.map { $0.id })
+        let staleIds = existing.filter { !newIds.contains($0.id) && !$0.downloaded }.map { $0.id }
+        return (mapped, staleIds)
+    }
 
     private static func episodeSort(_ lhs: Episode, _ rhs: Episode) -> Bool {
         if lhs.number != rhs.number { return lhs.number < rhs.number }

@@ -82,6 +82,7 @@ final class ExtensionManager: ObservableObject {
         let loadedExtensions = (try? database.fetchExtensions()) ?? []
         let loadedRepositories = (try? database.fetchRepositories()) ?? []
         installed = loadedExtensions
+        runtime.prune(keeping: Set(loadedExtensions.map { $0.id }))
         repositories = loadedRepositories.sorted { lhs, rhs in
             if lhs.isBundled != rhs.isBundled { return lhs.isBundled }
             return lhs.addedAt < rhs.addedAt
@@ -280,8 +281,8 @@ final class ExtensionManager: ObservableObject {
             return 0
         }
         // First launch (or a previous partial seeding): install every missing demo extension.
-        // Once a complete seeding succeeded, respect deliberate uninstalls.
-        guard installed.isEmpty || !alreadySeeded else { return 0 }
+        // Once a complete seeding succeeded, respect deliberate uninstalls (even of all demos).
+        guard !alreadySeeded else { return 0 }
         var count = 0
         for ext in index.extensions where !existingIds.contains(ext.id) {
             do {
@@ -376,6 +377,9 @@ final class ExtensionManager: ObservableObject {
             throw ExtensionError.invalidScript("Le script téléchargé est vide ou illisible.")
         }
         let meta = try await runtime.validate(code: code, expectedId: nil)
+        if let existing, existing.id != meta.id {
+            throw ExtensionError.invalidScript("L'identifiant du script (« \(meta.id) ») ne correspond pas à celui de l'extension installée (« \(existing.id) »).")
+        }
         let record = InstalledExtension(
             id: meta.id,
             name: meta.name.isEmpty ? meta.id : meta.name,

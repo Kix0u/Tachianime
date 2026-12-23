@@ -105,9 +105,8 @@ enum TrackerHTTP {
     }
 
     static func formEncoded(_ params: [String: String]) -> Data {
-        // Strict RFC 3986 unreserved characters: safe for application/x-www-form-urlencoded values.
-        var allowed = CharacterSet.alphanumerics
-        allowed.insert(charactersIn: "-._~")
+        // Strict RFC 3986 unreserved ASCII characters: safe for application/x-www-form-urlencoded values.
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
         let encoded = params.map { pair -> String in
             let key = pair.key
             let value = pair.value

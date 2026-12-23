@@ -59,9 +59,11 @@ struct PlayerControlsView: View {
                     model.togglePictureInPicture()
                 }
             }
-            AirPlayRoutePicker()
-                .frame(width: 40, height: 40)
-                .accessibilityLabel("Diffusion AirPlay")
+            if model.supportsAirPlay {
+                AirPlayRoutePicker()
+                    .frame(width: 40, height: 40)
+                    .accessibilityLabel("Diffusion AirPlay")
+            }
             circleButton(systemName: "list.bullet", accessibility: "Choisir un épisode") {
                 onOpenEpisodes()
             }
@@ -118,7 +120,7 @@ struct PlayerControlsView: View {
                     .frame(width: 48, height: 48)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Reculer de 10 secondes")
+            .accessibilityLabel("Reculer de \(Int(model.doubleTapSeekSeconds.rounded())) secondes")
 
             Button {
                 model.togglePlayPause()
@@ -157,7 +159,7 @@ struct PlayerControlsView: View {
                     .frame(width: 48, height: 48)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Avancer de 10 secondes")
+            .accessibilityLabel("Avancer de \(Int(model.doubleTapSeekSeconds.rounded())) secondes")
 
             Button {
                 model.showControls()

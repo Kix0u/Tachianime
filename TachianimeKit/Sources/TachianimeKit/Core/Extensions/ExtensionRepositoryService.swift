@@ -78,6 +78,8 @@ enum ExtensionRepositoryService {
             return data
         } catch let error as ExtensionError {
             throw error
+        } catch let error as URLError where error.code == .cancelled {
+            throw ExtensionError.cancelled
         } catch {
             throw ExtensionError.network(error.localizedDescription)
         }

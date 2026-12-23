@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import SwiftUI
 import UIKit
@@ -112,6 +113,8 @@ final class PlayerViewModel: ObservableObject {
     private var lastPersistDate: Date = .distantPast
     private var nowPlaying = NowPlayingController()
     private var lastNowPlayingUpdate: Date = .distantPast
+    private var audioObservers: [NSObjectProtocol] = []
+    private var wasPlayingBeforeInterruption = false
 
     // MARK: Init
 
@@ -130,6 +133,11 @@ final class PlayerViewModel: ObservableObject {
 
     var doubleTapSeekSeconds: Double {
         env?.settings.doubleTapSeekSeconds ?? 10
+    }
+
+    /// AirPlay video routing is only available with the AVPlayer engine; MPV renders into a Metal layer.
+    var supportsAirPlay: Bool {
+        currentEngineKind == .avplayer
     }
 
     // MARK: - Session lifecycle
@@ -169,6 +177,7 @@ final class PlayerViewModel: ObservableObject {
             onPrevious: { [weak self] in self?.playPrevious() },
             onSeek: { [weak self] time in self?.seek(to: time) }
         )
+        registerAudioObservers()
         startProgressLoop()
 
         await loadEpisode(episode, anime: anime, autoplay: true, initialSources: initialSources)
@@ -203,8 +212,66 @@ final class PlayerViewModel: ObservableObject {
             notifyDownloadWatchedIfNeeded(env: env)
         }
         nowPlaying.deactivate()
+        unregisterAudioObservers()
+        wasPlayingBeforeInterruption = false
         isTemporaryBoost = false
         isPlaying = false
+    }
+
+    // MARK: - Audio session interruptions
+
+    private func registerAudioObservers() {
+        unregisterAudioObservers()
+        let center = NotificationCenter.default
+        audioObservers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            let typeRaw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let optionsRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
+            Task { @MainActor [weak self] in
+                self?.handleAudioInterruption(typeRaw: typeRaw, optionsRaw: optionsRaw)
+            }
+        })
+        audioObservers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            let reasonRaw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            Task { @MainActor [weak self] in
+                self?.handleAudioRouteChange(reasonRaw: reasonRaw)
+            }
+        })
+    }
+
+    private func unregisterAudioObservers() {
+        for observer in audioObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        audioObservers.removeAll()
+    }
+
+    private func handleAudioInterruption(typeRaw: UInt?, optionsRaw: UInt?) {
+        guard let typeRaw, let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+        switch type {
+        case .began:
+            wasPlayingBeforeInterruption = isPlaying
+            if isPlaying {
+                pause()
+            }
+        case .ended:
+            let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw ?? 0)
+            let shouldResume = wasPlayingBeforeInterruption && options.contains(.shouldResume) && !episodeEnded
+            wasPlayingBeforeInterruption = false
+            if shouldResume {
+                try? AVAudioSession.sharedInstance().setActive(true)
+                play()
+            }
+        @unknown default:
+            break
+        }
+    }
+
+    private func handleAudioRouteChange(reasonRaw: UInt?) {
+        guard let reasonRaw, let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw) else { return }
+        // Headphones or a Bluetooth device were unplugged: stop instead of switching to the speaker.
+        if reason == .oldDeviceUnavailable, isPlaying {
+            pause()
+        }
     }
 
     // MARK: - Loading pipeline
@@ -303,9 +370,13 @@ final class PlayerViewModel: ObservableObject {
         markedSeen = false
         episodeEnded = false
         isTemporaryBoost = false
+        sources = []
+        currentSource = nil
+        isLocalPlayback = false
         isPiPActive = false
         isPiPAvailable = false
         engineName = ""
+        wasPlayingBeforeInterruption = false
         isLocked = false
         isSheetPresented = false
         controlsVisible = true
@@ -687,8 +758,12 @@ final class PlayerViewModel: ObservableObject {
         guard let env else { return }
         guard let current = currentSource, current.id != source.id else { return }
         let shouldAutoplay = isPlaying || playbackState == .buffering || playbackState == .ready || playbackState == .loading
-        let restartTime = currentTime > 3 ? currentTime : resumeTime(for: currentEpisode, env: env)
+        let restartTime = episodeEnded ? 0 : (currentTime > 3 ? currentTime : resumeTime(for: currentEpisode, env: env))
         didFallback = false
+        if episodeEnded {
+            episodeEnded = false
+            activeSkipInterval = nil
+        }
         currentSource = source
         showControls()
         loadSource(source, startTime: restartTime, autoplay: shouldAutoplay, forceKind: nil)
@@ -798,8 +873,9 @@ final class PlayerViewModel: ObservableObject {
             }
             return
         }
-        let start = currentTime > 3 ? currentTime : resumeTime(for: currentEpisode, env: env)
+        let start = episodeEnded ? 0 : (currentTime > 3 ? currentTime : resumeTime(for: currentEpisode, env: env))
         didFallback = false
+        episodeEnded = false
         loadSource(source, startTime: start, autoplay: true, forceKind: nil)
     }
 
@@ -872,6 +948,13 @@ final class PlayerViewModel: ObservableObject {
                 resolvedMalID = await AniSkipService.resolveMalId(anilistId: anilistID ?? 0, title: title)
             }
             guard let validMalID = resolvedMalID, validMalID > 0, episodeNumber > 0, !Task.isCancelled else { return }
+            // Give the engine a short moment to report the real duration so AniSkip can match the right submission.
+            var waited = 0.0
+            while self.duration <= 0, waited < 3.0, !Task.isCancelled, self.currentEpisode.id == episodeID {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                waited += 0.2
+            }
+            guard !Task.isCancelled, self.currentEpisode.id == episodeID else { return }
             let length = self.duration
             guard let intervals = try? await AniSkipService.fetchSkipTimes(
                 malId: validMalID,

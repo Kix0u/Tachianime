@@ -318,14 +318,19 @@ final class AVPlayerEngine: NSObject, PlayerEngine, AVPictureInPictureController
 
     private func loadSelectionGroups(for item: AVPlayerItem) async {
         let asset = item.asset
-        if let group = try? await asset.loadMediaSelectionGroup(for: .audible) {
+        let audible = try? await asset.loadMediaSelectionGroup(for: .audible)
+        // A rapid episode switch may have replaced the item while groups were loading.
+        guard !Task.isCancelled, player.currentItem === item else { return }
+        if let group = audible {
             audibleGroup = group
             audioOptions = group.options
         } else {
             audibleGroup = nil
             audioOptions = []
         }
-        if let group = try? await asset.loadMediaSelectionGroup(for: .legible) {
+        let legible = try? await asset.loadMediaSelectionGroup(for: .legible)
+        guard !Task.isCancelled, player.currentItem === item else { return }
+        if let group = legible {
             legibleGroup = group
             subtitleOptions = group.options
         } else {

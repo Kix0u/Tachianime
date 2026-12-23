@@ -25,7 +25,11 @@ final class NowPlayingController {
     func activate(keepScreenOn: Bool) {
         isActive = true
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .moviePlayback)
+        do {
+            try session.setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay, .allowBluetoothA2DP])
+        } catch {
+            try? session.setCategory(.playback, mode: .moviePlayback)
+        }
         try? session.setActive(true)
         UIApplication.shared.isIdleTimerDisabled = keepScreenOn
     }

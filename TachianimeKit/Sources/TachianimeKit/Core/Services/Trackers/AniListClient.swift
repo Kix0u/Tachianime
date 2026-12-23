@@ -215,7 +215,8 @@ struct AniListClient: TrackerClient {
 
     private static func parseEntry(_ entry: [String: Any], remoteId: String) -> TrackerRemoteEntry {
         TrackerRemoteEntry(
-            remoteId: entry.trInt("id").map { String($0) } ?? remoteId,
+            // `entry.id` is the list-entry id; the media id stays the canonical remote identifier.
+            remoteId: remoteId,
             status: localStatus(entry.trString("status")),
             score: min(max(entry.trDouble("score") ?? 0, 0), 100),
             progress: max(0, entry.trInt("progress") ?? 0),
@@ -226,10 +227,10 @@ struct AniListClient: TrackerClient {
     }
 
     private static func parseFuzzyDate(_ dictionary: [String: Any]?) -> Date? {
-        guard let dictionary,
-              let year = dictionary.trInt("year"),
-              let month = dictionary.trInt("month"),
-              let day = dictionary.trInt("day") else { return nil }
+        // AniList fuzzy dates may only carry a year (month/day are nullable).
+        guard let dictionary, let year = dictionary.trInt("year"), year > 0 else { return nil }
+        let month = min(max(dictionary.trInt("month") ?? 1, 1), 12)
+        let day = min(max(dictionary.trInt("day") ?? 1, 1), 31)
         var components = DateComponents()
         components.calendar = Calendar(identifier: .gregorian)
         components.year = year

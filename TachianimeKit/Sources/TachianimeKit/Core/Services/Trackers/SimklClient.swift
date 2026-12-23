@@ -76,8 +76,7 @@ struct SimklClient: TrackerClient {
         let form: [String: String] = [
             "grant_type": "refresh_token",
             "refresh_token": refreshToken,
-            "client_id": clientId,
-            "redirect_uri": service.redirectURI
+            "client_id": clientId
         ]
         let httpRequest = TrackerHTTP.request(
             url: URL(string: Self.tokenURL)!,
@@ -115,7 +114,12 @@ struct SimklClient: TrackerClient {
         }
         let request = TrackerHTTP.request(url: url, method: "GET", headers: headers)
         let (data, _) = try await TrackerHTTP.send(request)
-        return try JSONSerialization.jsonObject(with: data)
+        if data.isEmpty { return [:] }
+        do {
+            return try JSONSerialization.jsonObject(with: data)
+        } catch {
+            throw TrackerError.invalidResponse
+        }
     }
 
     private func post(_ path: String, body: [String: Any], account: TrackerAccount, credentials: TrackerCredentials) async throws -> [String: Any] {
@@ -188,12 +192,21 @@ struct SimklClient: TrackerClient {
     func push(link: TrackerLink, account: TrackerAccount, credentials: TrackerCredentials) async throws -> TrackerRemoteEntry? {
         let ids: [String: Any] = Self.ids(for: link.remoteId)
         let targetStatus = Self.simklStatus(link.status)
-        _ = try await post(
+        let listResponse = try await post(
             "/sync/add-to-list",
             body: ["anime": [["to": targetStatus, "ids": ids]]],
             account: account,
             credentials: credentials
         )
+        try Self.ensureResolved(listResponse, action: "ajout à la liste")
+        // Simkl may adjust the status (e.g. completed becomes watching for an airing show).
+        var resolvedStatus = link.status
+        if let added = listResponse.trDict("added"),
+           let shows = added.trArray("shows"),
+           let first = shows.first as? [String: Any],
+           let rawStatus = first.trString("to") {
+            resolvedStatus = Self.localStatus(rawStatus)
+        }
         let progress = max(0, link.progress)
         if progress > 0 {
             let episodes = (1...min(progress, 2000)).map { ["number": $0] as [String: Any] }
@@ -206,28 +219,32 @@ struct SimklClient: TrackerClient {
                     ]]
                 ]]
             ]
-            _ = try await post("/sync/history", body: historyBody, account: account, credentials: credentials)
+            let historyResponse = try await post("/sync/history", body: historyBody, account: account, credentials: credentials)
+            try Self.ensureResolved(historyResponse, action: "historique")
         }
         let rating = Int(min(max(link.score, 0), 10).rounded())
         if rating >= 1 {
-            _ = try await post(
+            let ratingResponse = try await post(
                 "/sync/ratings",
                 body: ["anime": [["rating": rating, "ids": ids]]],
                 account: account,
                 credentials: credentials
             )
+            try Self.ensureResolved(ratingResponse, action: "note")
         } else {
             // Remove a previous rating. Ignore failures: clearing an absent rating is not an error for the user.
-            _ = try? await post(
+            if let removalResponse = try? await post(
                 "/sync/ratings/remove",
                 body: ["anime": [["ids": ids]]],
                 account: account,
                 credentials: credentials
-            )
+            ) {
+                _ = try? Self.ensureResolved(removalResponse, action: "note")
+            }
         }
         return TrackerRemoteEntry(
             remoteId: link.remoteId,
-            status: link.status,
+            status: resolvedStatus,
             score: link.score,
             progress: progress,
             totalEpisodes: link.totalEpisodes,
@@ -270,6 +287,16 @@ struct SimklClient: TrackerClient {
     }
 
     // MARK: Mapping
+
+    /// Simkl answers 201 even when an item could not be matched; surface that instead of a silent no-op.
+    private static func ensureResolved(_ response: [String: Any], action: String) throws {
+        guard let notFound = response.trDict("not_found") else { return }
+        for key in ["movies", "shows", "anime", "episodes"] {
+            if let items = notFound.trArray(key), !items.isEmpty {
+                throw TrackerError.api("Simkl n'a pas reconnu cet animé (\(action)).")
+            }
+        }
+    }
 
     private static func ids(for remoteId: String) -> [String: Any] {
         if let numeric = Int(remoteId) {

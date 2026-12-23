@@ -19,11 +19,11 @@ struct RecommendationsService: Sendable {
         let variableName: String
         let variableType: String
         var variables: [String: Any] = [:]
-        if let anilistId = anime.anilistId {
+        if let anilistId = anime.anilistId, anilistId > 0 {
             variableName = "id"
             variableType = "Int"
             variables["id"] = anilistId
-        } else if let malId = anime.malId {
+        } else if let malId = anime.malId, malId > 0 {
             variableName = "idMal"
             variableType = "Int"
             variables["idMal"] = malId

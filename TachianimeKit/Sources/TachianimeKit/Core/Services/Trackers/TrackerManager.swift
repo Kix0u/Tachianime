@@ -15,6 +15,8 @@ final class TrackerManager: ObservableObject {
     private let oauthSession = TrackerOAuthSession()
     private let clients: [TrackerService: any TrackerClient]
     private let clientIdDefaultsPrefix = "tachianime.tracker.clientId."
+    /// Coalesces concurrent token refreshes per tracker (refresh tokens rotate or invalidate previous access tokens).
+    private var refreshTasks: [TrackerService: Task<TrackerAccount, Error>] = [:]
 
     init(database: AppDatabase, settings: AppSettings) {
         self.database = database
@@ -114,7 +116,10 @@ final class TrackerManager: ObservableObject {
                 request: request,
                 credentials: credentials
             )
-            account = try await client.fetchProfile(account: account, credentials: credentials)
+            // The token is valid even if the profile endpoint is temporarily unavailable.
+            if let profile = try? await client.fetchProfile(account: account, credentials: credentials) {
+                account = profile
+            }
             storeAccount(account, for: tracker)
             lastError = nil
             NotificationCenter.default.post(name: .tachianimeTrackersDidChange, object: nil)
@@ -135,6 +140,7 @@ final class TrackerManager: ObservableObject {
     func logout(tracker: TrackerService) {
         KeychainStore.delete(account: Self.accountKey(tracker))
         accounts[tracker] = nil
+        lastError = nil
         NotificationCenter.default.post(name: .tachianimeTrackersDidChange, object: nil)
     }
 
@@ -156,11 +162,16 @@ final class TrackerManager: ObservableObject {
         do {
             return try await client.search(query: trimmed, account: account, credentials: credentials)
         } catch let failure as TrackerAPIFailure {
-            if failure.statusCode == 401, account != nil, let refreshed = try? await refreshAccount(tracker) {
+            if failure.statusCode == 401, account != nil {
+                let refreshed = try await refreshAccount(tracker)
                 do {
                     return try await client.search(query: trimmed, account: refreshed, credentials: credentials)
                 } catch let retryFailure as TrackerAPIFailure {
                     throw mapFailure(retryFailure, tracker: tracker)
+                } catch let error as TrackerError {
+                    throw error
+                } catch {
+                    throw TrackerError.network(error.localizedDescription)
                 }
             }
             throw mapFailure(failure, tracker: tracker)
@@ -189,26 +200,33 @@ final class TrackerManager: ObservableObject {
             enabled: true
         )
         var hasRemoteEntry = false
+        var pullFailed = false
         if isAuthenticated(tracker), let client = clients[tracker] {
-            let pulled = try? await withAuthorized(tracker) { account, credentials in
-                try await client.pull(remoteId: remote.remoteId, account: account, credentials: credentials)
-            }
-            if let existing = pulled ?? nil {
-                // The entry already exists remotely: keep its status, score and dates, and never lower progress.
-                hasRemoteEntry = true
-                link.status = existing.status
-                link.score = min(max(existing.score, 0), tracker.maximumScore)
-                link.progress = max(existing.progress, localProgress)
-                link.totalEpisodes = existing.totalEpisodes ?? remote.episodes ?? link.totalEpisodes
-                link.startDate = existing.startDate ?? link.startDate
-                link.finishDate = existing.finishDate
-                link.lastSyncedAt = Date()
+            do {
+                let existing = try await withAuthorized(tracker) { account, credentials in
+                    try await client.pull(remoteId: remote.remoteId, account: account, credentials: credentials)
+                }
+                if let existing {
+                    // The entry already exists remotely: keep its status, score and dates, and never lower progress.
+                    hasRemoteEntry = true
+                    link.status = existing.status
+                    link.score = min(max(existing.score, 0), tracker.maximumScore)
+                    link.progress = max(existing.progress, localProgress)
+                    link.totalEpisodes = existing.totalEpisodes ?? remote.episodes ?? link.totalEpisodes
+                    link.startDate = existing.startDate ?? link.startDate
+                    link.finishDate = existing.finishDate
+                    link.lastSyncedAt = Date()
+                }
+            } catch {
+                // Without a successful pull we must not push defaults over an existing remote entry.
+                pullFailed = true
+                lastError = error.localizedDescription
             }
         }
         try database.saveTrackerLink(link)
         refreshLinks()
         NotificationCenter.default.post(name: .tachianimeTrackersDidChange, object: nil)
-        if isAuthenticated(tracker), !hasRemoteEntry || link.progress > 0 {
+        if isAuthenticated(tracker), !pullFailed, (!hasRemoteEntry || link.progress > 0) {
             do {
                 try await sync(link: link)
             } catch {
@@ -375,6 +393,7 @@ final class TrackerManager: ObservableObject {
     }
 
     func syncAll() async {
+        guard syncingTrackers.isEmpty else { return }
         let targets = links.filter { $0.enabled && isAuthenticated($0.tracker) }
         guard !targets.isEmpty else { return }
         syncingTrackers.formUnion(targets.map(\.tracker))
@@ -407,28 +426,36 @@ final class TrackerManager: ObservableObject {
     }
 
     private func refreshAccount(_ tracker: TrackerService) async throws -> TrackerAccount {
+        if let existing = refreshTasks[tracker] {
+            return try await existing.value
+        }
         guard let account = accounts[tracker],
               TrackerAuthSupport.nonEmpty(account.refreshToken) != nil,
               let client = clients[tracker] else {
             throw TrackerError.notAuthenticated(tracker)
         }
         let credentials = credentials(for: tracker)
-        do {
-            var refreshed = try await client.refreshToken(account: account, credentials: credentials)
-            if TrackerAuthSupport.nonEmpty(refreshed.username) == nil {
-                if let profile = try? await client.fetchProfile(account: refreshed, credentials: credentials) {
-                    refreshed = profile
+        let task = Task { @MainActor in
+            do {
+                var refreshed = try await client.refreshToken(account: account, credentials: credentials)
+                if TrackerAuthSupport.nonEmpty(refreshed.username) == nil {
+                    if let profile = try? await client.fetchProfile(account: refreshed, credentials: credentials) {
+                        refreshed = profile
+                    }
                 }
+                self.storeAccount(refreshed, for: tracker)
+                return refreshed
+            } catch let failure as TrackerAPIFailure {
+                throw self.mapFailure(failure, tracker: tracker)
+            } catch let error as TrackerError {
+                throw error
+            } catch {
+                throw TrackerError.network(error.localizedDescription)
             }
-            storeAccount(refreshed, for: tracker)
-            return refreshed
-        } catch let failure as TrackerAPIFailure {
-            throw mapFailure(failure, tracker: tracker)
-        } catch let error as TrackerError {
-            throw error
-        } catch {
-            throw TrackerError.network(error.localizedDescription)
         }
+        refreshTasks[tracker] = task
+        defer { refreshTasks[tracker] = nil }
+        return try await task.value
     }
 
     /// Runs an authenticated operation, refreshing the token once on a 401 response.
@@ -441,9 +468,7 @@ final class TrackerManager: ObservableObject {
         do {
             return try await operation(account, credentials)
         } catch let failure as TrackerAPIFailure where failure.statusCode == 401 {
-            guard let refreshed = try? await refreshAccount(tracker) else {
-                throw TrackerError.notAuthenticated(tracker)
-            }
+            let refreshed = try await refreshAccount(tracker)
             account = refreshed
             do {
                 return try await operation(account, credentials)
@@ -467,8 +492,8 @@ final class TrackerManager: ObservableObject {
         switch failure.statusCode {
         case 401:
             return .notAuthenticated(tracker)
-        case 400, 422:
-            return .api(failure.message)
+        case 429:
+            return .api("Limite de requêtes atteinte pour \(tracker.displayName). Réessayez dans quelques minutes.")
         default:
             return .api(failure.message)
         }

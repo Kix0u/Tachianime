@@ -51,7 +51,6 @@ xcodebuild \
   -destination 'generic/platform=iOS' \
   -derivedDataPath build \
   CODE_SIGN_IDENTITY="" \
-  CODE_SIGN_REQUIRED=NO \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
   build

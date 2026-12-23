@@ -85,7 +85,10 @@ final class AppDatabase: @unchecked Sendable {
 
     func deleteAnime(id: String) throws {
         try dbQueue.write { db in
+            // Merged children become standalone library entries instead of pointing to a deleted row.
+            try db.execute(sql: "UPDATE anime SET mergedInto = NULL, inLibrary = 1 WHERE mergedInto = ?", arguments: [id])
             try db.execute(sql: "DELETE FROM episode WHERE animeId = ?", arguments: [id])
+            try db.execute(sql: "DELETE FROM trackerLink WHERE animeId = ?", arguments: [id])
             try db.execute(sql: "DELETE FROM anime WHERE id = ?", arguments: [id])
         }
     }
@@ -203,6 +206,68 @@ final class AppDatabase: @unchecked Sendable {
     func deleteCategory(id: Int64) throws {
         try dbQueue.write { db in
             try Category.deleteOne(db, key: id)
+        }
+    }
+
+    // MARK: - Atomic batches
+
+    /// Saves several anime rows in a single transaction.
+    func saveAnimeBatch(_ anime: [Anime]) throws {
+        guard !anime.isEmpty else { return }
+        try dbQueue.write { db in
+            for item in anime { try item.save(db) }
+        }
+    }
+
+    /// Saves several category rows in a single transaction.
+    func saveCategories(_ categories: [Category]) throws {
+        guard !categories.isEmpty else { return }
+        try dbQueue.write { db in
+            for category in categories {
+                var value = category
+                try value.save(db)
+            }
+        }
+    }
+
+    /// Deletes a category, moves its anime to the fallback category and fixes the default flag atomically.
+    func deleteCategory(id: Int64, reassignTo fallbackId: Int64?, markFallbackDefault: Bool) throws {
+        try dbQueue.write { db in
+            if let fallbackId {
+                try db.execute(
+                    sql: "UPDATE anime SET categoryId = ? WHERE categoryId = ?",
+                    arguments: [fallbackId, id]
+                )
+            } else {
+                try db.execute(sql: "UPDATE anime SET categoryId = NULL WHERE categoryId = ?", arguments: [id])
+            }
+            try Category.deleteOne(db, key: id)
+            if markFallbackDefault, let fallbackId {
+                try db.execute(sql: "UPDATE category SET isDefault = 1 WHERE id = ?", arguments: [fallbackId])
+            }
+        }
+    }
+
+    /// Every database change required by one mass-migration step, committed atomically.
+    struct MigrationBatch: Sendable {
+        var animeToSave: [Anime]
+        var episodesToSave: [Episode]
+        var episodeIdsToDelete: [String]
+        var trackerLinkIdsToDelete: [String]
+        var trackerLinksToSave: [TrackerLink]
+    }
+
+    func applyMigration(_ batch: MigrationBatch) throws {
+        try dbQueue.write { db in
+            for item in batch.animeToSave { try item.save(db) }
+            for id in batch.episodeIdsToDelete {
+                try db.execute(sql: "DELETE FROM episode WHERE id = ?", arguments: [id])
+            }
+            for episode in batch.episodesToSave { try episode.save(db) }
+            for id in batch.trackerLinkIdsToDelete {
+                try TrackerLink.deleteOne(db, key: id)
+            }
+            for link in batch.trackerLinksToSave { try link.save(db) }
         }
     }
 

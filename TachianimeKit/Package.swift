@@ -41,7 +41,6 @@ let package = Package(
                 .linkedFramework("WebKit"),
                 .linkedFramework("JavaScriptCore"),
                 .linkedFramework("Security"),
-                .linkedFramework("BackgroundTasks"),
                 .linkedFramework("CoreImage")
             ]
         )

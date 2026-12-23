@@ -190,7 +190,7 @@ struct KitsuClient: TrackerClient {
             let body: [String: Any] = [
                 "data": [
                     "id": existingId,
-                    "type": "library-entries",
+                    "type": "libraryEntries",
                     "attributes": attributes
                 ]
             ]
@@ -198,7 +198,7 @@ struct KitsuClient: TrackerClient {
         } else {
             let body: [String: Any] = [
                 "data": [
-                    "type": "library-entries",
+                    "type": "libraryEntries",
                     "attributes": attributes,
                     "relationships": [
                         "user": ["data": ["type": "users", "id": userId]],
