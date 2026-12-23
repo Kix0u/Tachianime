@@ -3,7 +3,7 @@
 > **Étape 1 / 7 — Audit exhaustif de l'application de référence.**
 > **Référence analysée :** `_reference_anikku/` — commit `aa06a888a732f1c0c76577bda7b373771a012298` (HEAD au 23 décembre 2026).
 > **Périmètre :** `_reference_anikku/app/src/main/` — 846 fichiers Kotlin, 180 fichiers XML, 272 fichiers dans `res/`, 1 fichier AIDL, 1 asset Lua ; les ressources de localisation `i18n/` sont citées lorsqu'elles portent les libellés d'écran.
-> **Cible :** Tachianime — iOS 17.0+, SwiftUI, outillage Swift 6 (mode linguistique Swift 5), cible C11 `CDalvikVM`, dépendances SPM GRDB.swift 7, MPVKit 1.1.1, Nuke 13 (+ NukeUI), SwiftSoup 2.8+, ZIPFoundation 0.9.19+, SwiftProtobuf 1.28+, Kanna 6, Alamofire 5.10.2, CryptoSwift 1.8+, UIImageColors 2, KeychainAccess 4.2+ ; KSPlayer 5.6.2 déclaré dans `project.yml` (non lié : xcframework sans tranche ios-arm64) et SwiftyTorrent non déclaré (dépôt introuvable, sans `Package.swift`).
+> **Cible :** Tachianime — iOS 17.0+, SwiftUI, outillage Swift 6 (mode linguistique Swift 5), cible C11 `CDalvikVM`, dépendances SPM GRDB.swift 7, MPVKit 1.1.1, Nuke 13 (+ NukeUI), SwiftSoup 2.8+, ZIPFoundation 0.9.19+, SwiftProtobuf 1.28+, Kanna 6, Alamofire 5.10.2, CryptoSwift 1.8+, UIImageColors 2, KeychainAccess 4.2+ ; KSPlayer non déclaré (xcframework sans tranche ios-arm64 et cibles FFmpeg en collision avec MPVKit) et SwiftyTorrent non déclaré (dépôt introuvable, sans `Package.swift`).
 > **Volume :** 1067 éléments inventoriés dans 11 sections — ✅ 232 · 🟡 304 · ⬜ 520 · — 11.
 > **Date de l'audit :** 23 décembre 2026.
 >
@@ -1876,7 +1876,7 @@ Dans la référence, **aucun écran de lecture manga ni aucun sous-menu de lectu
 ## Contrôles effectués pour l'étape 2
 
 - [x] Dépendances SPM déclarées dans `project.yml` (liées à la cible `Tachianime`) et dans `TachianimeKit/Package.swift` : GRDB, SwiftProtobuf, ZIPFoundation, SwiftSoup, Kanna, Alamofire 5.10.2, CryptoSwift, Nuke/NukeUI, UIImageColors, KeychainAccess ; noms de produits vérifiés dans chaque `Package.swift` officiel.
-- [x] KSPlayer 5.6.2 déclaré dans `project.yml` (résolu, non lié : xcframework sans tranche ios-arm64) ; SwiftyTorrent non déclaré (dépôt introuvable, sans `Package.swift`) — écarts documentés dans l'en-tête de `project.yml` et dans le résumé de l'étape 2.
+- [x] KSPlayer non déclaré (xcframework sans tranche ios-arm64 ; sa dépendance FFmpegKit déclare les mêmes cibles binaires que MPVKit, ce qui bloque la résolution SPM) ; SwiftyTorrent non déclaré (dépôt introuvable, sans `Package.swift`) — écarts documentés dans l'en-tête de `project.yml` et dans le résumé de l'étape 2.
 - [x] Schéma GRDB normalisé : 10 tables (`animes`, `episodes`, `categories`, `animes_categories`, `history`, `tracks`, `extension_repos`, `installed_extensions`, `merged_animes`, `saved_searches`), index, migrations séquentielles `library_v1_schema` / `library_v2_indexes` / `library_v3_seed`, catégorie « Par défaut » (id 1, flags 1).
 - [x] Repositories réactifs (`AnimeRepository`, `EpisodeRepository`, `CategoryRepository`, `UpdatesRepository`) fondés sur `ValueObservation` (notifications MainActor) et projection `LibraryProjection.sync` appelée depuis `LibraryStore.reload()`.
 - [x] Écran Bibliothèque : 4 modes (grille compacte, grille confortable, grille sans couverture, liste), onglets de catégories + pager horizontal, recherche instantanée, feuille Filtres/Tri/Affichage persistée (`@AppStorage`), sélection multiple et barre d'actions (catégorie, vu/non vu, télécharger, fusionner, migrer, supprimer), colonnes portrait/paysage et 8 badges.

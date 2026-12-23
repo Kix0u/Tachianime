@@ -9,11 +9,11 @@
 # MPVKit (exact 1.1.1) stays declared in TachianimeKit/Package.swift only.
 #
 # Notes on two packages of the requested set:
-#   - KSPlayer (kingslay/KSPlayer) is declared below and resolved, but NOT linked to any target:
-#     tags 5.6.2/main ship Sources/KSPlayer.xcframework with only tvos-arm64, macos-arm64_x86_64 and
-#     ios-arm64_x86_64-simulator slices (no ios-arm64 device slice), which breaks the iphoneos
-#     Release build; tag 2.3.4 builds from source and pulls kingslay/FFmpegKit binaries that
-#     collide with the FFmpeg libraries already bundled by MPVKit 1.1.1.
+#   - KSPlayer (kingslay/KSPlayer) is not declared: tags 5.6.2/main ship Sources/KSPlayer.xcframework
+#     without an ios-arm64 device slice, and they depend on kingslay/FFmpegKit whose binary targets
+#     (Libavcodec, Libavdevice, Libavfilter, ...) have the same names as MPVKit 1.1.1's targets,
+#     which makes SwiftPM resolution fail ("multiple similar targets ... appear in package
+#     'mpvkit' and 'ffmpegkit'"). KSPlayer was never linked to a target; the app uses MPVKit.
 #   - SwiftyTorrent (XITRIX/SwiftyTorrent) is not declared: the repository URL returns HTTP 404
 #     (no longer exists) and has no Package.swift, so there is no official SPM product to link.
 name: Tachianime
@@ -47,10 +47,6 @@ packages:
   GRDB:
     url: https://github.com/groue/GRDB.swift.git
     from: 7.0.0
-  # Declared and resolved only: see the XCFramework slice note in the header.
-  KSPlayer:
-    url: https://github.com/kingslay/KSPlayer.git
-    exactVersion: 5.6.2
   SwiftProtobuf:
     url: https://github.com/apple/swift-protobuf.git
     from: 1.28.0
