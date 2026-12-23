@@ -49,6 +49,17 @@ jobs:
           set -euo pipefail
           xcodegen generate 2>&1 | tee generate.log
 
+      - name: Cache Swift Package Manager
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ~/Library/Developer/Xcode/DerivedData/**/SourcePackages
+            .build/SourcePackages
+          key: ${{ runner.os }}-spm-${{ hashFiles('project.yml', '**/Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
+
       - name: List Xcode project
         run: |
           set -o pipefail
@@ -72,17 +83,6 @@ jobs:
                   msg = msg.replace('%', '%25').replace('\r', ' ')
                   print('::error title=Project setup diagnostics::' + msg)
           PY
-
-      - name: Cache Swift Package Manager
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            ~/Library/Developer/Xcode/DerivedData/**/SourcePackages
-            .build/SourcePackages
-          key: ${{ runner.os }}-spm-${{ hashFiles('project.yml', '**/Package.resolved') }}
-          restore-keys: |
-            ${{ runner.os }}-spm-
 
       - name: Resolve Swift Package dependencies
         run: |
