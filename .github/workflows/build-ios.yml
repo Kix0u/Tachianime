@@ -17,8 +17,8 @@ permissions:
 jobs:
   build:
     name: Build unsigned IPA
-    runs-on: macos-latest
-    timeout-minutes: 120
+    runs-on: macos-15
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -52,7 +52,9 @@ jobs:
       - name: List Xcode project
         run: |
           set -o pipefail
-          xcodebuild -project Tachianime.xcodeproj -list 2>&1 | tee list.log
+          xcodebuild -project Tachianime.xcodeproj \
+            -clonedSourcePackagesDirPath .build/SourcePackages \
+            -list 2>&1 | tee list.log
 
       - name: Publish project setup diagnostics
         if: failure()
@@ -71,10 +73,24 @@ jobs:
                   print('::error title=Project setup diagnostics::' + msg)
           PY
 
+      - name: Cache Swift Package Manager
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ~/Library/Developer/Xcode/DerivedData/**/SourcePackages
+            .build/SourcePackages
+          key: ${{ runner.os }}-spm-${{ hashFiles('project.yml', '**/Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
+
       - name: Resolve Swift Package dependencies
         run: |
           set -o pipefail
-          xcodebuild -project Tachianime.xcodeproj -scheme Tachianime -resolvePackageDependencies 2>&1 | tee resolve.log
+          xcodebuild -project Tachianime.xcodeproj \
+            -scheme Tachianime \
+            -clonedSourcePackagesDirPath .build/SourcePackages \
+            -resolvePackageDependencies 2>&1 | tee resolve.log
 
       - name: Build app (Release, iphoneos, unsigned)
         run: |
@@ -85,6 +101,7 @@ jobs:
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
+            -clonedSourcePackagesDirPath .build/SourcePackages \
             -derivedDataPath build \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_ALLOWED=NO \

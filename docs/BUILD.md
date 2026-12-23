@@ -125,7 +125,7 @@ Le workflow `.github/workflows/build-ios.yml` s'exécute :
 9. Empaquetage : `Payload/Tachianime.app` → `Tachianime-unsigned.ipa`, avec contrôle du binaire et de l'`Info.plist`.
 10. Publication de l'artefact **`Tachianime-unsigned-ipa`** (fichier `Tachianime-unsigned.ipa`, conservé 30 jours).
 
-Le job s'exécute sur `macos-latest` et utilise le SDK iPhoneOS le plus récent installé avec Xcode. Les blocs `#available(iOS 26.0, *)` sont compilés dès que le SDK le permet ; sinon le code reste compilable car ils sont optionnels à l'exécution, mais le SDK doit au minimum être iOS 17.
+Le job s'exécute sur `macos-15` et utilise le SDK iPhoneOS le plus récent installé avec Xcode. Les blocs `#available(iOS 26.0, *)` sont compilés dès que le SDK le permet ; sinon le code reste compilable car ils sont optionnels à l'exécution, mais le SDK doit au minimum être iOS 17.
 
 ### 4.2 Récupérer l'IPA
 
@@ -189,7 +189,7 @@ SideStore et AltStore gèrent le renouvellement automatique pendant que l'appare
 | --- | --- |
 | `xcodebuild: error: The project ... does not contain a scheme named "Tachianime"` | Relancer `xcodegen generate` : le schéma partagé est défini dans `project.yml`. |
 | Résolution SPM très lente ou interrompue | MPVKit télécharge de nombreux xcframeworks. Relancer `xcodebuild -resolvePackageDependencies` ; vérifier l'espace disque (plusieurs Go pour `build/`). |
-| Erreur de compilation sur `glassEffect` ou `tabBarMinimizeBehavior` | Ces API sont gardées par `#available(iOS 26.0, *)` ; erreur possible si le SDK installé est antérieur à iOS 26 pour `if #available(iOS 26.0, *)` (Xcode 16 accepte la syntaxe mais pas les symboles). Utiliser Xcode 26 ou plus récent sur `macos-latest`. |
+| Erreur de compilation sur `glassEffect` ou `tabBarMinimizeBehavior` | Ces API sont gardées par `#available(iOS 26.0, *)` ; erreur possible si le SDK installé est antérieur à iOS 26 pour `if #available(iOS 26.0, *)` (Xcode 16 accepte la syntaxe mais pas les symboles). Utiliser Xcode 26 ou plus récent sur `macos-15`. |
 | Échec de signature dans SideStore / AltStore | L'IPA est volontairement non signé ; vérifier le compte Apple, l'espace disponible (au moins 3 identifiants d'app gratuits) et la connexion au serveur de jumelage / AltServer. |
 | Téléchargements en attente | Vérifier la connexion réseau ; si « Wi-Fi uniquement » est activé, se connecter à un réseau Wi-Fi. |
 | Téléchargements qui ne se terminent pas après un passage en arrière-plan | Vérifier que l'adaptateur `TachianimeAppDelegate` est bien branché dans l'application (voir `docs/ARCHITECTURE.md`, section Sécurité et limites). |

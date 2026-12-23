@@ -350,7 +350,7 @@ MassMigrationView → LibraryStore.migrationCandidates(from:to:)
 - **MPVKit** : le produit `MPVKit` est distribué sous LGPL v3 et embarque libmpv, FFmpeg et libass. Toute redistribution de l'application doit respecter cette licence (voir la documentation de la dépendance). Le produit `MPVKit-GPL` n'est pas utilisé.
 - **iCloud** : l'écriture directe dans le conteneur ubiquity nécessite un entitlement iCloud et une signature avec un compte développeur. L'IPA non signé ne l'inclut pas ; l'export via la feuille de partage vers iCloud Drive reste fonctionnel.
 - **Sessions d'arrière-plan** : `TachianimeAppDelegate` est branché dans la coquille via `@UIApplicationDelegateAdaptor(TachianimeAppDelegate.self)` dans `Tachianime/TachianimeApp.swift` ; il enregistre les gestionnaires de fin d'événements de session pour que le système les transmette au réveil.
-- **Vérification** : le dépôt est compilé par le workflow GitHub Actions (`macos-latest`, SDK iPhoneOS, Release, sans signature). Les tests sur appareil restent nécessaires pour valider le rendu MPV, le PiP, AirPlay, les défis WebView et les flux OAuth réels.
+- **Vérification** : le dépôt est compilé par le workflow GitHub Actions (`macos-15`, SDK iPhoneOS, Release, sans signature). Les tests sur appareil restent nécessaires pour valider le rendu MPV, le PiP, AirPlay, les défis WebView et les flux OAuth réels.
 
 ## 12. Reproductibilité
 

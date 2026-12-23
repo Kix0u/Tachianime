@@ -154,7 +154,10 @@ REQUIRED_PATHS = [
 ]
 
 WORKFLOW_TOKENS = [
-    "macos-latest",
+    "macos-15",
+    "timeout-minutes: 45",
+    "actions/cache@v4",
+    "-clonedSourcePackagesDirPath .build/SourcePackages",
     "workflow_dispatch",
     "pull_request",
     "branches: [main]",
