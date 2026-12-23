@@ -6,7 +6,8 @@ Checks:
   2. Valid JSON files.
   3. JavaScript syntax (node --check).
   4. Unfinished markers (TODO, FIXME, "not implemented", "unimplemented") in Swift / JS.
-  5. Duplicate top-level Swift type declarations (non-private, across the module).
+  5. Duplicate top-level Swift type declarations (non-private, across the module) and duplicate
+     Swift file names inside one target (Xcode *.stringsdata output collision).
   6. Balanced delimiters in Swift files (comments and string literals ignored).
   7. Required paths and repository layout.
   8. CI workflow and XcodeGen contract tokens.
@@ -102,14 +103,14 @@ REQUIRED_PATHS = [
     "TachianimeKit/Sources/TachianimeKit/Core/Player/AVPlayerEngine.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/Player/MPVPlayerEngine.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/Player/AniSkipService.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Services/Trackers/TrackerManager.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Services/Downloads/DownloadManager.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Services/Downloads/HLSDownloader.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Services/Backup/BackupService.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Trackers/TrackerManager.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Downloads/DownloadManager.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Downloads/HLSDownloader.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Backup/BackupService.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/DesignSystem/DesignSystem.swift",
     "TachianimeKit/Sources/TachianimeKit/Features/Library/LibraryView.swift",
     "TachianimeKit/Sources/TachianimeKit/Features/Details/AnimeDetailView.swift",
-    "TachianimeKit/Sources/TachianimeKit/Features/Player/PlayerScreen.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/PlayerUI/PlayerScreen.swift",
     "TachianimeKit/Sources/TachianimeKit/Features/Browse/BrowseHomeView.swift",
     "TachianimeKit/Sources/TachianimeKit/Features/Browse/BrowsePreferences.swift",
     "TachianimeKit/Sources/TachianimeKit/Features/Browse/BrowseResultsComponents.swift",
@@ -556,6 +557,18 @@ def main():
         if len(visible) >= 2:
             where = ", ".join("%s:%d" % (entry[0], entry[2]) for entry in visible)
             fail("swift", "type de premier niveau dupliqué « %s » : %s" % (name, where))
+
+    # Xcode derives one *.stringsdata per source file from its base name: two Swift files with the
+    # same name in one target fail the build with "Multiple commands produce ... .stringsdata".
+    for target_root in ("TachianimeKit/Sources/TachianimeKit", "TachianimeKit/Sources/CDalvikVM", "Tachianime"):
+        by_name = {}
+        for rel_path in rel_files:
+            if rel_path.startswith(target_root + "/") and rel_path.lower().endswith(".swift"):
+                key = os.path.basename(rel_path).lower()
+                by_name.setdefault(key, []).append(rel_path)
+        for name, paths in sorted(by_name.items()):
+            if len(paths) > 1:
+                fail("swift", "nom de fichier Swift dupliqué dans la cible « %s » : %s" % (name, ", ".join(sorted(paths))))
 
     # 7. Required paths -----------------------------------------------------
     path_set = set(rel_files)
