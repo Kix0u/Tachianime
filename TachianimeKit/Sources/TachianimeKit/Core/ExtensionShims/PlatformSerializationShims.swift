@@ -957,12 +957,12 @@ private func kotlinxEncodeValue(_ vm: DalvikVM, strategyRef: UInt32, value: DVVa
 
 func platformKotlinxDecode(vm: DalvikVM, strategyRef: UInt32, jsonText: String) throws -> DVValue {
     let json = try parseJSONText(jsonText)
-    return try kotlinxDecodeValue(vm: vm, strategyRef: strategyRef, json: json)
+    return try kotlinxDecodeValue(vm, strategyRef: strategyRef, json: json)
 }
 
 func platformKotlinxDecodeElement(vm: DalvikVM, strategyRef: UInt32, elementRef: UInt32) throws -> DVValue {
     let json = jsonElementState(vm, elementRef)?.value ?? .null
-    return try kotlinxDecodeValue(vm: vm, strategyRef: strategyRef, json: json)
+    return try kotlinxDecodeValue(vm, strategyRef: strategyRef, json: json)
 }
 
 private func kotlinxDecodeElementScalar(_ vm: DalvikVM, state: PlatformKotlinxDecoderState, descriptor: PlatformSerialDescriptorState?, args: [DVValue], kind: String) -> DVValue {

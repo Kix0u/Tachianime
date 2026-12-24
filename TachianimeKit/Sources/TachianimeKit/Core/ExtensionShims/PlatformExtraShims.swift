@@ -168,7 +168,7 @@ private func platformReadLine(_ vm: DalvikVM, _ ref: UInt32) -> String? {
     return nil
 }
 
-private func platformExtraDivert(_ vm: DalvikVM, classDesc: String, method: String, receiver: UInt32, args: [DVValue], signature: String) -> DVValue? {
+private func platformExtraDivert(_ vm: DalvikVM, classDesc: String, method: String, receiver: UInt32, args: [DVValue], signature: String) throws -> DVValue? {
     if classDesc.contains("StringTokenizer") {
         if method == "<init>" {
             let raw = platformExtraString(vm, args, 0) ?? ""
@@ -754,7 +754,7 @@ func installPlatformExtraShims(registry: DalvikShimRegistry) {
         "Ljava/text/ParsePosition;"
     ]
     let handler: DalvikShimHandler = { vm, classDesc, method, signature, receiver, args in
-        if let handled = platformExtraDivert(vm, classDesc: classDesc, method: method, receiver: receiver, args: args, signature: signature) {
+        if let handled = try platformExtraDivert(vm, classDesc: classDesc, method: method, receiver: receiver, args: args, signature: signature) {
             return handled
         }
         throw DalvikError.methodNotFound("\(classDesc)->\(method)\(signature)")
