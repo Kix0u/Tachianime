@@ -88,22 +88,19 @@ unzip -l Tachianime-unsigned.ipa | head
 python3 tools/validate_repo.py
 ```
 
-Le script contrôle l'identité du projet (aucune référence à d'autres applications ; une seule URL de référence technique est autorisée dans `docs/ARCHITECTURE.md`), la validité des JSON, l'absence de marqueurs `TODO` / `FIXME` / `not implemented`, les doublons de types Swift de premier niveau, l'équilibre des délimiteurs, la présence des fichiers requis (parseur DEX, VM, shims natifs, `Core/DalvikVM`, `Features/Browse`, auto-tests C) et les jetons de `project.yml`, `Package.swift` et du workflow. La section « moteur natif pur » vérifie aussi qu'aucun dépôt `index.min.json`, script JavaScript ou moteur JavaScriptCore n'est embarqué dans le paquet, que tous les shims sont enregistrés dans `installPlatformShims` et que la feuille WebView interactive est attachée dans `TachianimeRootView`. Il renvoie un code de sortie non nul en cas d'écart.
+Le script contrôle l'identité du projet (aucune référence à d'autres applications ; une seule URL de référence technique est autorisée dans `docs/ARCHITECTURE.md`), la validité des JSON, l'absence de marqueurs `TODO` / `FIXME` / `not implemented`, les doublons de types Swift de premier niveau, l'équilibre des délimiteurs, la présence des fichiers requis (parseur DEX, traducteur `DexToClass`, stubs `NativeStubs`, backend `JvmBackend`, `Vendor/bjvm`, script de runtime, shims natifs, `Core/DalvikVM`, `Features/Browse`, auto-tests) et les jetons de `project.yml`, `Package.swift` et du workflow. La section « moteur natif pur » vérifie aussi qu'aucun dépôt `index.min.json`, script JavaScript ou moteur JavaScriptCore n'est embarqué dans le paquet, que tous les shims sont enregistrés dans `installPlatformShims` et que la feuille WebView interactive est attachée dans `TachianimeRootView`. Il renvoie un code de sortie non nul en cas d'écart.
 
-### 3.5 Auto-test du moteur Dalvik (C11)
+### 3.5 Auto-tests du moteur d'extensions (runtime, bjvm, traduction, backend)
 
-Sans Xcode ni simulateur, le moteur C11 se compile et s'auto-teste avec un simple compilateur C11 :
+Sans Xcode ni simulateur, le moteur se compile et s'auto-teste avec un compilateur C (C11 + extensions C23 pour bjvm), Python 3 et les JAR runtime :
 
 ```bash
-python3 tools/dalvik_selftest/make_fixture.py /tmp/tachianime-dex-fixture.dex
-cc -std=c11 -O2 -Wall -Wextra -Werror -I TachianimeKit/Sources/CDalvikVM/include \
-  tools/dalvik_selftest/selftest.c \
-  TachianimeKit/Sources/CDalvikVM/DexParser.c \
-  TachianimeKit/Sources/CDalvikVM/DalvikVM.c \
-  TachianimeKit/Sources/CDalvikVM/DalvikInterpreter.c \
-  -lm -o /tmp/tachianime-dalvik-selftest
-/tmp/tachianime-dalvik-selftest /tmp/tachianime-dex-fixture.dex
+bash scripts/fetch_jvm_runtime.sh          # télécharge les JAR officiels dans Resources/JvmRuntime
+bash tools/bjvm_selftest/build_and_run.sh  # compile Vendor/bjvm + pont et exécute Java/Kotlin réels
+bash tools/dex_to_class_selftest/run_selftest.sh  # traduction DEX → .class/JAR + exécution sur bjvm
+bash tools/jvm_backend_selftest/run_selftest.sh   # API dv_* complète sur bjvm + shims natifs
 
+python3 tools/dalvik_selftest/make_fixture.py /tmp/tachianime-dex-fixture.dex
 cc -std=c11 -O2 -Wall -Wextra -Werror \
   -I TachianimeKit/Sources/CDalvikVM/include \
   -I TachianimeKit/Sources/CDalvikVM \
@@ -113,7 +110,10 @@ cc -std=c11 -O2 -Wall -Wextra -Werror \
 /tmp/tachianime-dex-parser-selftest /tmp/tachianime-dex-fixture.dex
 ```
 
-Le premier programme vérifie l'analyse du DEX et l'exécution d'opcodes (arithmétique, récursion, callback natif, tableaux, `try`/`catch`, chaînes, champs, instanciation, méthode inconnue) puis affiche `PASS`. Le second (`parser_selftest.c`) vérifie le parseur binaire : en-tête, tables, `encoded_array`, `code_item`, ULEB128/SLEB128 et rejet des buffers tronqués. Ils peuvent être compilés avec `-fsanitize=address,undefined` pour un contrôle mémoire renforcé.
+- `tools/bjvm_selftest/build_and_run.sh` compile l'interpréteur bjvm (sans JIT), le pont `tjvm_bridge.c` et le probe, puis exécute des classes Java et Kotlin réelles sur `jdk23.jar` et `kotlin-stdlib`.
+- `tools/dex_to_class_selftest` vérifie la traduction `DexToClass` (structure des classfiles, ZIP/JAR, tables, exceptions, opcodes) puis exécute les classes traduites sur bjvm (`run_translated.c`).
+- `tools/jvm_backend_selftest` exécute l'auto-test historique de l'API `CDalvikVM` (`tools/dalvik_selftest/selftest.c`) contre `JvmBackend` + `NativeStubs` + `DexToClass` + bjvm : arithmétique, récursion, tableaux, `try`/`catch`, champs, héritage, lambdas, interfaces, covariance et callbacks natifs ; il affiche `PASS`.
+- `parser_selftest.c` vérifie le parseur binaire DEX : en-tête, tables, `encoded_array`, `code_item`, ULEB128/SLEB128 et rejet des buffers tronqués.
 
 ### 3.6 Test de fumée sur extensions réelles
 
@@ -123,7 +123,7 @@ Le moteur C11 peut être exercé sur de vrais APK d'extensions (accès réseau e
 python3 tools/apk_e2e/real_apk_e2e.py
 ```
 
-Le script télécharge deux extensions depuis un index public dans un dossier de travail temporaire, extrait leurs `classes*.dex`, compile `tools/apk_e2e/real_apk_smoke.c` puis charge, instancie et interroge chaque source (métadonnées, `getFilterList()`, requête populaire `getPopularAnime(Int, Continuation)`). Les options `--work-dir`, `--dex-dir`, `--offline`, `--skip-fetch` et `--verbose` permettent de réutiliser un cache local. Les APK ne sont jamais versionnés.
+Le script télécharge deux extensions depuis un index public dans un dossier de travail temporaire, extrait leurs `classes*.dex`, compile `tools/apk_e2e/real_apk_smoke.c` avec les sources du moteur (`DexParser`, `DexToClass`, `NativeStubs`, `JvmBackend`) et les objets bjvm déjà construits par `tools/bjvm_selftest/build_and_run.sh`, puis charge, instancie et interroge chaque source (métadonnées, `getFilterList()`, requête populaire `getPopularAnime(Int, Continuation)`). Les options `--work-dir`, `--dex-dir`, `--offline`, `--skip-fetch` et `--verbose` permettent de réutiliser un cache local. Les APK ne sont jamais versionnés.
 
 ## 4. Compilation automatique : GitHub Actions
 
@@ -136,16 +136,17 @@ Le workflow `.github/workflows/build-ios.yml` s'exécute :
 ### 4.1 Étapes du workflow
 
 1. `actions/checkout@v5`.
-2. Auto-tests C11 : génération de la fixture DEX (`tools/dalvik_selftest/make_fixture.py`), compilation et exécution de `selftest.c` (moteur : `DexParser.c`, `DalvikVM.c`, `DalvikInterpreter.c`) puis de `parser_selftest.c` (parseur DEX seul), avec `-Wall -Wextra -Werror`. Un échec arrête le job avant la compilation Xcode.
-3. Test de fumée sur extensions réelles : `python3 tools/apk_e2e/real_apk_e2e.py` (téléchargement de deux APK depuis l'index public, chargement des DEX, constructeur de source, `getFilterList()` et requête populaire). Un échec arrête le job.
-4. Sélection du Xcode stable le plus récent installé (`/Applications/Xcode*.app`, hors bêta), affichage des versions (`xcodebuild -version`, `swift --version`, SDK disponibles) et contrôle que le SDK iPhoneOS est au moins iOS 26.
-5. `brew install xcodegen`.
-6. `xcodegen generate` puis `xcodebuild -list` (vérifie la présence du schéma `Tachianime`).
-7. `xcodebuild -project Tachianime.xcodeproj -scheme Tachianime -resolvePackageDependencies`.
-8. Compilation `Release`, SDK `iphoneos`, destination `generic/platform=iOS`, avec `ARCHS=arm64`, `ONLY_ACTIVE_ARCH=NO`, `CODE_SIGN_IDENTITY=""`, `CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, `-derivedDataPath build`.
-9. En cas d'échec : publication des diagnostics du compilateur sous forme d'annotations (`::error`) et de l'extrait de journal dans le résumé du job, puis envoi des journaux `build.log` / `resolve.log` dans l'artefact `build-logs` (conservé 7 jours).
-10. Empaquetage : `Payload/Tachianime.app` → `Tachianime-unsigned.ipa`, avec contrôle du binaire et de l'`Info.plist`.
-11. Publication de l'artefact **`Tachianime-unsigned-ipa`** (fichier `Tachianime-unsigned.ipa`, conservé 30 jours).
+2. Téléchargement vérifié du runtime JVM : `bash scripts/fetch_jvm_runtime.sh` puis `--verify-only` (`jdk23.jar`, `kotlin-stdlib`, `kotlin-stdlib-jdk8`, `kotlinx-serialization-core/json`, `kotlinx-coroutines-core` dans `Resources/JvmRuntime`).
+3. Auto-tests du moteur : `tools/bjvm_selftest/build_and_run.sh`, `tools/dex_to_class_selftest/run_selftest.sh`, `tools/jvm_backend_selftest/run_selftest.sh`, puis `parser_selftest.c` (parseur DEX seul) avec `-Wall -Wextra -Werror`. Un échec arrête le job avant la compilation Xcode.
+4. Test de fumée sur extensions réelles : `python3 tools/apk_e2e/real_apk_e2e.py` (téléchargement de deux APK depuis l'index public, chargement des DEX, constructeur de source, `getFilterList()` et requête populaire). Un échec arrête le job.
+5. Sélection du Xcode stable le plus récent installé (`/Applications/Xcode*.app`, hors bêta), affichage des versions (`xcodebuild -version`, `swift --version`, SDK disponibles) et contrôle que le SDK iPhoneOS est au moins iOS 26.
+6. `brew install xcodegen`.
+7. `xcodegen generate` puis `xcodebuild -list` (vérifie la présence du schéma `Tachianime`).
+8. `xcodebuild -project Tachianime.xcodeproj -scheme Tachianime -resolvePackageDependencies`.
+9. Compilation `Release`, SDK `iphoneos`, destination `generic/platform=iOS`, avec `ARCHS=arm64`, `ONLY_ACTIVE_ARCH=NO`, `CODE_SIGN_IDENTITY=""`, `CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, `-derivedDataPath build`.
+10. En cas d'échec : publication des diagnostics du compilateur sous forme d'annotations (`::error`) et de l'extrait de journal dans le résumé du job, puis envoi des journaux `build.log` / `resolve.log` dans l'artefact `build-logs` (conservé 7 jours).
+11. Empaquetage : `Payload/Tachianime.app` → `Tachianime-unsigned.ipa`, avec contrôle du binaire, de l'`Info.plist` et des JAR embarqués dans `JvmRuntime/`.
+12. Publication de l'artefact **`Tachianime-unsigned-ipa`** (fichier `Tachianime-unsigned.ipa`, conservé 30 jours).
 
 Le job s'exécute sur `macos-15` et sélectionne le Xcode stable le plus récent installé par l'image du runner. Le SDK iPhoneOS doit être au moins iOS 26 : les blocs `#available(iOS 26.0, *)` référencent des symboles (`glassEffect`, `tabBarMinimizeBehavior`) qui n'existent que dans ce SDK, même s'ils ne s'exécutent que sur iOS 26. Si l'image ne fournit pas Xcode 26, l'étape « Toolchain versions » échoue avec un message explicite.
 

@@ -150,6 +150,9 @@ final class DalvikVM: @unchecked Sendable {
     private var nativeObjects: [UInt32: AnyObject] = [:]
 
     init(registry: DalvikShimRegistry = DalvikShimRegistry()) throws {
+        guard let runtimeDirectory = DexToClassConverter.runtimeDirectory() else {
+            throw DalvikError.runtime("Runtime JVM embarqué introuvable (jdk23.jar).")
+        }
         self.registry = registry
         var config = dv_vm_config(
             ctx: Unmanaged.passUnretained(registry).toOpaque(),
@@ -164,6 +167,7 @@ final class DalvikVM: @unchecked Sendable {
             throw DalvikError.runtime(Self.errorMessage(errorBuffer))
         }
         self.handle = created
+        _ = runtimeDirectory.path.withCString { dv_vm_set_runtime_dir(self.handle, $0) }
         registry.attach(vm: self)
         for descriptor in registry.registeredClassNames {
             registerNativeDescriptor(descriptor)
@@ -191,6 +195,11 @@ final class DalvikVM: @unchecked Sendable {
         _ = descriptor.withCString { value in
             dv_vm_register_native_class(handle, value, dalvikNativeTrampoline, context)
         }
+    }
+
+    /// Uses the JAR translated at installation time as the JVM class source.
+    func setCachedJar(_ path: String) {
+        path.withCString { dv_vm_set_cached_jar(handle, $0) }
     }
 
     // MARK: DEX loading

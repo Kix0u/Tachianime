@@ -4,10 +4,12 @@
 #
 # Native extension engine and Explorer UI (Étape 3) — inclus automatiquement via le paquet local
 # TachianimeKit (cible TachianimeKit, qui dépend de CDalvikVM) ; aucun fichier n'est listé un par un :
-#   - C11               : TachianimeKit/Sources/CDalvikVM/{DexParser.h,DexParser.c,DalvikVM.c,DalvikInterpreter.c,include/CDalvikVM.h}
-#   - Core/DalvikVM     : TachianimeKit/Sources/TachianimeKit/Core/DalvikVM/*.swift (ApkExtractor, DalvikSession, …)
+#   - C11               : TachianimeKit/Sources/CDalvikVM/{DexParser.h,DexParser.c,DexToClass.h,DexToClass.c,NativeStubs.h,NativeStubs.c,JvmBackend.h,JvmBackend.c,include/CDalvikVM.h}
+#   - Core/DalvikVM     : TachianimeKit/Sources/TachianimeKit/Core/DalvikVM/*.swift (ApkExtractor, DalvikSession, DexToClassConverter, …)
 #   - Core/ExtensionShims : TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/*.swift (shims natifs, WebView, préférences)
 #   - Features/Browse   : TachianimeKit/Sources/TachianimeKit/Features/Browse/*.swift (Explorer, catalogue, filtres, recherche, feed)
+#   - Vendor/bjvm       : VM JVM C (interpréteur pur, sans JIT) compilée dans la bibliothèque statique BjvmEngine
+#   - Resources/JvmRuntime : jdk23.jar et JAR officiels Kotlin/Kotlinx (téléchargés au build par scripts/fetch_jvm_runtime.sh)
 #
 # SPM dependencies are declared here (linked to the Tachianime app target) and, with identical
 # version requirements, in TachianimeKit/Package.swift so the module code can import them:
@@ -114,12 +116,42 @@ schemes:
       config: Release
 
 targets:
+  BjvmEngine:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: Vendor/bjvm/vm
+        excludes:
+          - wasm
+      - path: Vendor/bjvm/vm/wasm
+      - path: Vendor/bjvm/natives/share
+      - path: Vendor/bjvm/vendor/stb_ds.c
+      - path: Vendor/bjvm/bridge/tjvm_bridge.c
+    settings:
+      base:
+        GCC_C_LANGUAGE_STANDARD: gnu2x
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/Vendor/bjvm/vm"
+          - "$(SRCROOT)/Vendor/bjvm/vm/wasm"
+          - "$(SRCROOT)/Vendor/bjvm/vendor"
+          - "$(SRCROOT)/Vendor/bjvm/bridge"
+        OTHER_CFLAGS:
+          - "$(inherited)"
+          - "-w"
+    dependencies:
+      - sdk: libz.tbd
+
   Tachianime:
     type: application
     platform: iOS
     sources:
       - path: Tachianime
+      - path: Resources/JvmRuntime
+        type: folder
+        buildPhase: resources
     dependencies:
+      - target: BjvmEngine
       - package: TachianimeKit
         product: TachianimeKit
       - package: GRDB

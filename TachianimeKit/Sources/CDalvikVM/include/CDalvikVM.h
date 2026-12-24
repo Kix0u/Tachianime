@@ -214,6 +214,15 @@ DV_API int dv_vm_register_native_class(dv_vm *vm, const char *class_desc,
                                        dv_native_handler handler, void *ctx);
 DV_API void dv_vm_set_default_handler(dv_vm *vm, dv_native_handler handler, void *ctx);
 
+/* Embedded JVM runtime directory (jdk23.jar and Kotlin runtime JARs). */
+DV_API int dv_vm_set_runtime_dir(dv_vm *vm, const char *directory);
+
+/* Per-extension JAR produced once at installation by the DEX translator. */
+DV_API void dv_vm_set_cached_jar(dv_vm *vm, const char *jar_path);
+DV_API int dv_dex_to_jar_cache(const uint8_t *const *dex_images, const size_t *dex_sizes,
+                               size_t dex_count, const char *jar_path, char *err,
+                               size_t err_len);
+
 /* Instantiates a class and runs its no-argument constructor when one exists. */
 DV_API int dv_vm_new_instance(dv_vm *vm, const char *class_desc, uint32_t *out_ref,
                               char *err, size_t err_len);

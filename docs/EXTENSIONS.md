@@ -9,12 +9,12 @@ Tachianime exécute **directement les archives APK** publiées dans les dépôts
 ```
 URL de dépôt → index.min.json (cache SQLite + repli hors ligne)
   → téléchargement APK → extraction ZIP des classes.dex / classesN.dex, i18n et icône
-  → analyse DEX → VM Dalvik C11 → shims natifs iOS
+  → analyse DEX → traduction DEX→.class (cache JAR par extension) → VM JVM bjvm → stubs natifs → shims iOS
   → sources, filtres, préférences → épisodes et flux vidéo → lecteur (KSPlayer / AVPlayer)
 ```
 
 - **Démarrage vierge** : aucun dépôt ni extension n'est pré-enregistré dans l'application. L'utilisateur ajoute ses propres URLs de dépôts dans **Explorer → Extensions → Dépôts**.
-- **100 % local** : le bytecode Dalvik (`.dex`) est interprété sur l'appareil par `TachianimeKit/Sources/CDalvikVM` (C11) et les API Android/Java/Kotlin utilisées par les extensions sont fournies par des shims natifs Swift (`Core/ExtensionShims`).
+- **100 % local** : le bytecode Dalvik (`.dex`) est traduit sur l'appareil en classes JVM standard par `TachianimeKit/Sources/CDalvikVM` (C11), puis exécuté par la VM **bjvm** en C pur (`Vendor/bjvm`, interpréteur sans JIT) avec les JAR officiels `jdk23.jar`, `kotlin-stdlib` et `kotlinx`. Les API Android/Java/Kotlin utilisées par les extensions sont fournies par des shims natifs Swift (`Core/ExtensionShims`).
 - **Aucun moteur JavaScript secondaire** : ni JavaScriptCore, ni interpréteur de scripts n'est embarqué.
 
 ---
@@ -88,8 +88,9 @@ Le moteur vit dans `TachianimeKit/Sources/CDalvikVM` (C11) et `TachianimeKit/Sou
 | --- | --- | --- |
 | Extraction APK | `Core/DalvikVM/ApkExtractor.swift` | Lecture ZIP de l'APK (ZIPFoundation) : `classes.dex` et `classesN.dex` (multi-dex), traductions `assets/i18n/*.properties`, icône, nom de paquet, version, libellé. Limites de taille et de nombre de fichiers. |
 | Analyse DEX | `CDalvikVM/DexParser.h`, `CDalvikVM/DexParser.c` | En-tête `dex\n035`–`039`, contrôle d'intégrité, tables strings (MUTF-8) / types / protos / fields / methods / class_defs, `encoded_array` (valeurs statiques), `code_item` (registres, instructions, `tries`, `handlers`), décodage ULEB128 / SLEB128 / ULEB128p1, **contrôle strict des bornes** sur chaque lecture. |
-| Machine virtuelle | `CDalvikVM/DalvikVM.c` | Registres virtuels (v0..vN), tas d'objets et tableaux, classes et instances, champs statiques, résolution de méthodes, exceptions (`throw`, `move-exception`, `try_item`), héritage dynamique, appels natifs. |
-| Interpréteur | `CDalvikVM/DalvikInterpreter.c` | Exécution des opcodes : constantes, mouvements, conversions, arithmétique entière et flottante (`cmpg`/`cmpl`), comparaisons, sauts, `packed-switch` / `sparse-switch`, tableaux, champs, appels `invoke-virtual` / `invoke-super` / `invoke-direct` / `invoke-static` / `invoke-interface` et variantes `/range`, `new-instance`, `new-array`, `filled-new-array`, `throw`, `check-cast`, `instance-of`, `monitor-*`. |
+| Traduction DEX → JVM | `CDalvikVM/DexToClass.c`, `CDalvikVM/NativeStubs.c` | Traduction complète des classes DEX en classfiles standard (champs, méthodes, constructeurs, `<clinit>`, tables de saut, gestionnaires d'exceptions, constant pool), écriture d'un JAR en cache dans le dossier de l'extension une seule fois à l'installation, et génération de stubs pour les classes externes (méthodes `native` routées vers les shims, interfaces abstraites, champs statiques via `<clinit>`/`<sget>`). |
+| Backend JVM | `CDalvikVM/JvmBackend.c`, `Vendor/bjvm/` | Implémentation de l'API `dv_*` au-dessus de bjvm : résolution des méthodes (hiérarchie DEX, ponts covariants, interfaces, natifs), heap/tableaux/chaînes, champs réels et dynamiques, exceptions, enregistrement des méthodes natives avant chargement des classes, exécution des classfiles traduits sur une VM JVM C pure interpréteur (sans JIT ni pages WX). |
+| Runtime & cache | `Core/DalvikVM/DexToClassConverter.swift`, `Resources/JvmRuntime/` | Localise le runtime embarqué (`jdk23.jar`, JAR Kotlin/Kotlinx officiels téléchargés par `scripts/fetch_jvm_runtime.sh`), calcule l'empreinte des DEX, traduit une seule fois par version en `classes-translated.jar` dans `Application Support/Tachianime/Extensions/<id>/` et le fournit au VM via `dv_vm_set_cached_jar`. |
 | Pont Swift | `Core/DalvikVM/DalvikVM.swift`, `DalvikTypes.swift` | Wrapper `DalvikVM`, `DVValue`, registre de shims `DalvikShimRegistry` (handlers exacts, préfixes, solutions de repli), conversions C ↔ Swift, `DalvikShimHost` (`preferences`, `i18n`, `iconData`, `extensionId`). |
 | Session | `Core/DalvikVM/DalvikSession.swift`, `DalvikRuntime.swift` | Découverte des sources, index des classes et méthodes, invocation des hooks, SDK de source, conversion des réponses en DTO, file série par extension. |
 | Stockage | `Core/DalvikVM/DalvikExtensionStorage.swift` | Chemins des APK, lecture/écriture/suppression atomiques. |
@@ -97,8 +98,8 @@ Le moteur vit dans `TachianimeKit/Sources/CDalvikVM` (C11) et `TachianimeKit/Sou
 
 Caractéristiques principales :
 
-- **Registres et valeurs** : chaque frame possède ses registres virtuels ; les valeurs manipulées par le pont sont des `dv_value` (entier, flottant, double, référence d'objet ou nul).
-- **Classes et dispatch** : la résolution (`resolve_method` dans `DalvikVM.c`) parcourt la classe et ses superclasses, tient compte des méthodes pont (covariance des types de retour), des interfaces implémentées et ne consulte les shims natifs qu'en dernier recours ; les méthodes `abstract`/`native` sans shim déclenchent une erreur explicite. `dv_vm_resolve_signature` expose cette résolution au pont Swift (`DalvikVM.resolveMethodSignature`) : `DVLInvoke.callMethod` choisit la signature réelle avant un appel unique et propage l'erreur d'origine au lieu de la masquer par une dernière tentative. Les lambdas et références de méthode (`Object->invoke`) sont résolues vers `kotlin.jvm.functions.FunctionN` et les objets fonction du DEX.
+- **Valeurs et pont** : les valeurs manipulées par le pont Swift sont des `dv_value` (entier, flottant, double, référence d'objet ou nul) ; les classes DEX traduites s'exécutent sur bjvm et les appels natifs traversent le shim C vers le registre Swift (`DalvikShimRegistry`).
+- **Classes et dispatch** : la résolution (`resolve_method` dans `JvmBackend.c`) parcourt la classe et ses superclasses, tient compte des méthodes pont (covariance des types de retour), des interfaces implémentées et ne consulte les shims natifs qu'en dernier recours ; les méthodes `abstract`/`native` sans shim déclenchent une erreur explicite. `dv_vm_resolve_signature` expose cette résolution au pont Swift (`DalvikVM.resolveMethodSignature`) : `DVLInvoke.callMethod` choisit la signature réelle avant un appel unique et propage l'erreur d'origine au lieu de la masquer par une dernière tentative. Les lambdas et références de méthode (`Object->invoke`) sont résolues vers `kotlin.jvm.functions.FunctionN` et les objets fonction du DEX.
 - **Assignabilité des types natifs** : `check-cast` et `instance-of` reconnaissent les hiérarchies des types émulés (OkHttp `Response` → `Closeable`, Okio, Jsoup, collections Java/Kotlin, Android, JSON) via une table d'assignabilité native (`dv_native_assignable`) en complément des classes du DEX.
 - **Constructeurs et champs statiques** : `<clinit>` est exécuté au premier accès ; les champs statiques hors DEX passent par des handlers natifs (`<sget>`/`<sput>` conventionnels).
 - **Exceptions** : `throw`, conversions et erreurs d'exécution sont représentés comme exceptions Dalvik ; les blocs `try`/`catch` du bytecode sont pris en charge et une exception non interceptée devient une `ExtensionError.dalvik` lisible.
@@ -272,7 +273,7 @@ Une même extension peut déclarer plusieurs sources (`sources[]` dans l'index o
 | Fichier | Rôle |
 | --- | --- |
 | `tools/apk_e2e/fetch_real_apks.py` | Télécharge l'index public d'un dépôt d'extensions, sélectionne deux extensions (langue française et indonésienne), télécharge leurs APK dans un cache local et extrait `classes*.dex`. |
-| `tools/apk_e2e/real_apk_smoke.c` | Harnais C11 lié à `DexParser.c`, `DalvikVM.c` et `DalvikInterpreter.c` : charge les DEX, découvre la classe de source, l'instancie, lit `getName`/`getLang`/`getBaseUrl`, construit `getFilterList()` puis exécute la requête populaire. |
+| `tools/apk_e2e/real_apk_smoke.c` | Harnais C11 lié à `DexParser.c`, `DexToClass.c`, `NativeStubs.c`, `JvmBackend.c` et aux objets bjvm : charge les DEX, découvre la classe de source, l'instancie, lit `getName`/`getLang`/`getBaseUrl`, construit `getFilterList()` puis exécute la requête populaire. |
 | `tools/apk_e2e/real_apk_e2e.py` | Orchestre le téléchargement, la compilation du harnais (`cc`), l'exécution et le rapport ; code de sortie non nul en cas d'échec. Options : `--work-dir`, `--dex-dir`, `--offline`, `--skip-fetch`, `--binary`, `--verbose`. |
 
 Le harnais vérifie, pour chaque APK :
