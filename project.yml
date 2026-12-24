@@ -123,7 +123,7 @@ targets:
       - path: Vendor/bjvm/vm
         excludes:
           - wasm
-      - path: Vendor/bjvm/vm/wasm
+          - wasm_trampolines.c
       - path: Vendor/bjvm/natives/share
       - path: Vendor/bjvm/vendor/stb_ds.c
       - path: Vendor/bjvm/bridge/tjvm_bridge.c

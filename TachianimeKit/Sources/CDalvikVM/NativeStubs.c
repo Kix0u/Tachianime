@@ -194,7 +194,7 @@ static void scan_dex_code(dv_dex *dex, DexScan *scan) {
         dv_class_data *cd = dex_get_class_data(dex, (int)c);
         if (!cd) continue;
         for (int list = 0; list < 2; list++) {
-            dv_encoded_method *methods = list == 0 ? cd->direct : cd->virtual_methods;
+            dv_encoded_method *methods = list == 0 ? cd->direct_methods : cd->virtual_methods;
             uint32_t count = list == 0 ? cd->direct_count : cd->virtual_count;
             for (uint32_t i = 0; i < count; i++) {
                 uint32_t code_off = methods[i].code_off;
@@ -1083,7 +1083,7 @@ int native_stubs_build(dv_dex **dexes, int dex_count,
                 continue;
             }
             for (int list = 0; list < 2; list++) {
-                dv_encoded_method *methods = list == 0 ? cd->direct : cd->virtual_methods;
+                dv_encoded_method *methods = list == 0 ? cd->direct_methods : cd->virtual_methods;
                 uint32_t count = list == 0 ? cd->direct_count : cd->virtual_count;
                 for (uint32_t i = 0; i < count; i++) {
                     if (!(methods[i].access_flags & DV_ACC_NATIVE)) continue;

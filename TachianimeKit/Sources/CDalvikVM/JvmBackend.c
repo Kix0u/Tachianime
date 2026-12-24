@@ -976,7 +976,7 @@ static int dex_lookup_executable(dv_dex *dex, int cidx, const char *name, const 
     dv_class_data *cd = dex_get_class_data(dex, cidx);
     if (!cd) return 0;
     for (int list = 0; list < 2; list++) {
-        dv_encoded_method *methods = list == 0 ? cd->direct : cd->virtual_methods;
+        dv_encoded_method *methods = list == 0 ? cd->direct_methods : cd->virtual_methods;
         uint32_t count = list == 0 ? cd->direct_count : cd->virtual_count;
         for (uint32_t i = 0; i < count; i++) {
             uint32_t cand_idx = methods[i].method_idx;
@@ -1340,7 +1340,7 @@ static int dex_copy_arity_signature(dv_dex *dex, int cidx, const char *name, int
     const char *best = NULL;
     int best_score = -1;
     for (int list = 0; list < 2; list++) {
-        dv_encoded_method *methods = list == 0 ? cd->direct : cd->virtual_methods;
+        dv_encoded_method *methods = list == 0 ? cd->direct_methods : cd->virtual_methods;
         uint32_t count = list == 0 ? cd->direct_count : cd->virtual_count;
         for (uint32_t i = 0; i < count; i++) {
             uint32_t midx = methods[i].method_idx;

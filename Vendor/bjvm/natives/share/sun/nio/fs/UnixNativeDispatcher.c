@@ -177,6 +177,13 @@ DECLARE_NATIVE("sun/nio/ch", UnixFileDispatcherImpl, map0, "(Ljava/io/FileDescri
   off_t pos = args[2].l;
   off_t len = args[3].l;
   int flags = args[4].i ? MAP_SHARED : MAP_PRIVATE;
+#ifdef PROT_EXEC
+  if (prot & PROT_EXEC) {
+    thread->current_exception = create_unix_exception(thread, EACCES);
+    return value_null();
+  }
+  prot &= ~PROT_EXEC;
+#endif
   void *result = mmap(nullptr, len, prot | PROT_READ, flags, fd, pos);
   if (result == MAP_FAILED) {
     thread->current_exception = create_unix_exception(thread, errno);

@@ -18,7 +18,7 @@ typedef struct dv_encoded_method {
 
 typedef struct dv_class_data {
     uint32_t direct_count;
-    dv_encoded_method *direct;
+    dv_encoded_method *direct_methods;
     uint32_t virtual_count;
     dv_encoded_method *virtual_methods;
 } dv_class_data;

@@ -46,8 +46,7 @@ OBJ_DIR="$BUILD_DIR/obj"
 mkdir -p "$OBJ_DIR"
 SRC="$BUILD_DIR/bjvm-selftest-sources.txt"
 {
-    find "$VENDOR/vm" -maxdepth 1 -name '*.c' | sort
-    find "$VENDOR/vm/wasm" -name '*.c' | sort
+    find "$VENDOR/vm" -maxdepth 1 -name '*.c' ! -name 'wasm_trampolines.c' | sort
     find "$VENDOR/natives/share" -name '*.c' | sort
     echo "$VENDOR/vendor/stb_ds.c"
     echo "$VENDOR/bridge/tjvm_bridge.c"
