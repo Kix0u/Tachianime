@@ -416,13 +416,15 @@ static char *build_runtime_classpath(dv_vm *vm, const char *runtime_dir, const c
         return NULL;
     }
     out[0] = 0;
-    for (size_t i = 0; i < count; i++) {
-        if (i) strcat(out, ":");
-        strcat(out, jars[i]);
-    }
+    /* The translated extension JAR goes first so extension classes win over
+     * any same-named class in the runtime JARs and cannot be dropped by a
+     * truncated classpath. */
     if (extra_jar && extra_jar[0]) {
-        if (out[0]) strcat(out, ":");
         strcat(out, extra_jar);
+    }
+    for (size_t i = 0; i < count; i++) {
+        if (out[0]) strcat(out, ":");
+        strcat(out, jars[i]);
     }
     for (size_t i = 0; i < count; i++) free(jars[i]);
     free(jars);

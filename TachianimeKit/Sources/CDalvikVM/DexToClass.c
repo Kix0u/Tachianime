@@ -3677,15 +3677,46 @@ static uint16_t map_access_flags(uint32_t dex_flags) {
     return (uint16_t)(dex_flags & 0x1FFFu);
 }
 
+/* Validates an internal JVM class name used as a JAR entry path
+ * (`pkg/Name.class`). Rejects empty/malformed names, empty/"."/".." path
+ * segments, backslashes and control characters so a crafted DEX cannot
+ * produce an unsafe or non-canonical ZIP entry. */
+static int internal_name_valid(const char *name) {
+    if (!name || !name[0]) return 0;
+    size_t len = strlen(name);
+    if (len > 65535u || name[0] == '/' || name[len - 1] == '/') return 0;
+    const char *seg = name;
+    for (const char *p = name;; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == '/' || c == 0) {
+            size_t seg_len = (size_t)(p - seg);
+            if (seg_len == 0) return 0;
+            if (seg_len == 1 && seg[0] == '.') return 0;
+            if (seg_len == 2 && seg[0] == '.' && seg[1] == '.') return 0;
+            if (c == 0) break;
+            seg = p + 1;
+        } else if (c == '\\' || c == ';' || c == '[' || c < 0x20 || c == 0x7F) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* DEX type descriptor `Lpkg/Name;` -> JVM internal binary name `pkg/Name`
+ * (no leading L, no trailing semicolon). Returns NULL for malformed names. */
 static char *descriptor_to_internal(const char *desc) {
     if (!desc || desc[0] != 'L') return NULL;
     size_t len = strlen(desc);
-    if (len < 3 || desc[len - 1] != ';') return NULL;
+    if (len < 3 || len > 65537u || desc[len - 1] != ';') return NULL;
     size_t n = len - 2;
     char *out = (char *)malloc(n + 1);
     if (!out) return NULL;
     memcpy(out, desc + 1, n);
     out[n] = 0;
+    if (!internal_name_valid(out)) {
+        free(out);
+        return NULL;
+    }
     return out;
 }
 
@@ -3726,8 +3757,62 @@ static int class_constant_value_index(Cp *cp, Dex *dex, const EncVal *sv, const 
     }
 }
 
-static int emit_method_info(Dex *dex, Cp *cp, const ClassData *data, Buf *body, Error *err) {
+/* Number of JVM local slots occupied by incoming arguments (this + params). */
+static uint32_t method_argument_slots(uint32_t method_flags, const char *sig) {
+    uint32_t slots = (method_flags & 0x0008u) ? 0u : 1u; /* ACC_STATIC */
+    const char *p = sig ? strchr(sig, '(') : NULL;
+    if (!p) return slots;
+    p++;
+    while (*p && *p != ')') {
+        int k = DK_INT;
+        if (!desc_step(&p, &k)) break;
+        slots += (uint32_t)kind_slots(k);
+    }
+    return slots;
+}
+
+/* Emits a verifier-safe method body that throws UnsupportedOperationException
+ * with the translation failure reason:
+ *   new java/lang/UnsupportedOperationException
+ *   dup
+ *   ldc "<reason>"
+ *   invokespecial UnsupportedOperationException.<init>(Ljava/lang/String;)V
+ *   athrow
+ * Used when a DEX method contains an untranslated opcode or malformed code so
+ * the rest of the class and DEX image still convert to valid bytecode. */
+static int emit_unsupported_stub(Cp *cp, const char *message, uint32_t method_flags, const char *sig,
+                                 Buf *out_code, Buf *out_exceptions, uint16_t *out_max_stack,
+                                 uint16_t *out_max_locals) {
+    uint16_t ex_class = cp_class_internal(cp, "java/lang/UnsupportedOperationException");
+    uint16_t ex_string = cp_string(cp, message && message[0] ? message : "DEX method not supported");
+    uint16_t ex_init = cp_member(cp, 10, "Ljava/lang/UnsupportedOperationException;", "<init>",
+                                 "(Ljava/lang/String;)V");
+    if (!ex_class || !ex_string || !ex_init || cp->oom) return 0;
+    Buf code = {0};
+    int ok = emit_u1(&code, 0xbb) && emit_u2(&code, ex_class) && /* new */
+             emit_u1(&code, 0x59) && /* dup */
+             emit_ldc_index(&code, ex_string) && /* ldc message */
+             emit_u1(&code, 0xb7) && emit_u2(&code, ex_init) && /* invokespecial <init>(String) */
+             emit_u1(&code, 0xbf); /* athrow */
+    if (!ok || code.oom) {
+        buf_free(&code);
+        return 0;
+    }
+    uint32_t locals = method_argument_slots(method_flags, sig);
+    *out_code = code;
+    *out_exceptions = (Buf){0};
+    *out_max_stack = 3;
+    *out_max_locals = (uint16_t)(locals > 65535u ? 65535u : locals);
+    return 1;
+}
+
+static int emit_method_info(Dex *dex, Cp *cp, const char *class_name, const ClassData *data, Buf *body,
+                            Error *err) {
     uint32_t total = data->direct_count + data->virtual_count;
+    if (total > 65535u) {
+        err_set(err, "%s: too many methods (%u)", class_name ? class_name : "?", total);
+        return 0;
+    }
     if (!be_u2(body, total)) {
         err_set(err, "out of memory");
         return 0;
@@ -3756,12 +3841,34 @@ static int emit_method_info(Dex *dex, Cp *cp, const ClassData *data, Buf *body, 
         Buf code = {0}, exceptions = {0};
         uint16_t max_stack = 0, max_locals = 0;
         if (has_code) {
+            /* Per-method isolation: a bad method must not drop the whole class
+             * (or the whole DEX image). Translate into a private Error so the
+             * class-level error state stays clean, then fall back to a valid
+             * UnsupportedOperationException stub and log the exact reason. */
+            Error merr = {{0}, 0};
             if (!translate_method_code(dex, cp, mname, msig, em->flags, em->code_off, &code, &exceptions,
-                                       &max_stack, &max_locals, err)) {
+                                       &max_stack, &max_locals, &merr)) {
+                const char *reason = merr.msg[0] ? merr.msg : "method code translation failed";
+                fprintf(stderr,
+                        "[DexToClass] %s.%s%s: %s -> emitting UnsupportedOperationException stub\n",
+                        class_name ? class_name : "?", mname, msig, reason);
                 buf_free(&code);
                 buf_free(&exceptions);
-                buf_free(&sig);
-                return 0;
+                code = (Buf){0};
+                exceptions = (Buf){0};
+                char message[240];
+                snprintf(message, sizeof(message), "DexToClass: %s.%s%s: %.150s",
+                         class_name ? class_name : "?", mname, msig, reason);
+                if (!emit_unsupported_stub(cp, message, em->flags, msig, &code, &exceptions, &max_stack,
+                                           &max_locals) ||
+                    cp->oom) {
+                    err_set(err, "%s.%s%s: %s (stub emission failed)", class_name ? class_name : "?", mname,
+                            msig, reason);
+                    buf_free(&code);
+                    buf_free(&exceptions);
+                    buf_free(&sig);
+                    return 0;
+                }
             }
         } else if (em->code_off == 0 && !(mflags & (0x0100u | 0x0400u))) {
             /* Abstract methods must carry ACC_ABSTRACT; otherwise flag it. */
@@ -3852,8 +3959,10 @@ static int translate_class(Dex *dex, uint32_t class_index, dex_class_output **ou
     if (!class_data_parse(dex, def.class_data_off, &data, err)) goto done;
     if (!parse_static_values(dex, def.static_values_off, &svals, &svals_count, err)) goto done;
     if (svals_count > data.static_count) {
-        err_set(err, "%s: static_values count exceeds static fields", class_name);
-        goto done;
+        fprintf(stderr,
+                "[DexToClass] %s: static_values count %u exceeds %u static fields; ignoring extra values\n",
+                class_name, svals_count, data.static_count);
+        svals_count = data.static_count;
     }
 
     uint16_t cflags = map_access_flags(def.access_flags);
@@ -3879,6 +3988,10 @@ static int translate_class(Dex *dex, uint32_t class_index, dex_class_output **ou
 
     /* Fields */
     uint32_t field_count = data.static_count + data.instance_count;
+    if (field_count > 65535u) {
+        err_set(err, "%s: too many fields (%u)", class_name, field_count);
+        goto done;
+    }
     if (!be_u2(&body, field_count)) {
         err_set(err, "%s: out of memory", class_name);
         goto done;
@@ -3903,10 +4016,14 @@ static int translate_class(Dex *dex, uint32_t class_index, dex_class_output **ou
         if (is_static && i < svals_count && svals[i].type != EV_NULL) {
             Error cverr = {{0}, 0};
             cv_idx = class_constant_value_index(&cp, dex, &svals[i], ftype, &cverr);
-            if (!cv_idx || cp.oom) {
-                err_set(err, "%s.%s: %s", class_name, fname,
-                        cverr.msg[0] ? cverr.msg : "unsupported static value");
+            if (cp.oom) {
+                err_set(err, "%s.%s: constant pool overflow", class_name, fname);
                 goto done;
+            }
+            if (!cv_idx) {
+                /* Non-fatal: omit the ConstantValue attribute and keep the class. */
+                fprintf(stderr, "[DexToClass] %s.%s: %s -> omitting ConstantValue attribute\n", class_name,
+                        fname, cverr.msg[0] ? cverr.msg : "unsupported static value");
             }
         }
         if (!be_u2(&body, fflags) || !be_u2(&body, fname_idx) || !be_u2(&body, fdesc_idx)) {
@@ -3927,7 +4044,7 @@ static int translate_class(Dex *dex, uint32_t class_index, dex_class_output **ou
     }
 
     /* Methods */
-    if (!emit_method_info(dex, &cp, &data, &body, err)) {
+    if (!emit_method_info(dex, &cp, class_name, &data, &body, err)) {
         if (!err->set || !err->msg[0]) err_set(err, "%s: method translation failed", class_name);
         goto done;
     }
@@ -4149,6 +4266,13 @@ int dex_to_jar_convert_multi(const uint8_t *const *dex_images, const size_t *dex
         dex_conversion *conv = convs[d];
         for (size_t i = 0; i < conv->count; i++) {
             dex_class_output *co = &conv->classes[i];
+            if (!co->class_name || !internal_name_valid(co->class_name) || !co->bytes || co->size == 0) {
+                if (err && err_len) {
+                    snprintf(err, err_len, "DEX #%zu : nom de classe interne invalide pour l'entree JAR : %s", d + 1,
+                             co->descriptor && co->descriptor[0] ? co->descriptor : "?");
+                }
+                goto cleanup;
+            }
             int duplicate = 0;
             for (size_t j = 0; j < class_count; j++) {
                 if (strcmp(names[j], co->class_name) == 0) {
@@ -4157,7 +4281,7 @@ int dex_to_jar_convert_multi(const uint8_t *const *dex_images, const size_t *dex
                 }
             }
             if (duplicate) continue;
-            size_t name_len = strlen(co->class_name) + 7;
+            size_t name_len = strlen(co->class_name) + 7; /* ".class" + NUL */
             char *name = (char *)malloc(name_len);
             char *key = dup_str(co->class_name);
             if (!name || !key) {

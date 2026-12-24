@@ -104,6 +104,12 @@ static inline slice bprintf(slice buffer, const char *format, ...) {
   int len = vsnprintf(buffer.chars, buffer.len + 1, format, args);
   va_end(args);
   DCHECK(len >= 0);
+  if (len < 0)
+    len = 0;
+  /* vsnprintf returns the length the output would have had: clamp to the
+   * capacity of the destination so truncated results stay in bounds. */
+  if ((u32)len > buffer.len)
+    len = (int)buffer.len;
 
   return (slice){.chars = buffer.chars, .len = (u32)len};
 }

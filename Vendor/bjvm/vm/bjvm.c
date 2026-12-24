@@ -582,10 +582,27 @@ module *get_module(vm *vm, slice module_name) {
 vm *create_vm(const vm_options options) {
   vm *vm = calloc(1, sizeof(*vm));
 
-  INIT_STACK_STRING(classpath, 1000);
-  classpath = bprintf(classpath, "%.*s:%.*s", fmt_slice(options.runtime_classpath), fmt_slice(options.classpath));
+  /* Bundle classpaths on iOS (long Application UUID paths plus every runtime
+   * JAR and the translated extension JAR) exceed any fixed-size stack buffer,
+   * so build the combined bootstrap classpath on the heap. */
+  size_t runtime_len = (size_t)options.runtime_classpath.len;
+  size_t app_len = (size_t)options.classpath.len;
+  if (runtime_len + app_len + 1 > UINT32_MAX) {
+    fprintf(stderr, "Classpath too long");
+    return nullptr;
+  }
+  size_t classpath_len = runtime_len + 1 + app_len;
+  char *classpath_chars = (char *)malloc(classpath_len + 1);
+  if (!classpath_chars) {
+    fprintf(stderr, "Classpath allocation failed");
+    return nullptr;
+  }
+  snprintf(classpath_chars, classpath_len + 1, "%.*s:%.*s", fmt_slice(options.runtime_classpath),
+           fmt_slice(options.classpath));
+  slice classpath = {.chars = classpath_chars, .len = (u32)classpath_len};
 
   char *error = init_classpath(&vm->bootstrap_classpath, classpath);
+  free(classpath_chars);
   vm->application_classpath = make_heap_str_from(options.classpath);
   if (error) {
     fprintf(stderr, "Classpath error: %s", error);
