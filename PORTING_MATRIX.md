@@ -1903,7 +1903,7 @@ Dans la référence, **aucun écran de lecture manga ni aucun sous-menu de lectu
 - [x] Documentation : `README.md`, `docs/ARCHITECTURE.md`, `docs/BUILD.md`, `docs/CONTRACTS.md`, `docs/EXTENSIONS.md` mis à jour (moteur APK/DEX pur, démarrage vierge, auto-tests, WebView interactive) ; `project.yml` documente l'inclusion automatique des fichiers C11 et Swift (`CDalvikVM`, `Core/DalvikVM`, `Core/ExtensionShims`, `Features/Browse`) via le paquet local.
 - [x] Workflow `.github/workflows/build-ios.yml` : compilation C avec les nouveaux noms de fichiers et nouveau step « Verify DEX parser self-test ».
 - [x] `python3 tools/validate_repo.py` : aucune anomalie bloquante (133 fichiers Swift, 0 JS ; seul l'avertissement d'absence de parseur YAML subsiste).
-- [x] Limite de vérification : la VM ne dispose pas de compilateur Swift ni de Xcode ; la compilation iOS et les essais sur appareil avec de vrais dépôts sont délégués au workflow GitHub Actions sur `macos-15`.
+- [x] Limite de vérification : la VM ne dispose pas de compilateur Swift ni de Xcode ; la compilation iOS et les essais sur appareil avec de vrais dépôts sont délégués au workflow GitHub Actions sur `macos-26`.
 
 ## Contrôles effectués pour l'étape 5
 
@@ -1916,4 +1916,4 @@ Dans la référence, **aucun écran de lecture manga ni aucun sous-menu de lectu
 - [x] Téléchargements : `Core/Downloads/DownloadManager.swift` (GRDB + URLSession en arrière-plan, file ordonnée, concurrence configurable, Wi-Fi uniquement, torrents, résolveur local) et `Core/Downloads/HLSDownloader.swift` (playlist, segments, pistes audio/sous-titres, en-têtes HTTP).
 - [x] File d'attente : `Features/Downloads/DownloadQueueScreen.swift` (groupes par animé avec pochette, progression, pourcentage, vitesse, menu par élément, glisser-déposer `onMove`, bouton global Démarrer / Mettre en pause, « Tout annuler »).
 - [x] Câblage : `PlayerScreen` ouvert depuis la fiche animé (bouton Commencer/Reprendre et lignes d'épisodes), les Mises à jour, l'Historique, la Bibliothèque et les téléchargements terminés ; `DownloadQueueScreen` ouvert depuis l'onglet Plus, la re-sélection des Mises à jour, le badge de l'onglet Plus et la fiche animé.
-- [x] Limite de vérification : la VM ne dispose ni de Xcode ni de compilateur Swift ; la compilation iOS (dont KSPlayer/FFmpegKit et le framework LibTorrent) et les essais sur appareil sont délégués au workflow GitHub Actions `macos-15`.
+- [x] Limite de vérification : la VM ne dispose ni de Xcode ni de compilateur Swift ; la compilation iOS (dont KSPlayer/FFmpegKit et le framework LibTorrent) et les essais sur appareil sont délégués au workflow GitHub Actions `macos-26`.
