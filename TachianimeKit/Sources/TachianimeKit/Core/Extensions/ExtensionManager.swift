@@ -897,7 +897,7 @@ final class ExtensionManager: ObservableObject {
         guard let record else {
             throw ExtensionError.notFound(extensionId)
         }
-        return try await runtime.preferenceFields(extensionId: record)
+        return try await runtime.preferenceFields(extensionId: extensionId)
     }
 
     /// Current stored preference values of an extension (isolated per extension identifier).

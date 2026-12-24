@@ -6,10 +6,10 @@ Ce guide couvre la compilation locale sur macOS, la compilation automatique par 
 
 | Outil | Version | Remarque |
 | --- | --- | --- |
-| macOS | 14 ou plus récent | Nécessaire pour Xcode et le SDK iOS. |
-| Xcode | 16 ou plus récent | Xcode 26+ recommandé : il fournit le SDK iOS 26 utilisé par les blocs `#available(iOS 26.0, *)` (Liquid Glass). Le déploiement reste iOS 17.0. |
+| macOS | 15 ou plus récent | Nécessaire pour Xcode 26 et le SDK iOS 26. |
+| Xcode | 26 ou plus récent | Requis : le SDK iOS 26 fournit les API utilisées dans les blocs `#available(iOS 26.0, *)` (Liquid Glass), et les paquets résolus (GRDB 7.12, Nuke 13, Alamofire 5.10.2) demandent Swift 6.1 ou plus récent. Le déploiement reste iOS 17.0. |
 | XcodeGen | dernière version | `brew install xcodegen`. |
-| Accès réseau | — | Résolution des paquets Swift (GRDB, Nuke, SwiftSoup, ZIPFoundation, MPVKit) et téléchargement des binaires MPVKit. |
+| Accès réseau | — | Résolution des paquets Swift (GRDB, Nuke + NukeUI, SwiftSoup, Kanna, ZIPFoundation, SwiftProtobuf, Alamofire, CryptoSwift, UIImageColors, KeychainAccess, KSPlayer + FFmpegKit, LibTorrentSMP, OpenSSL-Package) et téléchargement des binaires KSPlayer/FFmpegKit, du xcframework `LibTorrent` (`ios-arm64`) et du xcframework `OpenSSL` (`ios-arm64`). |
 | Compte Apple | facultatif en local | Un compte développeur gratuit suffit pour installer sur son propre appareil depuis Xcode. |
 
 La cible de déploiement est **iOS 17.0**. Les familles d'appareils prises en charge sont iPhone et iPad.
@@ -30,7 +30,7 @@ xcodegen generate
 xcodebuild -project Tachianime.xcodeproj -scheme Tachianime -resolvePackageDependencies
 ```
 
-La résolution des paquets télécharge notamment les xcframeworks MPVKit (plusieurs centaines de mégaoctets) : la première résolution peut prendre plusieurs minutes.
+La résolution des paquets télécharge les sources de KSPlayer et de FFmpegKit ainsi que les xcframeworks `LibTorrent` (LibTorrentSMP) et `OpenSSL` (OpenSSL-Package 3.6.5000, tranche `ios-arm64`) : la première résolution peut prendre plusieurs minutes. `OpenSSL.framework` est requis au lancement par `LibTorrent.framework` (`@rpath/OpenSSL.framework/OpenSSL`) et doit être embarqué dans `Tachianime.app/Frameworks/` ; le workflow vérifie sa présence avant d'empaqueter l'IPA.
 
 Pour ouvrir le projet dans Xcode :
 
@@ -50,6 +50,8 @@ xcodebuild \
   -sdk iphoneos \
   -destination 'generic/platform=iOS' \
   -derivedDataPath build \
+  ARCHS=arm64 \
+  ONLY_ACTIVE_ARCH=NO \
   CODE_SIGN_IDENTITY="" \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
@@ -74,6 +76,7 @@ Vérifications utiles :
 
 ```bash
 test -x build/Build/Products/Release-iphoneos/Tachianime.app/Tachianime
+test -f build/Build/Products/Release-iphoneos/Tachianime.app/Frameworks/OpenSSL.framework/OpenSSL
 /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/Build/Products/Release-iphoneos/Tachianime.app/Info.plist
 # → app.tachianime.ios
 unzip -l Tachianime-unsigned.ipa | head
@@ -93,7 +96,7 @@ Sans Xcode ni simulateur, le moteur C11 se compile et s'auto-teste avec un simpl
 
 ```bash
 python3 tools/dalvik_selftest/make_fixture.py /tmp/tachianime-dex-fixture.dex
-cc -std=c11 -O2 -Wall -Wextra -I TachianimeKit/Sources/CDalvikVM/include \
+cc -std=c11 -O2 -Wall -Wextra -Werror -I TachianimeKit/Sources/CDalvikVM/include \
   tools/dalvik_selftest/selftest.c \
   TachianimeKit/Sources/CDalvikVM/DexParser.c \
   TachianimeKit/Sources/CDalvikVM/DalvikVM.c \
@@ -101,7 +104,7 @@ cc -std=c11 -O2 -Wall -Wextra -I TachianimeKit/Sources/CDalvikVM/include \
   -lm -o /tmp/tachianime-dalvik-selftest
 /tmp/tachianime-dalvik-selftest /tmp/tachianime-dex-fixture.dex
 
-cc -std=c11 -O2 -Wall -Wextra \
+cc -std=c11 -O2 -Wall -Wextra -Werror \
   -I TachianimeKit/Sources/CDalvikVM/include \
   -I TachianimeKit/Sources/CDalvikVM \
   tools/dalvik_selftest/parser_selftest.c \
@@ -133,18 +136,18 @@ Le workflow `.github/workflows/build-ios.yml` s'exécute :
 ### 4.1 Étapes du workflow
 
 1. `actions/checkout@v5`.
-2. Auto-tests C11 : génération de la fixture DEX (`tools/dalvik_selftest/make_fixture.py`), compilation et exécution de `selftest.c` (moteur : `DexParser.c`, `DalvikVM.c`, `DalvikInterpreter.c`) puis de `parser_selftest.c` (parseur DEX seul). Un échec arrête le job avant la compilation Xcode.
+2. Auto-tests C11 : génération de la fixture DEX (`tools/dalvik_selftest/make_fixture.py`), compilation et exécution de `selftest.c` (moteur : `DexParser.c`, `DalvikVM.c`, `DalvikInterpreter.c`) puis de `parser_selftest.c` (parseur DEX seul), avec `-Wall -Wextra -Werror`. Un échec arrête le job avant la compilation Xcode.
 3. Test de fumée sur extensions réelles : `python3 tools/apk_e2e/real_apk_e2e.py` (téléchargement de deux APK depuis l'index public, chargement des DEX, constructeur de source, `getFilterList()` et requête populaire). Un échec arrête le job.
-4. Affichage des versions (`xcodebuild -version`, `swift --version`, SDK disponibles).
+4. Sélection du Xcode stable le plus récent installé (`/Applications/Xcode*.app`, hors bêta), affichage des versions (`xcodebuild -version`, `swift --version`, SDK disponibles) et contrôle que le SDK iPhoneOS est au moins iOS 26.
 5. `brew install xcodegen`.
 6. `xcodegen generate` puis `xcodebuild -list` (vérifie la présence du schéma `Tachianime`).
 7. `xcodebuild -project Tachianime.xcodeproj -scheme Tachianime -resolvePackageDependencies`.
-8. Compilation `Release`, SDK `iphoneos`, destination `generic/platform=iOS`, avec `CODE_SIGN_IDENTITY=""`, `CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, `-derivedDataPath build`.
+8. Compilation `Release`, SDK `iphoneos`, destination `generic/platform=iOS`, avec `ARCHS=arm64`, `ONLY_ACTIVE_ARCH=NO`, `CODE_SIGN_IDENTITY=""`, `CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, `-derivedDataPath build`.
 9. En cas d'échec : publication des diagnostics du compilateur sous forme d'annotations (`::error`) et de l'extrait de journal dans le résumé du job, puis envoi des journaux `build.log` / `resolve.log` dans l'artefact `build-logs` (conservé 7 jours).
 10. Empaquetage : `Payload/Tachianime.app` → `Tachianime-unsigned.ipa`, avec contrôle du binaire et de l'`Info.plist`.
 11. Publication de l'artefact **`Tachianime-unsigned-ipa`** (fichier `Tachianime-unsigned.ipa`, conservé 30 jours).
 
-Le job s'exécute sur `macos-15` et utilise le SDK iPhoneOS le plus récent installé avec Xcode. Les blocs `#available(iOS 26.0, *)` sont compilés dès que le SDK le permet ; sinon le code reste compilable car ils sont optionnels à l'exécution, mais le SDK doit au minimum être iOS 17.
+Le job s'exécute sur `macos-15` et sélectionne le Xcode stable le plus récent installé par l'image du runner. Le SDK iPhoneOS doit être au moins iOS 26 : les blocs `#available(iOS 26.0, *)` référencent des symboles (`glassEffect`, `tabBarMinimizeBehavior`) qui n'existent que dans ce SDK, même s'ils ne s'exécutent que sur iOS 26. Si l'image ne fournit pas Xcode 26, l'étape « Toolchain versions » échoue avec un message explicite.
 
 ### 4.2 Récupérer l'IPA
 
@@ -207,14 +210,15 @@ SideStore et AltStore gèrent le renouvellement automatique pendant que l'appare
 | Symptôme | Piste |
 | --- | --- |
 | `xcodebuild: error: The project ... does not contain a scheme named "Tachianime"` | Relancer `xcodegen generate` : le schéma partagé est défini dans `project.yml`. |
-| Résolution SPM très lente ou interrompue | MPVKit télécharge de nombreux xcframeworks. Relancer `xcodebuild -resolvePackageDependencies` ; vérifier l'espace disque (plusieurs Go pour `build/`). |
-| Erreur de compilation sur `glassEffect` ou `tabBarMinimizeBehavior` | Ces API sont gardées par `#available(iOS 26.0, *)` ; erreur possible si le SDK installé est antérieur à iOS 26 pour `if #available(iOS 26.0, *)` (Xcode 16 accepte la syntaxe mais pas les symboles). Utiliser Xcode 26 ou plus récent sur `macos-15`. |
+| Résolution SPM très lente ou interrompue | KSPlayer, FFmpegKit, LibTorrentSMP et OpenSSL-Package téléchargent des sources et des binaires volumineux. Relancer `xcodebuild -resolvePackageDependencies` ; vérifier l'espace disque (plusieurs Go pour `build/`). |
+| Crash au lancement `Library not loaded: @rpath/OpenSSL.framework/OpenSSL` | `LibTorrent.framework` référence `OpenSSL.framework`, fourni par OpenSSL-Package 3.6.5000. Vérifier que `OpenSSL.framework` est présent dans `Tachianime.app/Frameworks/` (il est embarqué par Xcode via la dépendance de la cible). |
+| `package requires a newer Swift tools version` ou erreur de compilation sur `glassEffect` / `tabBarMinimizeBehavior` | Le projet demande Xcode 26 ou plus récent (SDK iOS 26 et Swift 6.1+ pour GRDB 7.12). Sélectionner le Xcode stable le plus récent (`xcode-select -s /Applications/Xcode.app/Contents/Developer` ou l'équivalent versionné) ; en local, vérifier `xcodebuild -version` et `xcrun --sdk iphoneos --show-sdk-version`. |
 | Échec de signature dans SideStore / AltStore | L'IPA est volontairement non signé ; vérifier le compte Apple, l'espace disponible (au moins 3 identifiants d'app gratuits) et la connexion au serveur de jumelage / AltServer. |
 | Téléchargements en attente | Vérifier la connexion réseau ; si « Wi-Fi uniquement » est activé, se connecter à un réseau Wi-Fi. |
 | Téléchargements qui ne se terminent pas après un passage en arrière-plan | Vérifier que l'adaptateur `TachianimeAppDelegate` est bien branché dans l'application (voir `docs/ARCHITECTURE.md`, section Sécurité et limites). |
 | iCloud indisponible dans l'écran Sauvegardes | L'IPA non signé n'a pas d'entitlement iCloud. Utiliser « Exporter » puis la feuille de partage vers iCloud Drive / Fichiers. |
-| Connexion tracker refusée | Vérifier l'identifiant client, le secret éventuel et l'URL de redirection `tachianime://oauth/callback` déclarée chez le fournisseur. Certains fournisseurs refusent les clients publics : lire le message d'erreur affiché. |
-| Écran noir en lecture MPV | Vérifier que l'appareil n'est pas dans un état limitant Metal ; relancer la lecture ou choisir une autre source / qualité. Les erreurs détaillées apparaissent dans l'interface. |
+| Connexion tracker refusée | Vérifier l'identifiant client, le secret éventuel et l'URL de redirection `tachianime://oauth/<service>` déclarée chez le fournisseur (par exemple `tachianime://oauth/anilist`). Certains fournisseurs refusent les clients publics : lire le message d'erreur affiché. |
+| Écran noir ou erreur de lecture vidéo | Vérifier que l'appareil n'est pas dans un état limitant Metal ou l'accélération matérielle ; relancer la lecture ou choisir une autre source / qualité. Les erreurs détaillées (KSPlayer, AVPlayer, flux torrent) apparaissent dans l'interface. |
 | Échec des étapes « Verify C11 Dalvik engine » / « Verify DEX parser self-test » | Relancer localement les commandes de la section 3.5 pour voir l'erreur de compilation ou de test ; vérifier que `python3` et un compilateur C11 (`cc`) sont disponibles. |
 | Défi Cloudflare bloquant dans une source | Le shim tente une résolution silencieuse puis ouvre automatiquement la feuille WebView interactive ; validez le défi, touchez « Terminé », puis relancez l'action. Le bouton WebView d'une source ou d'une extension permet aussi d'ouvrir la page manuellement. |
 | Installation d'une extension APK refusée | Vérifier que l'index du dépôt est accessible, que l'URL `apk` relative est correcte et que l'archive est un APK valide contenant `classes.dex` ; le message d'erreur français affiché dans l'application précise la cause. |
@@ -222,4 +226,9 @@ SideStore et AltStore gèrent le renouvellement automatique pendant que l'appare
 
 ## 8. Notes de licence
 
-Tachianime est publié sous licence MIT. Le produit SPM `MPVKit` (LGPL v3) embarque libmpv, FFmpeg et libass ; sa redistribution dans une application compilée doit respecter les obligations de la LGPL v3 (voir le dépôt MPVKit et `TachianimeKit/Package.swift`). Les autres dépendances (GRDB.swift, Nuke, SwiftSoup, Kanna, ZIPFoundation, Alamofire, CryptoSwift…) sont sous licence MIT.
+Tachianime est publié sous licence MIT (voir `LICENSE`). Plusieurs dépendances SPM ont leurs propres licences, à respecter avant toute redistribution :
+
+- `KSPlayer` 2.3.4 (kingslay/KSPlayer) est distribué sous **GPL v3** (une licence LGPL commerciale distincte existe auprès de l'auteur) ; `FFmpegKit` (kingslay/FFmpegKit), résolu par KSPlayer, publie son dépôt sous **GPL v3** et embarque FFmpeg/libass. La combinaison d'une application MIT avec ces composants GPL v3 impose de respecter la GPL v3 pour le binaire distribué.
+- `LibTorrentSMP` (XITRIX/LibTorrentSMP, produit `LibTorrentSPM`) ne déclare pas de fichier de licence dans son dépôt ; vérifier les conditions auprès de l'auteur avant diffusion.
+- `OpenSSL-Package` (krzyzanowskim/OpenSSL-Package, produit `OpenSSL`, OpenSSL 3.6.5) est distribué sous licence **Apache 2.0**.
+- GRDB.swift, Nuke, SwiftSoup, Kanna, ZIPFoundation, Alamofire, CryptoSwift, UIImageColors et KeychainAccess sont sous licence MIT ; SwiftProtobuf est sous licence Apache 2.0.

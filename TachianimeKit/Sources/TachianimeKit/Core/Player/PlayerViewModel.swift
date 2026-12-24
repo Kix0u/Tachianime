@@ -10,8 +10,8 @@ enum PlayerPhase: Equatable {
 }
 
 enum PlayerEngineKind {
+    case ksplayer
     case avplayer
-    case mpv
 }
 
 struct PlayerHUD: Identifiable, Equatable {
@@ -76,6 +76,11 @@ final class PlayerViewModel: ObservableObject {
     @Published private(set) var hasPreviousEpisode = false
     @Published private(set) var isSheetPresented = false
     @Published private(set) var settingsTick = 0
+    @Published private(set) var skipBanner: String?
+    @Published private(set) var subtitleDelayMs: Int = 0
+    @Published private(set) var audioDelayMs: Int = 0
+    @Published private(set) var subtitleStyle = SubtitleStyle()
+    @Published private(set) var isIncognito = false
 
     private(set) var env: AppEnvironment?
 
@@ -104,14 +109,15 @@ final class PlayerViewModel: ObservableObject {
     private var countdownTask: Task<Void, Never>?
 
     private var didFallback = false
-    private var didRecordHistory = false
-    private var markedSeen = false
     private var episodeEnded = false
     private var skipFetchAttempted = false
     private var aniskipWasEnabled = true
     private var autoSkippedIDs: Set<String> = []
-    private var lastPersistDate: Date = .distantPast
     private var nowPlaying = NowPlayingController()
+    private var progressCoordinator: PlaybackProgressCoordinator?
+    private var skipBannerTask: Task<Void, Never>?
+    private var torrentLoadTask: Task<Void, Never>?
+    private var hardwareDecodeEnabled = true
     private var lastNowPlayingUpdate: Date = .distantPast
     private var audioObservers: [NSObjectProtocol] = []
     private var wasPlayingBeforeInterruption = false
@@ -135,9 +141,14 @@ final class PlayerViewModel: ObservableObject {
         env?.settings.doubleTapSeekSeconds ?? 10
     }
 
-    /// AirPlay video routing is only available with the AVPlayer engine; MPV renders into a Metal layer.
+    /// Durée du bouton de saut rapide (85 s par défaut, configurable dans les réglages).
+    var quickSkipSeconds: Double {
+        env?.settings.quickSkipSeconds ?? 85
+    }
+
+    /// KSPlayer et AVPlayer bénéficient du routage AirPlay via la session audio et AVRoutePickerView.
     var supportsAirPlay: Bool {
-        currentEngineKind == .avplayer
+        true
     }
 
     // MARK: - Session lifecycle
@@ -166,6 +177,12 @@ final class PlayerViewModel: ObservableObject {
         self.rate = Float(env.settings.playerSpeed)
         self.aspectMode = PlayerAspectMode(rawValue: env.settings.playerAspectMode) ?? .fit
         self.aniskipWasEnabled = env.settings.aniskipEnabled
+        self.subtitleDelayMs = env.settings.subtitleDelayMs
+        self.audioDelayMs = env.settings.audioDelayMs
+        self.subtitleStyle = env.settings.subtitleStyle
+        self.hardwareDecodeEnabled = env.settings.hardwareDecode
+        self.isIncognito = env.settings.incognitoMode
+        self.progressCoordinator = PlaybackProgressCoordinator(env: env)
         updateNavigationFlags()
 
         nowPlaying.activate(keepScreenOn: env.settings.keepScreenOn)
@@ -203,14 +220,23 @@ final class PlayerViewModel: ObservableObject {
         hudTask = nil
         loadToken = UUID()
 
-        markSeenIfNeeded(force: false)
-        if didRecordHistory {
-            persistProgress()
+        let marked = progressCoordinator?.finish(position: currentTime, duration: duration, ended: episodeEnded) ?? false
+        if marked {
+            currentEpisode.seen = true
+            currentEpisode.lastSeenAt = Date()
+            currentEpisode.lastPosition = max(duration, currentEpisode.lastPosition)
+            currentEpisode.duration = max(duration, currentEpisode.duration)
         }
+        torrentLoadTask?.cancel()
+        torrentLoadTask = nil
+        skipBannerTask?.cancel()
+        skipBannerTask = nil
+        skipBanner = nil
         teardownEngine()
-        if let env {
-            notifyDownloadWatchedIfNeeded(env: env)
+        if let env, let source = currentSource, TorrentStreamService.isTorrentSource(source) {
+            env.torrents.cancel(sourceURL: source.url)
         }
+        progressCoordinator?.reset()
         nowPlaying.deactivate()
         unregisterAudioObservers()
         wasPlayingBeforeInterruption = false
@@ -366,8 +392,6 @@ final class PlayerViewModel: ObservableObject {
         activeSkipInterval = nil
         autoSkippedIDs = []
         skipFetchAttempted = false
-        didRecordHistory = false
-        markedSeen = false
         episodeEnded = false
         isTemporaryBoost = false
         sources = []
@@ -385,8 +409,15 @@ final class PlayerViewModel: ObservableObject {
         hudTask = nil
         countdownToNext = nil
         nextEpisode = nil
-        lastPersistDate = .distantPast
         lastNowPlayingUpdate = .distantPast
+        skipBannerTask?.cancel()
+        skipBannerTask = nil
+        skipBanner = nil
+        torrentLoadTask?.cancel()
+        torrentLoadTask = nil
+        isIncognito = env?.settings.incognitoMode ?? false
+        progressCoordinator?.reset()
+        progressCoordinator?.begin(anime: anime, episode: self.currentEpisode)
     }
 
     private func resumeTime(for episode: Episode, env: AppEnvironment) -> Double {
@@ -407,6 +438,46 @@ final class PlayerViewModel: ObservableObject {
             return
         }
 
+        if TorrentStreamService.isTorrentSource(source) || TorrentStreamService.isTorrentURL(url.absoluteString) {
+            torrentLoadTask?.cancel()
+            let token = loadToken
+            teardownEngine()
+            phase = .loading
+            playbackState = .loading
+            isPlaying = false
+            isBuffering = false
+            hud = nil
+            activeSkipInterval = nil
+            audioTracks = []
+            subtitleTracks = []
+            selectedAudioTrackID = nil
+            selectedSubtitleTrackID = -1
+            isPiPActive = false
+            torrentLoadTask = Task { @MainActor [weak self] in
+                guard let self, let env = self.env else { return }
+                do {
+                    let streamURL = try await env.torrents.streamURL(for: source)
+                    guard !Task.isCancelled, self.loadToken == token else { return }
+                    self.startEngine(for: source, url: streamURL, startTime: startTime, autoplay: autoplay, forceKind: forceKind)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard self.loadToken == token else { return }
+                    let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                    self.phase = .failed(message)
+                    self.playbackState = .failed(message)
+                    self.isPlaying = false
+                    self.cancelControlsHide()
+                }
+            }
+            return
+        }
+
+        startEngine(for: source, url: url, startTime: startTime, autoplay: autoplay, forceKind: forceKind)
+    }
+
+    private func startEngine(for source: VideoSource, url: URL, startTime: Double, autoplay: Bool, forceKind: PlayerEngineKind?) {
+        guard let env else { return }
         teardownEngine()
         phase = .loading
         playbackState = .loading
@@ -423,10 +494,10 @@ final class PlayerViewModel: ObservableObject {
         let kind = forceKind ?? PlayerViewModel.preferredEngineKind(for: source, url: url)
         let newEngine: PlayerEngine
         switch kind {
+        case .ksplayer:
+            newEngine = VideoPlayerEngine()
         case .avplayer:
             newEngine = AVPlayerEngine()
-        case .mpv:
-            newEngine = MPVPlayerEngine()
         }
 
         generation += 1
@@ -461,6 +532,11 @@ final class PlayerViewModel: ObservableObject {
             self.isPiPActive = active
         }
 
+        hardwareDecodeEnabled = env.settings.hardwareDecode
+        newEngine.configureHardwareDecoding(hardwareDecodeEnabled)
+        newEngine.setSubtitleDelay(subtitleDelayMs)
+        newEngine.setAudioDelay(audioDelayMs)
+        newEngine.applySubtitleStyle(subtitleStyle)
         newEngine.load(
             url: url,
             headers: source.headers,
@@ -470,6 +546,9 @@ final class PlayerViewModel: ObservableObject {
             aspectMode: aspectMode,
             rate: rate
         )
+        newEngine.setSubtitleDelay(subtitleDelayMs)
+        newEngine.setAudioDelay(audioDelayMs)
+        newEngine.applySubtitleStyle(subtitleStyle)
         updateNowPlaying(force: true)
     }
 
@@ -507,7 +586,6 @@ final class PlayerViewModel: ObservableObject {
             playbackState = .playing
             isPlaying = true
             isBuffering = false
-            recordHistoryIfNeeded()
             markSeenIfNeeded(force: false)
             scheduleControlsHide()
             updateNowPlaying(force: true)
@@ -538,7 +616,7 @@ final class PlayerViewModel: ObservableObject {
     private func handleEngineFailure(message: String, source: VideoSource, startTime: Double, autoplay: Bool) {
         if !didFallback {
             didFallback = true
-            let otherKind: PlayerEngineKind = (currentEngineKind == .avplayer) ? .mpv : .avplayer
+            let otherKind: PlayerEngineKind = (currentEngineKind == .avplayer) ? .ksplayer : .avplayer
             let resumeAt = max(currentTime, startTime)
             loadSource(source, startTime: resumeAt, autoplay: autoplay, forceKind: otherKind)
             return
@@ -560,12 +638,12 @@ final class PlayerViewModel: ObservableObject {
         let clamped = max(0, time.isFinite ? time : 0)
         currentTime = clamped
         updateSkipState(at: clamped)
-        markSeenIfNeeded(force: false)
-
-        let now = Date()
-        if now.timeIntervalSince(lastPersistDate) >= 5.0 {
-            lastPersistDate = now
-            persistProgress()
+        let newlySeen = progressCoordinator?.record(position: clamped, duration: duration) ?? false
+        if newlySeen {
+            currentEpisode.seen = true
+            currentEpisode.lastSeenAt = Date()
+            currentEpisode.lastPosition = max(duration, currentEpisode.lastPosition)
+            currentEpisode.duration = max(duration, currentEpisode.duration)
         }
         updateNowPlaying(force: false)
     }
@@ -583,66 +661,44 @@ final class PlayerViewModel: ObservableObject {
 
     // MARK: - Progress, history and downloads
 
-    private func recordHistoryIfNeeded() {
-        guard let env, !didRecordHistory else { return }
-        didRecordHistory = true
-        env.library.recordHistory(anime: anime, episode: currentEpisode, position: currentTime, duration: duration)
-    }
-
     private func markSeenIfNeeded(force: Bool) {
-        guard let env, !markedSeen else { return }
-        let total = duration
-        if total > 0 {
-            let fraction = currentTime / total
-            if force || fraction >= env.settings.autoMarkSeenThreshold {
-                markSeenNow(env: env)
-            }
-        } else if force {
-            markSeenNow(env: env)
+        let newlySeen = progressCoordinator?.markSeenIfNeeded(position: currentTime, duration: duration, force: force) ?? false
+        if newlySeen {
+            currentEpisode.seen = true
+            currentEpisode.lastSeenAt = Date()
+            currentEpisode.lastPosition = max(duration, currentEpisode.lastPosition)
+            currentEpisode.duration = max(duration, currentEpisode.duration)
         }
-    }
-
-    private func markSeenNow(env: AppEnvironment) {
-        guard !markedSeen else { return }
-        markedSeen = true
-        env.library.setEpisodeSeen(episodeId: currentEpisode.id, seen: true)
-        currentEpisode.seen = true
-        currentEpisode.lastSeenAt = Date()
-        currentEpisode.lastPosition = max(duration, currentEpisode.lastPosition)
-        currentEpisode.duration = max(duration, currentEpisode.duration)
     }
 
     private func persistProgress(final: Bool = false) {
-        guard let env else { return }
         let total = duration
         let time = currentTime
         guard total > 0 || time > 0 else { return }
-        let position: Double
-        if final, total > 0, episodeEnded {
-            position = total
-        } else {
-            position = time
-        }
-        env.library.updatePlayback(episodeId: currentEpisode.id, position: position, duration: total)
-        if didRecordHistory {
-            env.library.updateHistory(episodeId: currentEpisode.id, position: position, duration: total)
+        let position = (final && total > 0 && episodeEnded) ? total : time
+        let newlySeen = progressCoordinator?.finish(position: position, duration: total, ended: false) ?? false
+        if newlySeen {
+            currentEpisode.seen = true
+            currentEpisode.lastSeenAt = Date()
         }
         currentEpisode.lastPosition = position
-        currentEpisode.duration = total
-    }
-
-    private func notifyDownloadWatchedIfNeeded(env: AppEnvironment) {
-        guard env.downloads.downloadItem(for: currentEpisode.id) != nil else { return }
-        guard markedSeen || episodeEnded else { return }
-        env.downloads.setWatched(id: currentEpisode.id)
+        currentEpisode.duration = max(total, currentEpisode.duration)
     }
 
     private func handleEnded() {
         guard let env else { return }
         episodeEnded = true
-        markSeenIfNeeded(force: true)
-        persistProgress(final: true)
-        notifyDownloadWatchedIfNeeded(env: env)
+        let finalPosition = duration > 0 ? duration : currentTime
+        let newlySeen = progressCoordinator?.finish(position: finalPosition, duration: duration, ended: true) ?? false
+        if newlySeen {
+            currentEpisode.seen = true
+            currentEpisode.lastSeenAt = Date()
+            currentEpisode.lastPosition = max(duration, currentEpisode.lastPosition)
+            currentEpisode.duration = max(duration, currentEpisode.duration)
+        } else {
+            currentEpisode.lastPosition = max(finalPosition, currentEpisode.lastPosition)
+            currentEpisode.duration = max(duration, currentEpisode.duration)
+        }
         updateNowPlaying(force: true)
 
         if env.settings.autoPlayNext, let next = nextEpisodeInPlaylist() {
@@ -854,11 +910,17 @@ final class PlayerViewModel: ObservableObject {
         seek(to: base + delta)
     }
 
+    /// Bouton de saut rapide (+85 s par défaut).
+    func skipForward() {
+        seek(by: quickSkipSeconds)
+    }
+
     func skipCurrentInterval() {
         guard let interval = activeSkipInterval else { return }
         autoSkippedIDs.insert(interval.id)
         activeSkipInterval = nil
         seek(to: interval.endTime)
+        showSkipBanner("\(interval.kind.title)")
     }
 
     func retry() {
@@ -940,13 +1002,25 @@ final class PlayerViewModel: ObservableObject {
         let malID = anime.malId
         let anilistID = anime.anilistId
         let title = anime.title
+        var relatedAnimeIds: Set<String> = [anime.id]
+        if let root = anime.mergedInto { relatedAnimeIds.insert(root) }
+        if let env = self.env {
+            if let mergedRoot = env.library.anime(id: anime.id)?.mergedInto { relatedAnimeIds.insert(mergedRoot) }
+            for merged in env.library.mergedAnime(for: anime.id) { relatedAnimeIds.insert(merged.id) }
+        }
+        var knownMalIds: [Int] = []
+        if let malID, malID > 0 { knownMalIds.append(malID) }
+        if let env = self.env {
+            for link in env.trackers.links where relatedAnimeIds.contains(link.animeId) && link.tracker == .myanimelist {
+                if let value = Int(link.remoteId), value > 0, !knownMalIds.contains(value) {
+                    knownMalIds.append(value)
+                }
+            }
+        }
 
         skipTask = Task { [weak self] in
             guard let self else { return }
-            var resolvedMalID = malID
-            if resolvedMalID == nil {
-                resolvedMalID = await AniSkipService.resolveMalId(anilistId: anilistID ?? 0, title: title)
-            }
+            let resolvedMalID = await AniSkipService.resolveMalId(knownMalIds: knownMalIds, anilistId: anilistID ?? 0, title: title)
             guard let validMalID = resolvedMalID, validMalID > 0, episodeNumber > 0, !Task.isCancelled else { return }
             // Give the engine a short moment to report the real duration so AniSkip can match the right submission.
             var waited = 0.0
@@ -985,6 +1059,7 @@ final class PlayerViewModel: ObservableObject {
                 currentTime = target
                 effectiveTime = target
                 showTransientHUD(kind: .seek, systemImage: "forward.end.fill", text: interval.kind.title, progress: nil)
+                showSkipBanner("\(interval.kind.title) automatiquement")
                 break
             }
         }
@@ -1095,12 +1170,77 @@ final class PlayerViewModel: ObservableObject {
         showControls()
     }
 
+    // MARK: - Subtitles and skip banner
+
+    func setSubtitleDelay(_ milliseconds: Int) {
+        let clamped = min(max(milliseconds, -10_000), 10_000)
+        subtitleDelayMs = clamped
+        env?.settings.subtitleDelayMs = clamped
+        engine?.setSubtitleDelay(clamped)
+    }
+
+    func setAudioDelay(_ milliseconds: Int) {
+        let clamped = min(max(milliseconds, -10_000), 10_000)
+        audioDelayMs = clamped
+        env?.settings.audioDelayMs = clamped
+        engine?.setAudioDelay(clamped)
+    }
+
+    func applySubtitleStyle(_ style: SubtitleStyle) {
+        subtitleStyle = style
+        if let env {
+            env.settings.subtitleFontSize = style.fontSize
+            env.settings.subtitleTextColorHex = style.textColorHex
+            env.settings.subtitleOutlineColorHex = style.outlineColorHex
+            env.settings.subtitleShadowEnabled = style.shadowEnabled
+            env.settings.subtitleVerticalPosition = style.verticalPosition
+        }
+        engine?.applySubtitleStyle(style)
+    }
+
+    private func showSkipBanner(_ text: String) {
+        let message = text.isEmpty ? "Passage automatique" : text
+        skipBanner = message
+        skipBannerTask?.cancel()
+        skipBannerTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if Task.isCancelled { return }
+            guard let self, self.skipBanner == message else { return }
+            self.skipBanner = nil
+        }
+    }
+
     // MARK: - Settings and Now Playing
 
     func applySettings() {
         guard let env else { return }
         settingsTick += 1
         nowPlaying.setKeepScreenOn(env.settings.keepScreenOn)
+        isIncognito = env.settings.incognitoMode
+        let newSubtitleDelay = env.settings.subtitleDelayMs
+        if newSubtitleDelay != subtitleDelayMs {
+            subtitleDelayMs = newSubtitleDelay
+            engine?.setSubtitleDelay(newSubtitleDelay)
+        }
+        let newAudioDelay = env.settings.audioDelayMs
+        if newAudioDelay != audioDelayMs {
+            audioDelayMs = newAudioDelay
+            engine?.setAudioDelay(newAudioDelay)
+        }
+        let newStyle = env.settings.subtitleStyle
+        if newStyle != subtitleStyle {
+            subtitleStyle = newStyle
+            engine?.applySubtitleStyle(newStyle)
+        }
+        let newHardware = env.settings.hardwareDecode
+        if newHardware != hardwareDecodeEnabled {
+            hardwareDecodeEnabled = newHardware
+            if let source = currentSource, phase == .ready || phase == .loading {
+                let shouldPlay = isPlaying || playbackState == .buffering
+                let resumeAt = min(max(currentTime, 0), duration > 0 ? duration : currentTime)
+                loadSource(source, startTime: resumeAt, autoplay: shouldPlay, forceKind: nil)
+            }
+        }
         let newAspect = PlayerAspectMode(rawValue: env.settings.playerAspectMode) ?? .fit
         if newAspect != aspectMode {
             aspectMode = newAspect
@@ -1210,24 +1350,10 @@ final class PlayerViewModel: ObservableObject {
     }
 
     nonisolated static func preferredEngineKind(for source: VideoSource, url: URL) -> PlayerEngineKind {
-        let ext = url.pathExtension.lowercased()
-        let subtitleFormats = source.subtitles.map { subtitleFormat($0) }
-        if subtitleFormats.contains(where: { $0 == "ass" || $0 == "ssa" }) {
-            return .mpv
-        }
-        if url.isFileURL && source.isHLS {
-            // AVPlayer cannot reliably open a downloaded local HLS playlist (file://…/index.m3u8).
-            return .mpv
-        }
-        if source.isHLS {
-            // AVPlayer cannot attach side-loaded subtitles to an HLS stream reliably.
-            return source.subtitles.isEmpty ? .avplayer : .mpv
-        }
-        let avExtensions: Set<String> = ["mp4", "mov", "m4v", "ts"]
-        guard avExtensions.contains(ext) else { return .mpv }
-        if subtitleFormats.contains(where: { !["srt", "vtt", "webvtt"].contains($0) }) {
-            return .mpv
-        }
-        return .avplayer
+        // KSPlayer couvre MP4, HLS, MKV, WebM, les sous-titres ASS/SSA/SRT/VTT et le multi-audio.
+        // AVPlayer reste le moteur de repli si KSPlayer échoue.
+        _ = source
+        _ = url
+        return .ksplayer
     }
 }

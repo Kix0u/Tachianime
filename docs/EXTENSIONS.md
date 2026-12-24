@@ -10,7 +10,7 @@ Tachianime exécute **directement les archives APK** publiées dans les dépôts
 URL de dépôt → index.min.json (cache SQLite + repli hors ligne)
   → téléchargement APK → extraction ZIP des classes.dex / classesN.dex, i18n et icône
   → analyse DEX → VM Dalvik C11 → shims natifs iOS
-  → sources, filtres, préférences → épisodes et flux vidéo → lecteur (AVPlayer / MPV)
+  → sources, filtres, préférences → épisodes et flux vidéo → lecteur (KSPlayer / AVPlayer)
 ```
 
 - **Démarrage vierge** : aucun dépôt ni extension n'est pré-enregistré dans l'application. L'utilisateur ajoute ses propres URLs de dépôts dans **Explorer → Extensions → Dépôts**.
@@ -140,7 +140,7 @@ Les shims sont enregistrés par `installPlatformShims(registry:host:)` (qui appe
 | Ponts d'extension complémentaires | `PlatformExtraShims.swift`, `PlatformInjektShims.swift`, `PlatformNetworkShims.swift` | Modèles et compléments des classes de source étendues (`Hoster`, `FetchType`, `AnimeFilterList`, `Video` complet, `SAnimeEpisodeUpdate`, `AnimeRelation`, `StringTokenizer`, `Base64`, `MessageDigest`…), injection de dépendances (`Injekt`, `addSingleton`, `addFactory`, `get`, `createInstance`), types réseau et texte (`Headers`, `HttpUrl`, `MediaType`, `Cookie`, `FormBody`, `MultipartBody`, `ResponseBody` bout en bout, `XML`, `Html`, `Uri`, `URLUtil`, `Pattern`…). Enregistrés via `installPlatformShims` (`installNetworkExtensionShims`, `installInjektShims`, `installPlatformExtraShims`). |
 | Classes de source | `ExtensionSourceShims.swift` | `AnimeSource`, `AnimeHttpSource`, `ParsedAnimeHttpSource`, `ConfigurableAnimeSource`, `AnimeSourceFactory`, modèles de filtres, `AnimeFilterList`, `AnimesPage`, requêtes par défaut et hooks de recherche. |
 
-Les URL et en-têtes (Référent, User-Agent, cookies) issus des requêtes d'extension sont conservés dans les `VideoSource` renvoyés à l'interface et transmis au lecteur AVPlayer/MPV.
+Les URL et en-têtes (Référent, User-Agent, cookies) issus des requêtes d'extension sont conservés dans les `VideoSource` renvoyés à l'interface et transmis au lecteur KSPlayer/AVPlayer.
 
 ---
 

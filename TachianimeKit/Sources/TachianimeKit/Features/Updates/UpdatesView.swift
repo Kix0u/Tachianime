@@ -62,7 +62,7 @@ struct UpdatesView: View {
             model.clearError()
         }
         .navigationDestination(item: $detailAnime) { anime in
-            AnimeDetailView(anime: anime)
+            AnimeDetailScreen(anime: anime)
         }
         .fullScreenCover(item: $playback) { request in
             PlayerScreen(anime: request.anime, episode: request.episode, playlist: request.playlist)

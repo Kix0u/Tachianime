@@ -182,7 +182,7 @@ struct AnimeCategoryRecord: Codable, FetchableRecord, MutablePersistableRecord, 
 // MARK: - history
 
 struct HistoryRecord: Codable, FetchableRecord, MutablePersistableRecord, Hashable, Sendable {
-    static let databaseTableName = "history"
+    static let databaseTableName = "library_history"
 
     var id: Int64?
     var episodeId: Int64

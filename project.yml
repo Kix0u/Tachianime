@@ -12,17 +12,23 @@
 # SPM dependencies are declared here (linked to the Tachianime app target) and, with identical
 # version requirements, in TachianimeKit/Package.swift so the module code can import them:
 #   GRDB.swift, SwiftProtobuf, ZIPFoundation, SwiftSoup, Kanna, Alamofire, CryptoSwift,
-#   Nuke (Nuke + NukeUI), UIImageColors, KeychainAccess.
-# MPVKit (exact 1.1.1) stays declared in TachianimeKit/Package.swift only.
+#   Nuke (Nuke + NukeUI), UIImageColors, KeychainAccess, KSPlayer, LibTorrentSMP.
 #
-# Notes on two packages of the requested set:
-#   - KSPlayer (kingslay/KSPlayer) is not declared: tags 5.6.2/main ship Sources/KSPlayer.xcframework
-#     without an ios-arm64 device slice, and they depend on kingslay/FFmpegKit whose binary targets
-#     (Libavcodec, Libavdevice, Libavfilter, ...) have the same names as MPVKit 1.1.1's targets,
-#     which makes SwiftPM resolution fail ("multiple similar targets ... appear in package
-#     'mpvkit' and 'ffmpegkit'"). KSPlayer was never linked to a target; the app uses MPVKit.
-#   - SwiftyTorrent (XITRIX/SwiftyTorrent) is not declared: the repository URL returns HTTP 404
-#     (no longer exists) and has no Package.swift, so there is no official SPM product to link.
+# Moteurs natifs de l'Étape 5 :
+#   - KSPlayer 2.3.4 (kingslay/KSPlayer) : construit depuis les sources (swift-tools-version 5.9),
+#     avec FFmpegKit 6.1.x (Libavcodec, libass, ...). Il remplace MPVKit, dont les noms de cibles
+#     binaires (Libavcodec, Libavdevice, Libavfilter, ...) entraient en collision avec FFmpegKit
+#     dans SwiftPM. KSPlayer fournit MP4/HLS/MKV/WebM, ASS/SSA/SRT/VTT, multi-audio, PiP, AirPlay
+#     et le décodage matériel Metal/VideoToolbox.
+#   - SwiftyTorrent (XITRIX) : le dépôt XITRIX/SwiftyTorrent n'existe plus (HTTP 404) ; le paquet
+#     SwiftPM officiel de l'auteur qui embarque le moteur SwiftyTorrent/TorrentKit est
+#     XITRIX/LibTorrentSMP (produit LibTorrentSPM, framework LibTorrent, tranche ios-arm64).
+#     Il est épinglé sur le commit 563fa5cf351301282b7d4973ffb69bc937a4684e.
+#     Le binaire LibTorrent.framework référence dynamiquement @rpath/OpenSSL.framework/OpenSSL,
+#     mais LibTorrentSMP ne fournit pas OpenSSL. OpenSSL-Package 3.6.5000 (OpenSSL 3.6.5,
+#     framework dynamique ios-arm64) est donc ajouté à la cible pour qu'Xcode l'embarque dans
+#     Tachianime.app/Frameworks. Rester sur OpenSSL 3.x : la branche 4.x supprime des API
+#     dépréciées encore importées par LibTorrent (ERR_get_error, SHA256_Init, etc.).
 name: Tachianime
 options:
   bundleIdPrefix: app.tachianime
@@ -78,10 +84,20 @@ packages:
     from: 13.0.0
   UIImageColors:
     url: https://github.com/jathu/UIImageColors.git
-    from: 2.0.0
+    from: 2.2.0
   KeychainAccess:
     url: https://github.com/kishikawakatsumi/KeychainAccess.git
     from: 4.2.0
+  KSPlayer:
+    url: https://github.com/kingslay/KSPlayer.git
+    exactVersion: 2.3.4
+  LibTorrentSMP:
+    url: https://github.com/XITRIX/LibTorrentSMP.git
+    revision: 563fa5cf351301282b7d4973ffb69bc937a4684e
+  # Framework OpenSSL.framework requis au lancement par LibTorrent.framework (@rpath/OpenSSL.framework).
+  OpenSSL:
+    url: https://github.com/krzyzanowskim/OpenSSL-Package.git
+    exactVersion: 3.6.5000
 
 schemes:
   Tachianime:
@@ -128,6 +144,12 @@ targets:
         product: UIImageColors
       - package: KeychainAccess
         product: KeychainAccess
+      - package: KSPlayer
+        product: KSPlayer
+      - package: LibTorrentSMP
+        product: LibTorrentSPM
+      - package: OpenSSL
+        product: OpenSSL
     info:
       path: Tachianime/Info.plist
       properties:
@@ -155,13 +177,19 @@ targets:
         UIViewControllerBasedStatusBarAppearance: true
         UIBackgroundModes:
           - audio
+          - fetch
+        # NSAllowsArbitraryLoads must stay the only ATS exception: adding NSAllowsArbitraryLoadsForMedia,
+        # NSAllowsArbitraryLoadsInWebContent or NSAllowsLocalNetworking makes iOS 10+ ignore it, which
+        # would block plain-HTTP extension sources and the loopback torrent stream server.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-          NSAllowsArbitraryLoadsForMedia: true
-          NSAllowsArbitraryLoadsInWebContent: true
         ITSAppUsesNonExemptEncryption: false
+        NSFaceIDUsageDescription: "Tachianime utilise Face ID ou Touch ID pour verrouiller l'accès à votre bibliothèque."
+        NSLocalNetworkUsageDescription: "Tachianime utilise le réseau local pour la découverte de pairs torrents et le serveur de lecture local."
+        NSPhotoLibraryAddUsageDescription: "Tachianime enregistre les pochettes d'animés dans votre photothèque lorsque vous le demandez."
         CFBundleURLTypes:
-          - CFBundleURLName: app.tachianime.oauth
+          - CFBundleTypeRole: Viewer
+            CFBundleURLName: app.tachianime.oauth
             CFBundleURLSchemes:
               - tachianime
         LSSupportsOpeningDocumentsInPlace: true

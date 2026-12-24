@@ -847,6 +847,18 @@ final class LibraryStore: ObservableObject {
         NotificationCenter.default.post(name: .tachianimeLibraryDidChange, object: nil)
     }
 
+    /// Removes every history entry recorded for one anime.
+    func deleteHistoryForAnime(animeId: String) {
+        do {
+            try database.deleteHistory(animeId: animeId)
+            history = try database.fetchHistory(limit: 500)
+            statistics = computeStatistics()
+        } catch {
+            print("[Tachianime] Unable to delete history for anime \(animeId): \(error)")
+        }
+        NotificationCenter.default.post(name: .tachianimeHistoryDidChange, object: nil)
+    }
+
     func recomputeStatistics() {
         statistics = computeStatistics()
     }
@@ -896,6 +908,75 @@ final class LibraryStore: ObservableObject {
                 stats.animeCompleted += 1
             }
         }
+
+        // Watch status breakdown (library entries grouped by viewing state).
+        var watchStatusCounts: [String: Int] = [:]
+        for item in library {
+            let ids = [item.id] + (mergedByPrimary[item.id] ?? [])
+            let related = ids.flatMap { episodesByAnime[$0] ?? [] }
+            let seen = related.filter(\.seen).count
+            let label: String
+            if related.isEmpty {
+                label = "Aucun épisode"
+            } else if seen == 0 {
+                label = "Non commencé"
+            } else if seen == related.count {
+                label = "Terminé"
+            } else {
+                label = "En cours"
+            }
+            watchStatusCounts[label, default: 0] += 1
+        }
+        let watchStatusOrder = ["En cours", "Terminé", "Non commencé", "Aucun épisode"]
+        stats.watchStatusBreakdown = watchStatusOrder.compactMap { label in
+            guard let count = watchStatusCounts[label], count > 0 else { return nil }
+            return WatchStatistics.StatusStat(label: label, count: count)
+        }
+
+        // Tracker status breakdown and mean score (normalized on a 10-point scale).
+        var trackerStatusCounts: [String: Int] = [:]
+        var scoredLinks: [TrackerLink] = []
+        var countedTrackerLinks = Set<String>()
+        var activeTrackers = Set<TrackerService>()
+        for link in allLinks {
+            guard countedTrackerLinks.insert(link.id).inserted else { continue }
+            trackerStatusCounts[link.status.displayName, default: 0] += 1
+            activeTrackers.insert(link.tracker)
+            if link.score > 0 { scoredLinks.append(link) }
+        }
+        stats.trackedCount = countedTrackerLinks.count
+        stats.activeTrackerCount = activeTrackers.count
+        let trackerStatusOrder: [TrackerStatus] = [.current, .completed, .planning, .paused, .dropped, .repeating]
+        stats.trackerStatusBreakdown = trackerStatusOrder.compactMap { status in
+            guard let count = trackerStatusCounts[status.displayName], count > 0 else { return nil }
+            return WatchStatistics.StatusStat(label: status.displayName, count: count)
+        }
+        if !scoredLinks.isEmpty {
+            let total = scoredLinks.reduce(0.0) { partial, link in
+                let maximum = link.tracker.maximumScore
+                let normalized = maximum > 0 ? min(max(link.score, 0), maximum) / maximum * 10 : 0
+                return partial + normalized
+            }
+            stats.averageScore = total / Double(scoredLinks.count)
+        }
+
+        // Top sources among library entries (resolved through installed extensions when possible).
+        let installedExtensions = extensions.installed
+        var sourceCounts: [String: Int] = [:]
+        for item in library {
+            let sourceName = installedExtensions
+                .flatMap { $0.sources }
+                .first(where: { $0.id == item.sourceId })?.name
+                ?? installedExtensions.first(where: { $0.id == item.sourceId })?.name
+                ?? item.sourceId
+            sourceCounts[sourceName, default: 0] += 1
+        }
+        stats.sourceBreakdown = sourceCounts
+            .map { WatchStatistics.StatusStat(label: $0.key, count: $0.value) }
+            .sorted { lhs, rhs in
+                if lhs.count != rhs.count { return lhs.count > rhs.count }
+                return lhs.label.localizedCaseInsensitiveCompare(rhs.label) == .orderedAscending
+            }
 
         var genreCounts: [String: Int] = [:]
         for item in library {

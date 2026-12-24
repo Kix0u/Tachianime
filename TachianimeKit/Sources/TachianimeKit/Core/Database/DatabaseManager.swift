@@ -105,8 +105,10 @@ final class DatabaseManager: @unchecked Sendable {
             t.column("categoryId", .integer).notNull().references("categories", onDelete: .cascade)
         }
 
-        // Watch history, one row per episode.
-        try db.create(table: "history") { t in
+        // Watch history mirror, one row per episode. The table is named `library_history`
+        // because the canonical watch history owned by `AppDatabase` already uses `history`
+        // in the same SQLite file.
+        try db.create(table: "library_history") { t in
             t.autoIncrementedPrimaryKey("id")
             t.column("episodeId", .integer).notNull().unique().references("episodes", onDelete: .cascade)
             t.column("lastSeen", .integer)
@@ -188,7 +190,7 @@ final class DatabaseManager: @unchecked Sendable {
         try db.execute(sql: "CREATE INDEX IF NOT EXISTS episodes_unseen ON episodes(animeId, seen)")
         try db.execute(sql: "CREATE INDEX IF NOT EXISTS animes_categories_anime ON animes_categories(animeId)")
         try db.execute(sql: "CREATE INDEX IF NOT EXISTS animes_categories_category ON animes_categories(categoryId)")
-        try db.execute(sql: "CREATE INDEX IF NOT EXISTS history_lastSeen ON history(lastSeen)")
+        try db.execute(sql: "CREATE INDEX IF NOT EXISTS library_history_lastSeen ON library_history(lastSeen)")
         try db.execute(sql: "CREATE INDEX IF NOT EXISTS tracks_anime ON tracks(animeId)")
         try db.execute(sql: "CREATE INDEX IF NOT EXISTS tracks_tracker ON tracks(trackerId)")
         try db.execute(sql: "CREATE INDEX IF NOT EXISTS merged_animes_merge ON merged_animes(mergeId)")

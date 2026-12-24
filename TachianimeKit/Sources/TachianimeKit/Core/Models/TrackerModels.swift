@@ -64,7 +64,59 @@ enum TrackerService: String, Codable, CaseIterable, Identifiable, Hashable, Send
         }
     }
 
-    var redirectURI: String { "tachianime://oauth/callback" }
+    /// Per-service OAuth redirect registered in the app URL types (`tachianime://oauth/<service>`).
+    var redirectURI: String { "tachianime://oauth/\(rawValue)" }
+
+    /// Native score format exposed by the service.
+    var scoreFormat: TrackerScoreFormat {
+        switch self {
+        case .anilist, .myanimelist: return .points100
+        case .kitsu: return .stars5
+        case .simkl, .shikimori: return .points10
+        }
+    }
+}
+
+/// Score widget used by the tracking sheet for each service.
+enum TrackerScoreFormat: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case points10
+    case points100
+    case stars5
+    case emoji5
+
+    var id: String { rawValue }
+
+    var maximum: Double {
+        switch self {
+        case .points10, .stars5, .emoji5: return 10
+        case .points100: return 100
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .points10: return "Note sur 10"
+        case .points100: return "Note sur 100"
+        case .stars5: return "Étoiles (5)"
+        case .emoji5: return "Émojis (5)"
+        }
+    }
+
+    /// Converts a stored 0…maximumScore score to the widget value.
+    func widgetValue(forScore score: Double, service: TrackerService) -> Double {
+        let normalized = service.maximumScore > 0 ? min(max(score, 0), service.maximumScore) / service.maximumScore : 0
+        switch self {
+        case .points10: return normalized * 10
+        case .points100: return normalized * 100
+        case .stars5, .emoji5: return normalized * 5
+        }
+    }
+
+    /// Converts a widget value back to the service score scale (0…maximumScore).
+    func serviceScore(fromWidget value: Double, service: TrackerService) -> Double {
+        let clamped = min(max(value, 0), maximum)
+        return service.maximumScore * clamped / maximum
+    }
 }
 
 enum TrackerStatus: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
@@ -189,16 +241,26 @@ struct RemoteTrackerResult: Identifiable, Hashable, Sendable {
     var episodes: Int?
     var format: String?
     var year: Int?
+    var synopsis: String?
 
     var id: String { remoteId }
 
-    init(remoteId: String, title: String, coverURL: String? = nil, episodes: Int? = nil, format: String? = nil, year: Int? = nil) {
+    init(
+        remoteId: String,
+        title: String,
+        coverURL: String? = nil,
+        episodes: Int? = nil,
+        format: String? = nil,
+        year: Int? = nil,
+        synopsis: String? = nil
+    ) {
         self.remoteId = remoteId
         self.title = title
         self.coverURL = coverURL
         self.episodes = episodes
         self.format = format
         self.year = year
+        self.synopsis = synopsis
     }
 }
 

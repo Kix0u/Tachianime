@@ -1,3 +1,4 @@
+#if canImport(MPVKit)
 import Foundation
 import Libmpv
 
@@ -265,3 +266,5 @@ final class MPVCore: @unchecked Sendable {
         return "code \(code)"
     }
 }
+
+#endif

@@ -263,7 +263,7 @@ private func platformCalendarFieldValue(_ calendar: Calendar, _ date: Date, _ fi
     case 12: return Int32(components.minute ?? 0)
     case 13: return Int32(components.second ?? 0)
     case 14: return Int32((components.nanosecond ?? 0) / 1_000_000)
-    case 15: return Int32(state.timeZone.secondsFromGMT(for: date))
+    case 15: return Int32(calendar.timeZone.secondsFromGMT(for: date))
     case 16: return 0
     default: return 0
     }

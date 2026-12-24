@@ -266,6 +266,7 @@ final class ExtensionWebViewModel: NSObject, ObservableObject, WKNavigationDeleg
     private var attached = false
 
     func attach(_ view: WKWebView, request: WebViewRequest) {
+        let isNewView = self.webView !== view
         self.webView = view
         self.request = request
         view.navigationDelegate = self
@@ -274,7 +275,7 @@ final class ExtensionWebViewModel: NSObject, ObservableObject, WKNavigationDeleg
         view.allowsLinkPreview = false
         let userAgent = request.userAgent?.isEmpty == false ? (request.userAgent ?? "") : DalvikPlatformSupport.defaultUserAgent
         view.customUserAgent = userAgent
-        guard !attached else { return }
+        guard !attached || isNewView else { return }
         attached = true
         addressText = request.url
         load(request.url)

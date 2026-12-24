@@ -346,6 +346,13 @@ final class AppDatabase: @unchecked Sendable {
         }
     }
 
+    /// Deletes every history row recorded for one anime (all watched episodes of that anime).
+    func deleteHistory(animeId: String) throws {
+        try dbQueue.write { db in
+            try db.execute(sql: "DELETE FROM history WHERE animeId = ?", arguments: [animeId])
+        }
+    }
+
     // MARK: - Extensions
 
     func fetchExtensions() throws -> [InstalledExtension] {
@@ -589,6 +596,317 @@ final class AppDatabase: @unchecked Sendable {
             summary.history = try saveAll(payload.history, into: db)
             summary.trackerLinks = try saveAll(payload.trackerLinks, into: db)
             summary.downloads = try saveAll(payload.downloads, into: db)
+
+            return summary
+        }
+    }
+
+    /// Restores a decoded backup in a single GRDB transaction, section by section.
+    ///
+    /// - Parameters:
+    ///   - payload: Decoded backup content.
+    ///   - sections: Sections selected by the user; unselected sections are ignored.
+    ///   - replace: `true` replaces the data of the selected sections, `false` merges and deduplicates.
+    func restoreBackup(payload: BackupPayload, sections: BackupSections, replace: Bool) throws -> BackupImportSummary {
+        try dbQueue.write { db in
+            var summary = BackupImportSummary()
+
+            if replace {
+                if sections.contains(.libraryEntries) {
+                    for table in ["anime", "episode", "history", "trackerLink"] {
+                        try db.execute(sql: "DELETE FROM \(table)")
+                    }
+                } else {
+                    if sections.contains(.episodesProgress) {
+                        for animeId in Set(payload.episodes.map(\.animeId)) {
+                            try db.execute(sql: "DELETE FROM episode WHERE animeId = ?", arguments: [animeId])
+                        }
+                    }
+                    if sections.contains(.history) {
+                        for animeId in Set(payload.history.map(\.animeId)) {
+                            try db.execute(sql: "DELETE FROM history WHERE animeId = ?", arguments: [animeId])
+                        }
+                    }
+                    if sections.contains(.trackers) {
+                        for animeId in Set(payload.trackerLinks.map(\.animeId)) {
+                            try db.execute(sql: "DELETE FROM trackerLink WHERE animeId = ?", arguments: [animeId])
+                        }
+                    }
+                }
+                if sections.contains(.categories) {
+                    try db.execute(sql: "DELETE FROM category")
+                    try db.execute(sql: "UPDATE anime SET categoryId = NULL")
+                }
+                if sections.contains(.extensionRepositories) {
+                    for table in ["extension", "repository", "repositoryIndex"] {
+                        try db.execute(sql: "DELETE FROM \(table)")
+                    }
+                }
+                if sections.contains(.extensionPreferences) {
+                    try db.execute(sql: "DELETE FROM extensionPreference")
+                }
+            }
+
+            // MARK: Categories (payload id -> stored id remapping for manga references)
+            var categoryIDMap: [Int64: Int64] = [:]
+            var storedCategories = try Category.order(Column("sortOrder"), Column("id")).fetchAll(db)
+            if sections.contains(.categories) {
+                for incoming in payload.categories {
+                    let payloadID = incoming.id
+                    if !replace, let payloadID, let existing = storedCategories.first(where: { $0.id == payloadID }) {
+                        var merged = existing
+                        if merged.name.isEmpty { merged.name = incoming.name }
+                        if incoming.isDefault && !merged.isDefault {
+                            try db.execute(sql: "UPDATE category SET isDefault = 0")
+                            merged.isDefault = true
+                        }
+                        try merged.save(db)
+                        categoryIDMap[payloadID] = existing.id ?? payloadID
+                        summary.categories += 1
+                        summary.duplicatesMerged += 1
+                        continue
+                    }
+                    if !replace, let existing = storedCategories.first(where: { $0.name.caseInsensitiveCompare(incoming.name) == .orderedSame }), let existingID = existing.id {
+                        if incoming.isDefault && !existing.isDefault {
+                            try db.execute(sql: "UPDATE category SET isDefault = 0")
+                            var updated = existing
+                            updated.isDefault = true
+                            try updated.save(db)
+                            if let index = storedCategories.firstIndex(where: { $0.id == existingID }) {
+                                storedCategories[index] = updated
+                            }
+                        }
+                        if let payloadID { categoryIDMap[payloadID] = existingID }
+                        summary.categories += 1
+                        summary.duplicatesMerged += 1
+                        continue
+                    }
+                    var value = incoming
+                    if !replace, let payloadID, storedCategories.contains(where: { $0.id == payloadID }) {
+                        value.id = nil
+                    }
+                    try value.save(db)
+                    storedCategories.append(value)
+                    if let payloadID, let storedID = value.id {
+                        categoryIDMap[payloadID] = storedID
+                    }
+                    summary.categories += 1
+                }
+                if storedCategories.isEmpty {
+                    var fallback = Category(name: "Par défaut", sortOrder: 0, isDefault: true)
+                    try fallback.insert(db)
+                    storedCategories = [fallback]
+                }
+                if !storedCategories.contains(where: { $0.isDefault }), var first = storedCategories.first {
+                    first.isDefault = true
+                    try first.save(db)
+                }
+            }
+
+            // MARK: Library entries (anime)
+            if sections.contains(.libraryEntries) {
+                for incoming in payload.anime {
+                    var candidate = incoming
+                    if let rawCategory = candidate.categoryId {
+                        candidate.categoryId = sections.contains(.categories) ? categoryIDMap[rawCategory] : nil
+                    }
+                    if sections.contains(.categories), candidate.categoryId == nil, payload.categories.count == 1 {
+                        candidate.categoryId = storedCategories.first(where: { $0.name.caseInsensitiveCompare(payload.categories[0].name) == .orderedSame })?.id
+                    }
+                    if let existing = try Anime.fetchOne(db, key: candidate.id) {
+                        var merged = existing
+                        if merged.sourceId.isEmpty { merged.sourceId = candidate.sourceId }
+                        if merged.title.isEmpty { merged.title = candidate.title }
+                        if merged.thumbnail == nil { merged.thumbnail = candidate.thumbnail }
+                        if merged.banner == nil { merged.banner = candidate.banner }
+                        if merged.description == nil { merged.description = candidate.description }
+                        if merged.studio == nil { merged.studio = candidate.studio }
+                        if merged.year == nil { merged.year = candidate.year }
+                        if merged.malId == nil { merged.malId = candidate.malId }
+                        if merged.anilistId == nil { merged.anilistId = candidate.anilistId }
+                        if merged.customCoverURL == nil { merged.customCoverURL = candidate.customCoverURL }
+                        if merged.dateAdded == nil { merged.dateAdded = candidate.dateAdded }
+                        if merged.lastUpdated == nil || (candidate.lastUpdated ?? .distantPast) > (merged.lastUpdated ?? .distantPast) {
+                            merged.lastUpdated = candidate.lastUpdated ?? merged.lastUpdated
+                        }
+                        if merged.status == .unknown { merged.status = candidate.status }
+                        merged.genres = Array(Set(merged.genres + candidate.genres)).sorted()
+                        merged.alternativeTitles = Array(Set(merged.alternativeTitles + candidate.alternativeTitles)).sorted()
+                        merged.favorite = merged.favorite || candidate.favorite
+                        merged.pinned = merged.pinned || candidate.pinned
+                        merged.inLibrary = merged.inLibrary || candidate.inLibrary
+                        if merged.categoryId == nil { merged.categoryId = candidate.categoryId }
+                        if merged.mergedInto == nil { merged.mergedInto = candidate.mergedInto }
+                        try merged.save(db)
+                        summary.duplicatesMerged += 1
+                    } else {
+                        try candidate.save(db)
+                    }
+                    summary.anime += 1
+                }
+            }
+
+            // MARK: Episodes and progress
+            if sections.contains(.episodesProgress) {
+                for incoming in payload.episodes {
+                    if let existing = try Episode.fetchOne(db, key: incoming.id) {
+                        var merged = existing
+                        merged.seen = existing.seen || incoming.seen
+                        merged.lastPosition = max(existing.lastPosition, incoming.lastPosition)
+                        merged.duration = max(existing.duration, incoming.duration)
+                        merged.bookmark = existing.bookmark || incoming.bookmark
+                        merged.filler = existing.filler || incoming.filler
+                        merged.downloaded = existing.downloaded || incoming.downloaded
+                        if merged.title == nil { merged.title = incoming.title }
+                        if merged.scanlator == nil { merged.scanlator = incoming.scanlator }
+                        if merged.thumbnail == nil { merged.thumbnail = incoming.thumbnail }
+                        if merged.dateUpload == nil { merged.dateUpload = incoming.dateUpload }
+                        if let incomingSeen = incoming.lastSeenAt {
+                            if let current = merged.lastSeenAt {
+                                merged.lastSeenAt = max(current, incomingSeen)
+                            } else {
+                                merged.lastSeenAt = incomingSeen
+                            }
+                        }
+                        if merged.number == 0 { merged.number = incoming.number }
+                        if incoming.sortOrder != 0 { merged.sortOrder = incoming.sortOrder }
+                        try merged.save(db)
+                        summary.duplicatesMerged += 1
+                    } else {
+                        try incoming.save(db)
+                    }
+                    summary.episodes += 1
+                }
+            }
+
+            // MARK: History
+            if sections.contains(.history) {
+                for incoming in payload.history {
+                    var candidate = incoming
+                    candidate.id = nil
+                    if var existing = try HistoryEntry
+                        .filter(Column("episodeId") == candidate.episodeId)
+                        .order(Column("watchedAt").desc, Column("id").desc)
+                        .fetchOne(db) {
+                        if candidate.watchedAt >= existing.watchedAt {
+                            existing.animeId = candidate.animeId
+                            existing.animeTitle = candidate.animeTitle
+                            existing.episodeTitle = candidate.episodeTitle
+                            existing.episodeNumber = candidate.episodeNumber
+                            existing.sourceId = candidate.sourceId
+                            existing.thumbnail = candidate.thumbnail ?? existing.thumbnail
+                            existing.watchedAt = candidate.watchedAt
+                            existing.position = max(existing.position, candidate.position)
+                            existing.duration = max(existing.duration, candidate.duration)
+                            try existing.update(db)
+                        }
+                        summary.duplicatesMerged += 1
+                    } else {
+                        try candidate.insert(db)
+                    }
+                    summary.history += 1
+                }
+            }
+
+            // MARK: Tracker links
+            if sections.contains(.trackers) {
+                for incoming in payload.trackerLinks {
+                    if let existing = try TrackerLink.fetchOne(db, key: incoming.id) {
+                        var merged = existing
+                        if !incoming.remoteId.isEmpty { merged.remoteId = incoming.remoteId }
+                        if let title = incoming.remoteTitle, !title.isEmpty { merged.remoteTitle = title }
+                        merged.status = incoming.status
+                        merged.progress = max(existing.progress, incoming.progress)
+                        merged.score = incoming.score > 0 ? incoming.score : existing.score
+                        merged.totalEpisodes = incoming.totalEpisodes ?? existing.totalEpisodes
+                        merged.startDate = incoming.startDate ?? existing.startDate
+                        merged.finishDate = incoming.finishDate ?? existing.finishDate
+                        merged.enabled = existing.enabled || incoming.enabled
+                        try merged.save(db)
+                        summary.duplicatesMerged += 1
+                    } else {
+                        try incoming.save(db)
+                    }
+                    summary.trackerLinks += 1
+                }
+            }
+
+            // MARK: Extensions and repositories
+            if sections.contains(.extensionRepositories) {
+                for incoming in payload.extensions {
+                    if let existing = try InstalledExtension.fetchOne(db, key: incoming.id) {
+                        var merged = existing
+                        if merged.apkPath == nil, let path = incoming.apkPath { merged.apkPath = path }
+                        if merged.version != incoming.version, incoming.installedAt > existing.installedAt {
+                            merged.version = incoming.version
+                            merged.versionCode = incoming.versionCode ?? merged.versionCode
+                            merged.sha256 = incoming.sha256 ?? merged.sha256
+                            if let path = incoming.apkPath { merged.apkPath = path }
+                        }
+                        try merged.save(db)
+                        summary.duplicatesMerged += 1
+                    } else {
+                        try incoming.save(db)
+                    }
+                    summary.extensions += 1
+                }
+                for incoming in payload.repositories {
+                    if try RepositoryRecord.fetchOne(db, key: incoming.url) != nil {
+                        summary.duplicatesMerged += 1
+                    } else {
+                        try incoming.save(db)
+                    }
+                    summary.repositories += 1
+                }
+            }
+
+            // MARK: Saved searches
+            if sections.contains(.libraryEntries) {
+                let existingSearches = try SavedSearch.fetchAll(db)
+                for incoming in payload.savedSearches {
+                    let duplicate = existingSearches.contains { existing in
+                        existing.extensionId == incoming.extensionId
+                            && existing.name == incoming.name
+                            && existing.query == incoming.query
+                    }
+                    if duplicate {
+                        summary.duplicatesMerged += 1
+                    } else {
+                        var candidate = incoming
+                        candidate.id = nil
+                        try candidate.insert(db)
+                    }
+                    summary.savedSearches += 1
+                }
+            }
+
+            // MARK: Download metadata
+            if sections.contains(.libraryEntries) {
+                for incoming in payload.downloads {
+                    if try DownloadItem.fetchOne(db, key: incoming.id) != nil {
+                        summary.duplicatesMerged += 1
+                    } else {
+                        var candidate = incoming
+                        if candidate.status == .downloading { candidate.status = .paused }
+                        try candidate.save(db)
+                    }
+                    summary.downloads += 1
+                }
+            }
+
+            // MARK: Extension preferences
+            if sections.contains(.extensionPreferences) {
+                for (extensionId, values) in payload.extensionPreferences {
+                    for (key, value) in values {
+                        guard let text = JSONValue.encodeToString(value) else { continue }
+                        try db.execute(
+                            sql: "INSERT OR REPLACE INTO extensionPreference (extensionId, \"key\", value) VALUES (?, ?, ?)",
+                            arguments: [extensionId, key, text]
+                        )
+                        summary.extensionPreferences += 1
+                    }
+                }
+            }
 
             return summary
         }

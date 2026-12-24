@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/dalvik_selftest/make_fixture.py /tmp/tachianime-dex-fixture.dex
-          cc -std=c11 -O2 -Wall -Wextra -I TachianimeKit/Sources/CDalvikVM/include \
+          cc -std=c11 -O2 -Wall -Wextra -Werror -I TachianimeKit/Sources/CDalvikVM/include \
             tools/dalvik_selftest/selftest.c \
             TachianimeKit/Sources/CDalvikVM/DexParser.c \
             TachianimeKit/Sources/CDalvikVM/DalvikVM.c \
@@ -38,7 +38,7 @@ jobs:
       - name: Verify DEX parser self-test
         run: |
           set -euo pipefail
-          cc -std=c11 -O2 -Wall -Wextra \
+          cc -std=c11 -O2 -Wall -Wextra -Werror \
             -I TachianimeKit/Sources/CDalvikVM/include \
             -I TachianimeKit/Sources/CDalvikVM \
             tools/dalvik_selftest/parser_selftest.c \
@@ -54,16 +54,29 @@ jobs:
       - name: Select newest installed Xcode
         run: |
           set -euo pipefail
-          # macos-15 defaults to Xcode 16.4 (Swift 6.1); newer packages need Swift 6.2+.
-          XCODE_APP=$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)
+          # The app uses iOS 26 SDK API (Liquid Glass) behind #available(iOS 26.0, *) and the
+          # resolved SPM manifests need a recent Swift toolchain: pick the newest stable Xcode.
+          XCODE_APP=$(ls -d /Applications/Xcode*.app 2>/dev/null | grep -viE 'beta|release[_-]?candidate' | sort -V | tail -n 1 || true)
+          if [ -z "$XCODE_APP" ] || [ ! -d "$XCODE_APP/Contents/Developer" ]; then
+            XCODE_APP="/Applications/Xcode.app"
+          fi
+          test -d "$XCODE_APP/Contents/Developer"
           echo "Selected $XCODE_APP"
           sudo xcode-select -s "$XCODE_APP/Contents/Developer"
 
       - name: Toolchain versions
         run: |
+          set -euo pipefail
           xcodebuild -version
           swift --version
           xcodebuild -showsdks | grep -E 'iphoneos|iphonesimulator' || true
+          SDK_VERSION=$(xcrun --sdk iphoneos --show-sdk-version)
+          SDK_MAJOR=${SDK_VERSION%%.*}
+          echo "iPhoneOS SDK $SDK_VERSION"
+          if [ "$SDK_MAJOR" -lt 26 ]; then
+            echo "::error title=Xcode too old::iPhoneOS SDK $SDK_VERSION is installed; the Liquid Glass APIs need the iOS 26 SDK (Xcode 26 or newer)."
+            exit 1
+          fi
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -138,6 +151,8 @@ jobs:
             -destination 'generic/platform=iOS' \
             -clonedSourcePackagesDirPath .build/SourcePackages \
             -derivedDataPath build \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
@@ -209,7 +224,12 @@ jobs:
           test -d "$APP_PATH"
           test -x "$APP_PATH/Tachianime"
           test -f "$APP_PATH/Info.plist"
+          test -d "$APP_PATH/Frameworks/LibTorrent.framework"
+          test -f "$APP_PATH/Frameworks/LibTorrent.framework/LibTorrent"
+          test -f "$APP_PATH/Frameworks/OpenSSL.framework/OpenSSL"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :NSFaceIDUsageDescription' "$APP_PATH/Info.plist" >/dev/null
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$APP_PATH/Info.plist"
           rm -rf Payload Tachianime-unsigned.ipa
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/

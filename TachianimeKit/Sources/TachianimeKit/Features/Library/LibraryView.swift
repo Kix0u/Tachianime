@@ -26,7 +26,7 @@ struct LibraryView: View {
     @State private var selectedIDs: Set<Int64> = []
     @State private var showFilters = false
     @State private var showCategoryManager = false
-    @State private var showMigration = false
+    @State private var migrationRequest: LibraryMigrationRequest?
     @State private var mergePrimary: Anime?
     @State private var detailAnime: Anime?
     @State private var playback: PlaybackRequest?
@@ -135,20 +135,20 @@ struct LibraryView: View {
             }
             .environmentObject(env)
         }
-        .sheet(isPresented: $showMigration) {
+        .sheet(item: $migrationRequest) { request in
             NavigationStack {
-                MassMigrationView()
+                MigrateAnimeScreen(animes: request.animes)
             }
             .environmentObject(env)
         }
         .sheet(item: $mergePrimary) { anime in
             NavigationStack {
-                MergeAnimeView(primary: anime)
+                MergeAnimeScreen(primary: anime)
             }
             .environmentObject(env)
         }
         .navigationDestination(item: $detailAnime) { anime in
-            AnimeDetailView(anime: anime)
+            AnimeDetailScreen(anime: anime)
         }
         .fullScreenCover(item: $playback) { request in
             PlayerScreen(anime: request.anime, episode: request.episode, playlist: request.playlist)
@@ -361,7 +361,7 @@ struct LibraryView: View {
             }
 
             Button {
-                showMigration = true
+                migrationRequest = LibraryMigrationRequest(animes: env.library.entries.map(\.anime))
             } label: {
                 Label("Migration en masse", systemImage: "arrow.left.arrow.right")
             }
@@ -420,8 +420,10 @@ struct LibraryView: View {
                     }
                 },
                 onMigrate: {
+                    let animes = selectedSummaries.map { legacyAnime(for: $0) }
+                    guard !animes.isEmpty else { return }
                     clearSelection()
-                    showMigration = true
+                    migrationRequest = LibraryMigrationRequest(animes: animes)
                 },
                 onMessage: { message in
                     noticeMessage = message
@@ -886,4 +888,10 @@ private struct LibraryCategoryPage: View {
             isPinned: legacy?.pinned ?? false
         )
     }
+}
+
+/// Presentation payload for the migration sheet opened from the library menu or multi-selection.
+private struct LibraryMigrationRequest: Identifiable {
+    let id = UUID()
+    let animes: [Anime]
 }

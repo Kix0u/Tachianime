@@ -104,12 +104,28 @@ enum JSONValue: Codable, Hashable, Sendable {
         }
     }
 
+    /// Converts a Double to Int without trapping on NaN, infinity or out-of-range values.
+    static func safeInt(_ value: Double) -> Int? {
+        guard value.isFinite,
+              value >= -9_223_372_036_854_775_808.0,
+              value < 9_223_372_036_854_775_808.0 else { return nil }
+        return Int(value)
+    }
+
+    /// Parses an integer from a string, accepting decimal strings when they fit in Int.
+    private static func safeInt(_ string: String) -> Int? {
+        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let value = Int(trimmed) { return value }
+        guard let doubleValue = Double(trimmed) else { return nil }
+        return safeInt(doubleValue)
+    }
+
     var intValue: Int? {
         switch self {
         case let .int(value): return value
-        case let .double(value): return Int(value)
+        case let .double(value): return JSONValue.safeInt(value)
         case let .bool(value): return value ? 1 : 0
-        case let .string(value): return Int(value) ?? Double(value).map { Int($0) }
+        case let .string(value): return JSONValue.safeInt(value)
         default: return nil
         }
     }
@@ -191,12 +207,12 @@ extension KeyedDecodingContainer {
 
     func flexibleInt(_ key: Key) -> Int? {
         if let value = try? decodeIfPresent(Int.self, forKey: key) { return value }
-        if let value = try? decodeIfPresent(Double.self, forKey: key), value.isFinite { return Int(value) }
+        if let value = try? decodeIfPresent(Double.self, forKey: key) { return JSONValue.safeInt(value) }
         if let value = try? decodeIfPresent(Bool.self, forKey: key) { return value ? 1 : 0 }
         if let string = try? decodeIfPresent(String.self, forKey: key) {
             let trimmed = string.trimmingCharacters(in: .whitespaces)
             if let intValue = Int(trimmed) { return intValue }
-            if let doubleValue = Double(trimmed) { return Int(doubleValue) }
+            if let doubleValue = Double(trimmed) { return JSONValue.safeInt(doubleValue) }
         }
         return nil
     }

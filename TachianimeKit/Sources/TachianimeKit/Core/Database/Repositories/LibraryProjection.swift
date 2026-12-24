@@ -2,7 +2,7 @@ import Foundation
 import GRDB
 
 /// Mirrors the canonical library rows into the normalized GRDB tables (`animes`, `episodes`,
-/// `categories`, `animes_categories`, `history`, `tracks`, `extension_repos`,
+/// `categories`, `animes_categories`, `library_history`, `tracks`, `extension_repos`,
 /// `installed_extensions`, `merged_animes`, `saved_searches`).
 ///
 /// Called from `LibraryStore.reload()` after every library change. The reconciliation runs in a
@@ -304,10 +304,10 @@ enum LibraryProjection {
                 timeSeen: Int64(max(0, episode.lastPosition).rounded())
             )
         }
-        try db.execute(sql: "DELETE FROM history")
+        try db.execute(sql: "DELETE FROM library_history")
         for (episodeId, lastSeen) in historyLastSeen {
             try db.execute(
-                sql: "INSERT INTO history (episodeId, lastSeen, timeSeen) VALUES (?, ?, ?)",
+                sql: "INSERT INTO library_history (episodeId, lastSeen, timeSeen) VALUES (?, ?, ?)",
                 arguments: [episodeId, lastSeen, historyTimeSeen[episodeId] ?? 0]
             )
         }
@@ -337,19 +337,56 @@ enum LibraryProjection {
             )
         }
 
-        // 6. Merged animes
+        // 6. Merged animes — per-source settings (info source, updates, downloads, priority) are kept
+        // across reconciliations so the merge settings edited by the user survive every reload.
+        var preservedMergedSettings: [String: (isInfoSource: Bool, getEpisodeUpdates: Bool, downloadChapters: Bool, priority: Int)] = [:]
+        let existingMergedRows = try Row.fetchAll(
+            db,
+            sql: """
+            SELECT m.isInfoSource AS isInfoSource, m.getEpisodeUpdates AS getEpisodeUpdates,
+                   m.downloadChapters AS downloadChapters, m.priority AS priority,
+                   p.sourceId AS primarySourceId, p.url AS primaryUrl,
+                   c.sourceId AS secondarySourceId, c.url AS secondaryUrl
+            FROM merged_animes m
+            JOIN animes p ON p.id = m.mergeId
+            JOIN animes c ON c.id = m.animeId
+            """
+        )
+        for row in existingMergedRows {
+            let primarySource: String = row["primarySourceId"]
+            let primaryURL: String = row["primaryUrl"]
+            let secondarySource: String = row["secondarySourceId"]
+            let secondaryURL: String = row["secondaryUrl"]
+            let key = Anime.makeID(sourceId: primarySource, url: primaryURL) + "|" + Anime.makeID(sourceId: secondarySource, url: secondaryURL)
+            let info: Bool = row["isInfoSource"]
+            let updates: Bool = row["getEpisodeUpdates"]
+            let downloads: Bool = row["downloadChapters"]
+            let priority: Int64 = row["priority"]
+            preservedMergedSettings[key] = (info, updates, downloads, Int(priority))
+        }
         try db.execute(sql: "DELETE FROM merged_animes")
         var mergedPriority = 0
         for anime in animes {
             guard let primaryLegacyId = anime.mergedInto,
                   let mergeId = animeIdByLegacyId[primaryLegacyId] else { continue }
             let animeId = animeIdByLegacyId[anime.id]
+            let saved = preservedMergedSettings[primaryLegacyId + "|" + anime.id]
+            let priority = saved?.priority ?? mergedPriority
             try db.execute(
                 sql: """
                 INSERT INTO merged_animes (mergeId, animeId, animeUrl, animeSourceId, isInfoSource, getEpisodeUpdates, downloadChapters, priority)
-                VALUES (?, ?, ?, ?, 0, 1, 0, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                arguments: [mergeId, animeId, anime.url, anime.sourceId, mergedPriority]
+                arguments: [
+                    mergeId,
+                    animeId,
+                    anime.url,
+                    anime.sourceId,
+                    saved?.isInfoSource ?? false,
+                    saved?.getEpisodeUpdates ?? true,
+                    saved?.downloadChapters ?? false,
+                    priority
+                ]
             )
             mergedPriority += 1
         }

@@ -86,6 +86,11 @@ final class HeadlessWebViewSolver: NSObject {
         }
     }
 
+    /// Returns true when the page looks like an anti-bot interstitial or an interactive challenge.
+    static func isChallengePage(title: String, href: String, text: String) -> Bool {
+        Session.isChallengePage(title: title, href: href, text: text)
+    }
+
     private static func activeWindowScene() -> UIWindowScene? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         if let active = scenes.first(where: { $0.activationState == .foregroundActive }) {
@@ -149,7 +154,8 @@ private final class Session: NSObject, WKNavigationDelegate, WKUIDelegate {
         let view = WKWebView(frame: frame, configuration: configuration)
         view.navigationDelegate = self
         view.uiDelegate = self
-        view.customUserAgent = options.userAgent?.isEmpty == false ? options.userAgent : HeadlessWebViewSolver.defaultUserAgent
+        let resolvedUserAgent = options.userAgent?.isEmpty == false ? (options.userAgent ?? HeadlessWebViewSolver.defaultUserAgent) : HeadlessWebViewSolver.defaultUserAgent
+        view.customUserAgent = resolvedUserAgent
         view.allowsBackForwardNavigationGestures = false
         view.allowsLinkPreview = false
         view.isUserInteractionEnabled = false
@@ -174,7 +180,7 @@ private final class Session: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView = view
 
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: max(options.timeout, 10))
-        request.setValue(HeadlessWebViewSolver.defaultUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(resolvedUserAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("fr-FR,fr;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
         for (name, value) in options.headers where !name.isEmpty {
             if name.lowercased() == "user-agent" {

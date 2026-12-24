@@ -75,7 +75,7 @@ struct AnimeEditSheet: View {
                 } header: {
                     Text("Trackers")
                 } footer: {
-                    Text("Ces identifiants servent au suivi de progression et au passage automatique des intros et outrost. Ils sont détectés automatiquement quand la source les fournit.")
+                    Text("Ces identifiants servent au suivi de progression et au passage automatique des intros et des outros. Ils sont détectés automatiquement quand la source les fournit.")
                 }
             }
             .navigationTitle("Modifier l'animé")

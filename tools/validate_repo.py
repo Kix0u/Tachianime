@@ -6,7 +6,8 @@ Checks:
   2. Valid JSON files.
   3. JavaScript syntax (node --check).
   4. Unfinished markers (TODO, FIXME, "not implemented", "unimplemented") in Swift / JS.
-  5. Duplicate top-level Swift type declarations (non-private, across the module).
+  5. Duplicate top-level Swift type declarations (non-private, across the module) and duplicate
+     Swift file names inside one target (Xcode *.stringsdata output collision).
   6. Balanced delimiters in Swift files (comments and string literals ignored).
   7. Required paths and repository layout.
   8. CI workflow and XcodeGen contract tokens.
@@ -27,7 +28,7 @@ import sys
 
 SKIP_DIRS = {
     ".git", ".build", ".swiftpm", "build", "DerivedData", "node_modules",
-    "Payload", "xcuserdata", "Tachianime.xcodeproj", "_reference_anikku",
+    "Payload", "xcuserdata", "Tachianime.xcodeproj", "_reference_anikku", ".review_tmp",
 }
 
 # Names are split so that this validator never matches itself.
@@ -102,14 +103,14 @@ REQUIRED_PATHS = [
     "TachianimeKit/Sources/TachianimeKit/Core/Player/AVPlayerEngine.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/Player/MPVPlayerEngine.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/Player/AniSkipService.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Services/Trackers/TrackerManager.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Services/Downloads/DownloadManager.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Services/Downloads/HLSDownloader.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/Services/Backup/BackupService.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Trackers/TrackerManager.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Downloads/DownloadManager.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Downloads/HLSDownloader.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Backup/BackupService.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/DesignSystem/DesignSystem.swift",
     "TachianimeKit/Sources/TachianimeKit/Features/Library/LibraryView.swift",
     "TachianimeKit/Sources/TachianimeKit/Features/Details/AnimeDetailView.swift",
-    "TachianimeKit/Sources/TachianimeKit/Features/Player/PlayerScreen.swift",
+    "TachianimeKit/Sources/TachianimeKit/Features/PlayerUI/PlayerScreen.swift",
     "TachianimeKit/Sources/TachianimeKit/Features/Browse/BrowseHomeView.swift",
     "TachianimeKit/Sources/TachianimeKit/Features/Browse/BrowsePreferences.swift",
     "TachianimeKit/Sources/TachianimeKit/Features/Browse/BrowseResultsComponents.swift",
@@ -196,6 +197,9 @@ WORKFLOW_TOKENS = [
     "-configuration Release",
     "-sdk iphoneos",
     'CODE_SIGN_IDENTITY=""',
+    "ARCHS=arm64",
+    "-Werror",
+    "iPhoneOS SDK",
     "CODE_SIGNING_ALLOWED=NO",
     "CODE_SIGNING_REQUIRED=NO",
     "Payload",
@@ -224,6 +228,8 @@ PROJECT_TOKENS = [
     "tachianime",
     "UIBackgroundModes",
     "NSAppTransportSecurity",
+    "NSAllowsArbitraryLoads: true",
+    "NSFaceIDUsageDescription",
     "ITSAppUsesNonExemptEncryption",
     "CFBundleURLSchemes",
     "SWIFT_OBJC_BRIDGING_HEADER",
@@ -561,6 +567,18 @@ def main():
             where = ", ".join("%s:%d" % (entry[0], entry[2]) for entry in visible)
             fail("swift", "type de premier niveau dupliqué « %s » : %s" % (name, where))
 
+    # Xcode derives one *.stringsdata per source file from its base name: two Swift files with the
+    # same name in one target fail the build with "Multiple commands produce ... .stringsdata".
+    for target_root in ("TachianimeKit/Sources/TachianimeKit", "TachianimeKit/Sources/CDalvikVM", "Tachianime"):
+        by_name = {}
+        for rel_path in rel_files:
+            if rel_path.startswith(target_root + "/") and rel_path.lower().endswith(".swift"):
+                key = os.path.basename(rel_path).lower()
+                by_name.setdefault(key, []).append(rel_path)
+        for name, paths in sorted(by_name.items()):
+            if len(paths) > 1:
+                fail("swift", "nom de fichier Swift dupliqué dans la cible « %s » : %s" % (name, ", ".join(sorted(paths))))
+
     # 7. Required paths -----------------------------------------------------
     path_set = set(rel_files)
     for required in REQUIRED_PATHS:
@@ -611,6 +629,14 @@ def main():
                 fail("ci", "project.yml : jeton attendu absent « %s »" % token)
         if "TachianimeKit" not in project_text or "package: TachianimeKit" not in project_text:
             fail("ci", "project.yml : la dépendance du paquet local TachianimeKit est incomplète")
+        # Granular ATS keys disable NSAllowsArbitraryLoads on iOS 10+, which blocks plain-HTTP sources.
+        active_project_lines = [
+            line for line in project_text.splitlines() if not line.lstrip().startswith("#")
+        ]
+        active_project_text = "\n".join(active_project_lines)
+        for forbidden in ("NSAllowsArbitraryLoadsForMedia", "NSAllowsArbitraryLoadsInWebContent", "NSAllowsLocalNetworking"):
+            if forbidden in active_project_text:
+                fail("ci", "project.yml : la clé ATS %s désactive NSAllowsArbitraryLoads sur iOS 10+" % forbidden)
 
     package_path = os.path.join(root, "TachianimeKit", "Package.swift")
     if os.path.isfile(package_path):

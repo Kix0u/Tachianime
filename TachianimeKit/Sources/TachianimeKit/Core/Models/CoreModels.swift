@@ -402,14 +402,43 @@ struct WatchStatistics: Sendable {
     var animeCompleted: Int = 0
     var animeInLibrary: Int = 0
     var downloadedEpisodes: Int = 0
+    var trackedCount: Int = 0
+    var activeTrackerCount: Int = 0
+    /// Mean tracker score normalized on a 10-point scale (nil when no entry is scored).
+    var averageScore: Double? = nil
     var genreBreakdown: [GenreStat] = []
     var scoreBreakdown: [ScoreStat] = []
     var monthlyActivity: [MonthlyStat] = []
+    var watchStatusBreakdown: [StatusStat] = []
+    var trackerStatusBreakdown: [StatusStat] = []
+    var sourceBreakdown: [StatusStat] = []
+
+    struct StatusStat: Identifiable, Hashable, Sendable {
+        var label: String
+        var count: Int
+        var id: String { label }
+    }
 
     struct GenreStat: Identifiable, Hashable, Sendable {
         var genre: String
         var count: Int
         var id: String { genre }
+    }
+
+    /// Formatted as days / hours / minutes for the statistics cards and history header.
+    static func formatWatchTime(_ seconds: TimeInterval) -> String {
+        let totalMinutes = Int(max(0, seconds)) / 60
+        let days = totalMinutes / 1440
+        let hours = (totalMinutes % 1440) / 60
+        let minutes = totalMinutes % 60
+        if days > 0 {
+            return hours > 0 ? "\(days) j \(hours) h" : "\(days) j"
+        }
+        if hours > 0 {
+            return minutes > 0 ? "\(hours) h \(minutes) min" : "\(hours) h"
+        }
+        if minutes > 0 { return "\(minutes) min" }
+        return "\(Int(max(0, seconds))) s"
     }
 
     struct ScoreStat: Identifiable, Hashable, Sendable {

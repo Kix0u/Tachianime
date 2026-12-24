@@ -9,7 +9,7 @@ Ce document décrit l'organisation interne de l'application : couches, base de d
 - **État observable sur le thread principal** : les stores et services exposés à SwiftUI sont des `ObservableObject` annotés `@MainActor`. Les calculs lourds (réseau, bytecode Dalvik, décodage, fichiers) s'exécutent hors du thread principal.
 - **iOS 17 minimum, iOS 26 prêt** : les API récentes (Liquid Glass, `tabBarMinimizeBehavior`) sont isolées derrière `if #available(iOS 26.0, *)`. Les vues utilisent sinon des matériaux translucides classiques.
 - **Pas de backend, pas de magie** : chaque écran est alimenté par un service du contrat `docs/CONTRACTS.md` (document interne de conception). Les modèles partagés vivent dans `Core/Models`.
-- **Indépendance** : Tachianime est un projet autonome ; aucune dédicace, mention ou crédit à une autre application n'apparaît dans l'interface, le code ou le README. Seule référence externe conservée, à titre technique pour l'alignement fonctionnel du format d'extensions et de l'API des sources : https://github.com/komikku-app/anikku.
+- **Indépendance** : Tachianime est un projet autonome ; aucune dédicace, mention ou crédit à une autre application n'apparaît dans l'interface, le code, la documentation ou le README.
 
 ## 2. Schéma général
 
@@ -170,17 +170,17 @@ Les stores publient leurs changements via `@Published` et, pour les modification
 
 | Moteur | Fichiers | Technologies | Cas d'usage |
 | --- | --- | --- | --- |
-| AVPlayer | `AVPlayerEngine.swift` | `AVPlayer`, `AVPlayerLayer`, `AVPictureInPictureController`, `AVRoutePickerView`, `AVMediaSelectionGroup` | HLS `.m3u8`, MP4, MOV, M4V, TS ; PiP natif, AirPlay, sous-titres VTT et SRT convertis en WebVTT. |
-| MPV | `MPVPlayerEngine.swift`, `MPVCore.swift` | MPVKit (`Libmpv`), FFmpeg, libass, `CAMetalLayer`, VideoToolbox, MoltenVK | MKV, WebM, OGV, conteneurs exotiques, sous-titres `.ass` / `.ssa` animés, secours si AVPlayer échoue. |
+| KSPlayer | `VideoPlayerEngine.swift` | KSPlayer 2.3.4 (FFmpegKit 6.1.x : FFmpeg, libass), Metal / VideoToolbox | Moteur principal : MP4, HLS, MKV, WebM, multi-audio, sous-titres `.ass` / `.ssa` / `.srt` / `.vtt`, PiP et AirPlay. |
+| AVPlayer | `AVPlayerEngine.swift` | `AVPlayer`, `AVPlayerLayer`, `AVPictureInPictureController`, `AVRoutePickerView`, `AVMediaSelectionGroup` | Moteur de repli si KSPlayer échoue ; HLS `.m3u8`, MP4, MOV, M4V, TS ; PiP natif, AirPlay, sous-titres VTT et SRT convertis en WebVTT. |
 
 Règles de sélection (dans `PlayerViewModel`) :
 
-- un flux HLS (streaming), MP4, MOV, M4V ou TS sans sous-titre ASS part sur AVPlayer ;
-- un MKV, WebM, un type inconnu, une playlist HLS téléchargée localement (`file://…/index.m3u8`) ou une demande de sous-titre ASS part sur MPV ;
-- en cas d'échec du moteur initial, l'autre moteur est tenté une fois (bascule automatique), puis une erreur claire est affichée ;
+- les flux `magnet:` et `.torrent` passent d'abord par `TorrentStreamService` (LibTorrentSPM) qui expose un flux HTTP local séquentiel, puis par le lecteur ;
+- toutes les sources directes partent sur KSPlayer (`preferredEngineKind` renvoie `.ksplayer`) ; les en-têtes HTTP (Référent, User-Agent, cookies) de la source sont transmis au moteur ;
+- en cas d'échec de KSPlayer, AVPlayer est tenté une fois (bascule automatique), puis une erreur claire est affichée ;
 - un téléchargement local est détecté avant tout appel réseau par `DownloadManager.localURL(for:)`.
 
-Le moteur MPV est configuré avec `vo=gpu-next`, `gpu-api=vulkan`, `gpu-context=moltenvk`, `hwdec=videotoolbox`, `subs-match-os-language=yes`, `subs-fallback=yes`, `keep-open=yes`. Les en-têtes HTTP de la source sont transmis par `http-header-fields`, la position de départ par `start`, les pistes sont choisies par `aid` / `sid`, et les sous-titres externes sont ajoutés par `sub-add`. Tous les appels libmpv sont sérialisés sur une file dédiée ; la destruction passe par `mpv_terminate_destroy`.
+Les fichiers historiques `MPVPlayerEngine.swift` et `MPVCore.swift` sont conservés mais entièrement ignorés à la compilation (`#if canImport(MPVKit)`, paquet non déclaré). Le rendu des sous-titres personnalisés est assuré par une couche SwiftUI superposée aux `SubtitleModel.parts` de KSPlayer.
 
 ### 6.2 Pipeline de lecture
 
@@ -204,7 +204,7 @@ Le moteur MPV est configuré avec `vo=gpu-next`, `gpu-api=vulkan`, `gpu-context=
 
 ## 7. Services
 
-### 7.1 Trackers (`Core/Services/Trackers`)
+### 7.1 Trackers (`Core/Trackers`)
 
 | Fichier | Rôle |
 | --- | --- |
@@ -221,7 +221,7 @@ Le moteur MPV est configuré avec `vo=gpu-next`, `gpu-api=vulkan`, `gpu-context=
 
 Les identifiants client (ID) sont enregistrés dans `UserDefaults` (préfixe `tachianime.tracker.credentials.`), les secrets et jetons dans le trousseau. `syncEpisodeSeen` élève la progression au maximum entre la valeur locale et le numéro de l'épisode, passe le statut à « terminé » lorsque tous les épisodes sont vus et pousse la mise à jour ; les erreurs réseau sont conservées dans `lastError` sans bloquer la lecture.
 
-### 7.2 Téléchargements (`Core/Services/Downloads`)
+### 7.2 Téléchargements (`Core/Downloads`)
 
 - **Stockage** : `Application Support/Tachianime/Downloads/items/<sha256(episodeId)>/` avec le fichier vidéo, le dossier `subtitles/` et les segments HLS. La racine est exposée par `DownloadManager.storageDirectory()`.
 - **Fichiers directs** : `URLSessionConfiguration.background(withIdentifier: "app.tachianime.downloads")`, tâches de téléchargement avec reprise (`resumeData`), en-têtes personnalisés, déplacement atomique vers le dossier final.
@@ -230,7 +230,7 @@ Les identifiants client (ID) sont enregistrés dans `UserDefaults` (préfixe `ta
 - **File d'attente** : deux téléchargements simultanés au maximum, états `queued`, `downloading`, `paused`, `completed`, `failed`, `cancelled`. `NWPathMonitor` applique l'option « Wi-Fi uniquement » et met les téléchargements en attente le cas échéant.
 - **Cohérence** : chaque changement d'état est enregistré dans la table `download`, répercute le drapeau `episode.downloaded`, publie les notifications et met à jour l'interface. `BackgroundDownloadAppDelegate.swift` fournit `TachianimeAppDelegate` et `BackgroundSessionRegistry` pour les réveils système.
 
-### 7.3 Sauvegardes (`Core/Services/Backup`)
+### 7.3 Sauvegardes (`Core/Backup`)
 
 - `BackupService` assemble un `BackupPayload` (version de format 1) : instantané de la base + réglages (`AppSettings.allValues()`), daté et versionné.
 - **JSON** : `Tachianime-AAAAAMMJJ-HHmmss.tachibackup.json` (dates ISO 8601), écrit dans `tmp/TachianimeBackups`.
@@ -297,7 +297,7 @@ SourcesTabView → BrowseSourceScreen → ExtensionManager.popular / latest / se
 ```
 Bouton épisode → PlaybackRequest → PlayerScreen
   → DownloadManager.localURL(for:) ?: ExtensionManager.videos(for:anime:)
-  → PlayerViewModel choisit AVPlayer ou MPV → lecture
+  → flux torrent ? TorrentStreamService (LibTorrentSPM) → KSPlayer (repli AVPlayer) → lecture
   → LibraryStore.recordHistory puis updatePlayback + updateHistory (moteur prêt)
   → seuil atteint : LibraryStore.setEpisodeSeen → TrackerManager.syncEpisodeSeen → API du tracker
 ```
@@ -334,7 +334,7 @@ MassMigrationView → LibraryStore.migrationCandidates(from:to:)
 - **Moteur Dalvik** : une file série par extension possède sa propre VM C11 (non thread-safe). Les appels natifs réseau (`URLSession`) et WebView (bascule `@MainActor` via `PlatformWebSupport`) bloquent cette file uniquement. Les sessions sont invalidées et libérées à la désinstallation ou à la mise à jour.
 - **Réseau** : `URLSession` asynchrone avec délais explicites (30 s par défaut pour les extensions, 20 s pour les trackers). Les appels de catalogue multiples utilisent des groupes de tâches.
 - **Téléchargements** : délégués `URLSession` sur file système, remontée vers `@MainActor` par `Task { @MainActor in ... }` ; `HLSDownloader` est isolé et vérifie l'annulation entre les segments.
-- **MPV** : toutes les commandes et la boucle d'événements sont sérialisées sur une file dédiée ; les rappels vers l'interface repassent sur le thread principal. La destruction libère le handle et la couche Metal.
+- **Lecteur** : `PlayerViewModel` pilote KSPlayer (moteur principal) et AVPlayer (repli) sur le thread principal ; les rappels de KSPlayer repassent sur le thread principal. `TorrentStreamService` héberge un serveur HTTP local sur `127.0.0.1` et libère session, handle et fichiers à l'annulation.
 - **Images** : cache mémoire et disque géré par Nuke (`ImagePipeline.shared`), palettes d'art mises en cache en mémoire.
 
 ## 11. Sécurité, limites et points d'attention
@@ -343,15 +343,15 @@ MassMigrationView → LibraryStore.migrationCandidates(from:to:)
 - **Limites du moteur Dalvik** : pas de ramasse-miettes, profondeur d'appel bornée, pas de lecture du manifeste binaire Android (le paquet et la version proviennent de l'index du dépôt et les sources sont découvertes dans les DEX), coroutines réellement suspendues signalées par une erreur explicite, décodage typé `kotlinx.serialization` limité aux arbres JSON. Les tests sur appareil avec des dépôts réels restent nécessaires.
 - **ATS** : `NSAllowsArbitraryLoads` est activé pour permettre aux sources de streaming en HTTP et aux WebView de fonctionner ; les dépôts devraient privilégier HTTPS.
 - **Trackers** : les jetons ne quittent jamais l'appareil et ne sont pas exportés. Les identifiants OAuth sont fournis par l'utilisateur ; Tachianime n'embarque aucun secret. Certains fournisseurs (Kitsu notamment) peuvent refuser l'autorisation des clients publics : l'erreur de l'API est remontée telle quelle.
-- **MPVKit** : le produit `MPVKit` est distribué sous LGPL v3 et embarque libmpv, FFmpeg et libass. Toute redistribution de l'application doit respecter cette licence (voir la documentation de la dépendance). Le produit `MPVKit-GPL` n'est pas utilisé.
+- **Licences des moteurs** : `KSPlayer` 2.3.4 et `FFmpegKit` (kingslay) sont publiés sous GPL v3 ; `LibTorrentSMP` ne déclare pas de fichier de licence ; `OpenSSL-Package` (OpenSSL 3.6.5) est sous Apache 2.0. Toute redistribution du binaire doit respecter ces conditions (voir `docs/BUILD.md`, section 8).
 - **iCloud** : l'écriture directe dans le conteneur ubiquity nécessite un entitlement iCloud et une signature avec un compte développeur. L'IPA non signé ne l'inclut pas ; l'export via la feuille de partage vers iCloud Drive reste fonctionnel.
 - **Sessions d'arrière-plan** : `TachianimeAppDelegate` est branché dans la coquille via `@UIApplicationDelegateAdaptor(TachianimeAppDelegate.self)` dans `Tachianime/TachianimeApp.swift` ; il enregistre les gestionnaires de fin d'événements de session pour que le système les transmette au réveil.
-- **Vérification** : le dépôt est compilé par le workflow GitHub Actions (`macos-15`, SDK iPhoneOS, Release, sans signature). Les tests sur appareil restent nécessaires pour valider le rendu MPV, le PiP, AirPlay, les défis WebView et les flux OAuth réels.
+- **Vérification** : le dépôt est compilé par le workflow GitHub Actions (`macos-15`, SDK iPhoneOS 26+, Release, sans signature). Les tests sur appareil restent nécessaires pour valider le rendu KSPlayer/AVPlayer, le streaming torrent, le PiP, AirPlay, les défis WebView et les flux OAuth réels.
 
 ## 12. Reproductibilité
 
 - `project.yml` (XcodeGen) décrit la cible, l'Info.plist généré, les réglages, le bridging header C ↔ Swift (`SWIFT_OBJC_BRIDGING_HEADER`) et un schéma partagé `Tachianime` utilisé par `xcodebuild`.
-- `TachianimeKit/Package.swift` épingle les dépendances SPM (GRDB 7, Nuke 13, SwiftSoup 2.8+, ZIPFoundation 0.9.19+, MPVKit exactement 1.1.1) et déclare la cible C11 `CDalvikVM` (en-tête public `include/CDalvikVM.h`), dépendance de `TachianimeKit`.
+- `TachianimeKit/Package.swift` épingle les dépendances SPM (GRDB 7+, Nuke 13+, SwiftSoup 2.8+, Kanna 6+, ZIPFoundation 0.9.19+, SwiftProtobuf 1.28+, Alamofire exactement 5.10.2, CryptoSwift 1.8+, UIImageColors 2+, KeychainAccess 4.2+, KSPlayer exactement 2.3.4, LibTorrentSMP révision `563fa5cf`, OpenSSL-Package exactement 3.6.5000 pour `OpenSSL.framework` embarqué avec `LibTorrent.framework`) et déclare la cible C11 `CDalvikVM` (en-tête public `include/CDalvikVM.h`), dépendance de `TachianimeKit`.
 - Aucun `.xcodeproj` n'est versionné : il est régénéré à chaque build. `Tachianime/Info.plist` est généré par XcodeGen.
 - `tools/validate_repo.py` vérifie l'identité du projet (fichiers Swift, C, docs et workflow), la validité des JSON, l'absence de marqueurs inachevés, les doublons de déclarations de types, l'équilibre des délimiteurs Swift, la présence des sources C/Dalvik et des shims, les jetons du projet, du paquet et du workflow, ainsi que l'absence de dépôt embarqué, de script JavaScript ou de moteur JavaScriptCore dans le paquet.
 - Le workflow GitHub Actions exécute les auto-tests C11 (`tools/dalvik_selftest` : `selftest.c` et `parser_selftest.c`, fixture DEX générée par `make_fixture.py`) et le test de fumée sur extensions réelles (`tools/apk_e2e/real_apk_e2e.py` : chargement, instanciation, `getFilterList()` et requête populaire sur deux APK publics) avant la compilation Xcode.

@@ -162,6 +162,7 @@ struct ExtensionDetailsScreen: View {
         .sheet(isPresented: $showPreferences) {
             if let record {
                 ExtensionPreferencesView(extensionId: record.id, extensionName: record.name)
+                    .environmentObject(env)
             }
         }
         .alert("Désinstaller l'extension ?", isPresented: $showUninstallConfirmation) {

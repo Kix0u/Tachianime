@@ -405,6 +405,25 @@ enum DalvikPlatformSupport {
 
 // MARK: - Synchronous HTTP engine
 
+/// Thread-safe hand-off between the URLSession completion handler and the waiting extension queue.
+private final class HTTPOutcomeBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Result<(Data, URLResponse), Error>?
+
+    var value: Result<(Data, URLResponse), Error>? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return storage
+        }
+        set {
+            lock.lock()
+            storage = newValue
+            lock.unlock()
+        }
+    }
+}
+
 enum PlatformHTTP {
     struct Outcome {
         var code: Int
@@ -476,15 +495,15 @@ enum PlatformHTTP {
         let session = URLSession(configuration: configuration)
         defer { session.finishTasksAndInvalidate() }
 
-        var outcome: Result<(Data, URLResponse), Error>?
+        let box = HTTPOutcomeBox()
         let semaphore = DispatchSemaphore(value: 0)
         let task = session.dataTask(with: urlRequest) { data, response, error in
             if let error {
-                outcome = .failure(error)
+                box.value = .failure(error)
             } else if let response {
-                outcome = .success((data ?? Data(), response))
+                box.value = .success((data ?? Data(), response))
             } else {
-                outcome = .failure(DalvikError.runtime("Réponse HTTP vide."))
+                box.value = .failure(DalvikError.runtime("Réponse HTTP vide."))
             }
             semaphore.signal()
         }
@@ -493,7 +512,7 @@ enum PlatformHTTP {
             task.cancel()
             throw DalvikError.runtime("Délai HTTP dépassé pour \(url.absoluteString).")
         }
-        guard let outcome else {
+        guard let outcome = box.value else {
             throw DalvikError.runtime("Échec HTTP inconnu.")
         }
         let data: Data
@@ -1345,8 +1364,13 @@ private func handleOkHttpCall(
             var part = "Content-Disposition: form-data; name=\"\(name)\""
             var payload = Data()
             if method == "addPart" {
-                if let body = DalvikPlatformSupport.resolveBody(vm, pRef(args, 0)) {
-                    payload = body.data
+                // addPart(headers, body): the request body is the last argument, not the headers.
+                for value in args.reversed() where value.kind == DVKind.object && value.ref != 0 {
+                    if vm.nativeObject(for: value.ref, as: PlatformRequestBodyState.self) != nil,
+                       let body = DalvikPlatformSupport.resolveBody(vm, value.ref) {
+                        payload = body.data
+                        break
+                    }
                 }
             } else if isFile, let bodyRef = args.last?.ref, let body = DalvikPlatformSupport.resolveBody(vm, bodyRef) {
                 let filename = pString(vm, args, 1) ?? "file"
