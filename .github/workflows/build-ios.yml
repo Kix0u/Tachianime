@@ -15,12 +15,10 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build unsigned IPA
-    runs-on: macos-26-intel
-    timeout-minutes: 45
-    env:
-      BJVM_BUILD_DIR: /tmp/tachianime-bjvm-selftest
+  verify:
+    name: Verify engine
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -67,6 +65,22 @@ jobs:
         run: |
           set -euo pipefail
           python3 tools/apk_e2e/real_apk_e2e.py
+
+  build:
+    name: Build unsigned IPA
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    env:
+      BJVM_BUILD_DIR: /tmp/tachianime-bjvm-selftest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Fetch embedded JVM runtime
+        run: |
+          set -euo pipefail
+          bash scripts/fetch_jvm_runtime.sh
+          bash scripts/fetch_jvm_runtime.sh --verify-only
 
       - name: Select newest installed Xcode
         run: |
