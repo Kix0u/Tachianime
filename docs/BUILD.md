@@ -148,7 +148,7 @@ Le workflow `.github/workflows/build-ios.yml` s'exécute :
 11. Empaquetage : `Payload/Tachianime.app` → `Tachianime-unsigned.ipa`, avec contrôle du binaire, de l'`Info.plist` et des JAR embarqués dans `JvmRuntime/`.
 12. Publication de l'artefact **`Tachianime-unsigned-ipa`** (fichier `Tachianime-unsigned.ipa`, conservé 30 jours).
 
-Le job s'exécute sur `macos-15` et sélectionne le Xcode stable le plus récent installé par l'image du runner. Le SDK iPhoneOS doit être au moins iOS 26 : les blocs `#available(iOS 26.0, *)` référencent des symboles (`glassEffect`, `tabBarMinimizeBehavior`) qui n'existent que dans ce SDK, même s'ils ne s'exécutent que sur iOS 26. Si l'image ne fournit pas Xcode 26, l'étape « Toolchain versions » échoue avec un message explicite.
+Le job s'exécute sur `macos-26-intel` et sélectionne le Xcode stable le plus récent installé par l'image du runner. Le SDK iPhoneOS doit être au moins iOS 26 : les blocs `#available(iOS 26.0, *)` référencent des symboles (`glassEffect`, `tabBarMinimizeBehavior`) qui n'existent que dans ce SDK, même s'ils ne s'exécutent que sur iOS 26. Si l'image ne fournit pas Xcode 26, l'étape « Toolchain versions » échoue avec un message explicite.
 
 ### 4.2 Récupérer l'IPA
 

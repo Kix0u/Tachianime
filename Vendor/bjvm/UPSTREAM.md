@@ -37,11 +37,20 @@ scanner), `.idea/`, and `vm/bin/` (Emscripten-only CLI) are not vendored.
   (macOS `mmap(PROT_WRITE | PROT_EXEC | MAP_JIT)` arena) are **excluded** from
   the vendored tree. `vm/interpreter_only.c` provides no-op/`NULL` stubs for
   `dumb_jit_compile`, `free_dumb_jit_result` and `initialize_jit_arena`.
-- Upstream already short-circuits its JIT entry point (`attempt_jit` returns
-  immediately in this commit); the vendored build never emits or maps
-  executable memory. The only `mmap` call left in the compiled sources is
-  `PROT_READ` for JAR mapping in `vm/classpath.c`.
-- No Emscripten, no `pthread_jit_write_with_callback_np`, no `MAP_JIT`.
+- `vm/config.h` defines `BJVM_INTERPRETER_ONLY 1`. In `vm/interpreter2.c`
+  this compiles `ConsiderJitEntry` to an empty statement and `attempt_jit` to
+  a no-op, so no JIT entry branch, JIT call counter or trampoline call exists
+  in the interpreter-only build.
+- `vm/wasm_trampolines.c` and `vm/wasm/wasm_utils.c` are excluded from the
+  Xcode target and from the Linux self-test build. Their headers remain for
+  type declarations only; no WebAssembly code generator or JIT trampoline is
+  linked into the app.
+- `natives/share/sun/nio/fs/UnixNativeDispatcher.c` (`UnixFileDispatcherImpl.map0`)
+  rejects `PROT_EXEC` and strips it from Java NIO file mappings. On iOS the
+  only executable mappings are the Mach-O text segments of the app binary;
+  bjvm never calls `mprotect`, `MAP_JIT`, `pthread_jit_write_with_callback_np`
+  or `mmap` with `PROT_EXEC`. The only other `mmap` call is `PROT_READ` for
+  JAR mapping in `vm/classpath.c`.
 
 ## Local source changes (complete list)
 
@@ -51,9 +60,14 @@ scanner), `.idea/`, and `vm/bin/` (Emscripten-only CLI) are not vendored.
    grow and aborts at 200 live handles.
 2. `vm/dumb_jit.c` and `vm/jit_allocator.c` removed; `vm/interpreter_only.c`
    added (see above).
-3. `vm/config.h`, `vm/natives_registration.c` generated for the vendored build.
-4. `vm/bin/` (Emscripten entrypoint) removed.
-5. `bridge/` added: `tjvm_bridge.h` / `tjvm_bridge.c` (Tachianime C API).
+3. `vm/config.h` adds `BJVM_INTERPRETER_ONLY 1`; `vm/interpreter2.c` guards
+   the JIT call path out at compile time under that macro.
+4. `natives/share/sun/nio/fs/UnixNativeDispatcher.c`: `map0` rejects and
+   strips `PROT_EXEC` from NIO file mappings; Apple `struct stat` timestamps
+   use the `st_*timespec` fields (`stat_impl`).
+5. `vm/config.h`, `vm/natives_registration.c` generated for the vendored build.
+6. `vm/bin/` (Emscripten entrypoint) removed.
+7. `bridge/` added: `tjvm_bridge.h` / `tjvm_bridge.c` (Tachianime C API).
 
 No other upstream source file is modified.
 

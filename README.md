@@ -193,7 +193,7 @@ cc -std=c11 -O2 -Wall -Wextra -Werror \
 /tmp/tachianime-dex-parser-selftest /tmp/tachianime-dex-fixture.dex
 ```
 
-Le workflow GitHub Actions [`.github/workflows/build-ios.yml`](.github/workflows/build-ios.yml) télécharge le runtime, exécute ces auto-tests (bjvm, traducteur DEX→classes, backend JVM, parseur DEX) et le test de fumée sur extensions réelles, puis compile l'application sur `macos-15` à chaque `push` sur `main`, à chaque `pull_request` et sur demande (`workflow_dispatch`). Il publie l'artefact **`Tachianime-unsigned-ipa`** contenant **`Tachianime-unsigned.ipa`**, prêt à être installé avec SideStore ou AltStore. Les commandes détaillées, le téléchargement de l'artefact et les étapes d'installation sont dans [docs/BUILD.md](docs/BUILD.md).
+Le workflow GitHub Actions [`.github/workflows/build-ios.yml`](.github/workflows/build-ios.yml) télécharge le runtime, exécute ces auto-tests (bjvm, traducteur DEX→classes, backend JVM, parseur DEX) et le test de fumée sur extensions réelles, puis compile l'application sur `macos-26-intel` à chaque `push` sur `main`, à chaque `pull_request` et sur demande (`workflow_dispatch`). Il publie l'artefact **`Tachianime-unsigned-ipa`** contenant **`Tachianime-unsigned.ipa`**, prêt à être installé avec SideStore ou AltStore. Les commandes détaillées, le téléchargement de l'artefact et les étapes d'installation sont dans [docs/BUILD.md](docs/BUILD.md).
 
 ---
 

@@ -7,6 +7,7 @@
 #define HAVE_GETENV 1
 #define DTRACE_ENABLED 0
 #define DCHECKS_ENABLED 0
+#define BJVM_INTERPRETER_ONLY 1
 
 #if defined(__APPLE__)
 #define HAVE_BYTESWAP_H 0

@@ -217,7 +217,7 @@ DV_API void dv_dex_free(dv_dex *dex) {
     }
     if (dex->class_data) {
         for (uint32_t i = 0; i < dex->class_defs_size; i++) {
-            free(dex->class_data[i].direct);
+            free(dex->class_data[i].direct_methods);
             free(dex->class_data[i].virtual_methods);
         }
         free(dex->class_data);
@@ -618,7 +618,7 @@ dv_class_data *dex_get_class_data(dv_dex *dex, int class_index) {
         uint32_t diff = 0, flags = 0;
         if (!cur_uleb(&c, &diff) || !cur_uleb(&c, &flags)) return cd;
     }
-    if (!read_encoded_methods(dex, &c, dm, dex->method_ids_size, &cd->direct, &cd->direct_count)) {
+    if (!read_encoded_methods(dex, &c, dm, dex->method_ids_size, &cd->direct_methods, &cd->direct_count)) {
         return cd;
     }
     if (!read_encoded_methods(dex, &c, vm, dex->method_ids_size, &cd->virtual_methods, &cd->virtual_count)) {
@@ -633,7 +633,7 @@ int dex_class_find_declared_method(dv_dex *dex, int class_index, const char *nam
     dv_class_data *cd = dex_get_class_data(dex, class_index);
     if (!cd || !name || !sig) return 0;
     for (int list = 0; list < 2; list++) {
-        dv_encoded_method *methods = list == 0 ? cd->direct : cd->virtual_methods;
+        dv_encoded_method *methods = list == 0 ? cd->direct_methods : cd->virtual_methods;
         uint32_t count = list == 0 ? cd->direct_count : cd->virtual_count;
         for (uint32_t i = 0; i < count; i++) {
             uint32_t midx = methods[i].method_idx;
@@ -688,7 +688,7 @@ DV_API int dv_dex_class_method_count(const dv_dex *dex, int class_index) {
 static dv_encoded_method *class_method_at(dv_dex *dex, int class_index, int method_index) {
     dv_class_data *cd = dex_get_class_data(dex, class_index);
     if (!cd || method_index < 0) return NULL;
-    if ((uint32_t)method_index < cd->direct_count) return &cd->direct[method_index];
+    if ((uint32_t)method_index < cd->direct_count) return &cd->direct_methods[method_index];
     uint32_t v = (uint32_t)method_index - cd->direct_count;
     if (v < cd->virtual_count) return &cd->virtual_methods[v];
     return NULL;

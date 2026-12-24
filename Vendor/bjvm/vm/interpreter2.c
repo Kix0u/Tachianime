@@ -1757,6 +1757,14 @@ FORWARD_TO_NULLARY(invokestatic)
 
 #define AttemptInvoke(thread, invoked_frame, argc, returns) return 0;
 
+#ifdef BJVM_INTERPRETER_ONLY
+// Tachianime: interpreter-only build. No JIT entry point is compiled in;
+// every invocation stays in the interpreter loop.
+void attempt_jit(cp_method *method) {
+  (void)method;
+}
+#define ConsiderJitEntry(thread, method, argz) do { } while (0)
+#else
 #define JIT_THRESHOLD 500
 
 void attempt_jit(cp_method *method) {
@@ -1792,6 +1800,7 @@ void attempt_jit(cp_method *method) {
   } else {                                                                                                             \
     method->call_count += 15;                                                                                          \
   }
+#endif
 
 static s64 invokestatic_resolved_impl_void(ARGS_VOID) {
   DEBUG_CHECK();
