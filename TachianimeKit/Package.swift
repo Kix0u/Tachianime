@@ -27,6 +27,11 @@ let package = Package(
         // longer available; XITRIX/LibTorrentSMP is its SwiftPM binary distribution (TorrentKit /
         // SwiftyTorrent framework with the ios-arm64 device slice).
         .package(url: "https://github.com/XITRIX/LibTorrentSMP.git", revision: "563fa5cf351301282b7d4973ffb69bc937a4684e"),
+        // LibTorrent.framework links @rpath/OpenSSL.framework/OpenSSL at launch, but LibTorrentSMP
+        // does not ship OpenSSL. OpenSSL-Package provides the dynamic OpenSSL.framework (3.6.5,
+        // iOS arm64 + simulator). Stay on 3.x: OpenSSL 4 removes deprecated APIs that LibTorrent
+        // still imports (ERR_get_error, SHA256_Init, ...).
+        .package(url: "https://github.com/krzyzanowskim/OpenSSL-Package.git", exact: "3.6.5000"),
         .package(url: "https://github.com/apple/swift-protobuf.git", from: "1.28.0"),
         .package(url: "https://github.com/tid-kijyun/Kanna.git", from: "6.0.0"),
         // Alamofire 5.11+ manifests require swift-tools-version 6.4; 5.10.2 matches the CI toolchain.
@@ -52,6 +57,7 @@ let package = Package(
                 .product(name: "ZIPFoundation", package: "ZIPFoundation"),
                 .product(name: "KSPlayer", package: "KSPlayer"),
                 .product(name: "LibTorrentSPM", package: "LibTorrentSMP"),
+                .product(name: "OpenSSL", package: "OpenSSL-Package"),
                 .product(name: "SwiftProtobuf", package: "swift-protobuf"),
                 .product(name: "Kanna", package: "Kanna"),
                 .product(name: "Alamofire", package: "Alamofire"),

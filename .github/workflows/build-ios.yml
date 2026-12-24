@@ -219,6 +219,9 @@ jobs:
           test -d "$APP_PATH"
           test -x "$APP_PATH/Tachianime"
           test -f "$APP_PATH/Info.plist"
+          test -d "$APP_PATH/Frameworks/LibTorrent.framework"
+          test -f "$APP_PATH/Frameworks/LibTorrent.framework/LibTorrent"
+          test -f "$APP_PATH/Frameworks/OpenSSL.framework/OpenSSL"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :NSFaceIDUsageDescription' "$APP_PATH/Info.plist" >/dev/null
           /usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$APP_PATH/Info.plist"

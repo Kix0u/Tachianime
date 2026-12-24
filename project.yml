@@ -24,6 +24,11 @@
 #     SwiftPM officiel de l'auteur qui embarque le moteur SwiftyTorrent/TorrentKit est
 #     XITRIX/LibTorrentSMP (produit LibTorrentSPM, framework LibTorrent, tranche ios-arm64).
 #     Il est épinglé sur le commit 563fa5cf351301282b7d4973ffb69bc937a4684e.
+#     Le binaire LibTorrent.framework référence dynamiquement @rpath/OpenSSL.framework/OpenSSL,
+#     mais LibTorrentSMP ne fournit pas OpenSSL. OpenSSL-Package 3.6.5000 (OpenSSL 3.6.5,
+#     framework dynamique ios-arm64) est donc ajouté à la cible pour qu'Xcode l'embarque dans
+#     Tachianime.app/Frameworks. Rester sur OpenSSL 3.x : la branche 4.x supprime des API
+#     dépréciées encore importées par LibTorrent (ERR_get_error, SHA256_Init, etc.).
 name: Tachianime
 options:
   bundleIdPrefix: app.tachianime
@@ -89,6 +94,10 @@ packages:
   LibTorrentSMP:
     url: https://github.com/XITRIX/LibTorrentSMP.git
     revision: 563fa5cf351301282b7d4973ffb69bc937a4684e
+  # Framework OpenSSL.framework requis au lancement par LibTorrent.framework (@rpath/OpenSSL.framework).
+  OpenSSL:
+    url: https://github.com/krzyzanowskim/OpenSSL-Package.git
+    exactVersion: 3.6.5000
 
 schemes:
   Tachianime:
@@ -139,6 +148,8 @@ targets:
         product: KSPlayer
       - package: LibTorrentSMP
         product: LibTorrentSPM
+      - package: OpenSSL
+        product: OpenSSL
     info:
       path: Tachianime/Info.plist
       properties:
