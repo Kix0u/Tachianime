@@ -63,7 +63,8 @@ scanner), `.idea/`, and `vm/bin/` (Emscripten-only CLI) are not vendored.
 3. `vm/config.h` adds `BJVM_INTERPRETER_ONLY 1`; `vm/interpreter2.c` guards
    the JIT call path out at compile time under that macro.
 4. `natives/share/sun/nio/fs/UnixNativeDispatcher.c`: `map0` rejects and
-   strips `PROT_EXEC` from NIO file mappings.
+   strips `PROT_EXEC` from NIO file mappings; Apple `struct stat` timestamps
+   use the `st_*timespec` fields (`stat_impl`).
 5. `vm/config.h`, `vm/natives_registration.c` generated for the vendored build.
 6. `vm/bin/` (Emscripten entrypoint) removed.
 7. `bridge/` added: `tjvm_bridge.h` / `tjvm_bridge.c` (Tachianime C API).

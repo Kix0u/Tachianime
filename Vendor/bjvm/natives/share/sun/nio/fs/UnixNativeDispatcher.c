@@ -68,14 +68,14 @@ stack_value stat_impl(value *args) {
   MapAttrLong(st_size, st.st_size);
 
 #ifdef __APPLE__
-  MapAttrLong(st_atime_sec, st.st_atime);
-  MapAttrLong(st_atime_nsec, st.st_atimensec);
+  MapAttrLong(st_atime_sec, st.st_atimespec.tv_sec);
+  MapAttrLong(st_atime_nsec, st.st_atimespec.tv_nsec);
 
-  MapAttrLong(st_mtime_sec, st.st_mtime);
-  MapAttrLong(st_mtime_nsec, st.st_mtimensec);
+  MapAttrLong(st_mtime_sec, st.st_mtimespec.tv_sec);
+  MapAttrLong(st_mtime_nsec, st.st_mtimespec.tv_nsec);
 
-  MapAttrLong(st_ctime_sec, st.st_ctime);
-  MapAttrLong(st_ctime_nsec, st.st_ctimensec);
+  MapAttrLong(st_ctime_sec, st.st_ctimespec.tv_sec);
+  MapAttrLong(st_ctime_nsec, st.st_ctimespec.tv_nsec);
 #else
   MapAttrLong(st_atime_sec, st.st_atim.tv_sec);
   MapAttrLong(st_atime_nsec, st.st_atim.tv_nsec);
@@ -88,8 +88,8 @@ stack_value stat_impl(value *args) {
 #endif
 
 #ifdef __APPLE__
-  MapAttrLong(st_birthtime_sec, st.st_birthtime);
-  MapAttrLong(st_birthtime_nsec, st.st_birthtimensec);
+  MapAttrLong(st_birthtime_sec, st.st_birthtimespec.tv_sec);
+  MapAttrLong(st_birthtime_nsec, st.st_birthtimespec.tv_nsec);
 #endif
 
 #undef MapAttrLong

@@ -182,6 +182,7 @@ targets:
         product: LibTorrentSPM
       - package: OpenSSL
         product: OpenSSL
+      - sdk: libz.tbd
     info:
       path: Tachianime/Info.plist
       properties:
