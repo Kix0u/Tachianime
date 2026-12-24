@@ -222,7 +222,7 @@ struct AnimeDetailScreen: View {
             .onReceive(NotificationCenter.default.publisher(for: .tachianimeTrackersDidChange)) { _ in
                 trackerRevision += 1
             }
-            .onReceive(env.settings.$revision) { _, newValue in
+            .onReceive(env.settings.$revision) { newValue in
                 settingsRevision = newValue
             }
     }
