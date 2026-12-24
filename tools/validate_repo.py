@@ -203,7 +203,7 @@ REQUIRED_PATHS = [
 ]
 
 WORKFLOW_TOKENS = [
-    "macos-26",
+    "macos-26-intel",
     "timeout-minutes: 45",
     "actions/cache@v4",
     "-clonedSourcePackagesDirPath .build/SourcePackages",
