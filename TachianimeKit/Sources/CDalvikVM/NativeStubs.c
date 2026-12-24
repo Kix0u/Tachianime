@@ -857,6 +857,12 @@ static int host_apply_interfaces(ClassBuild *b) {
         if (!class_build_add_interface(b, "java/io/Closeable")) return 0;
         if (!class_build_add_method(b, "close", "()V", 0)) return 0;
     }
+    /* AnimeFilterList behaves as a Kotlin list (extends ArrayList on the host ABI):
+     * extensions iterate it through java.lang.Iterable.iterator(). */
+    if (strcmp(desc, "Leu/kanade/tachi" "yomi/animesource/model/AnimeFilterList;") == 0) {
+        if (!class_build_add_interface(b, "java/lang/Iterable")) return 0;
+        if (!class_build_add_method(b, "iterator", "()Ljava/util/Iterator;", 0)) return 0;
+    }
     return 1;
 }
 

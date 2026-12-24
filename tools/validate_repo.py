@@ -704,7 +704,7 @@ def main():
     converter_path = os.path.join(sources_dir, "TachianimeKit", "Core", "DalvikVM", "DexToClassConverter.swift")
     if os.path.isfile(converter_path):
         converter_text = read_text(converter_path) or ""
-        for token in ("verifyTranslatedJar", "classes-translated.classes.txt", "dextoclass-2"):
+        for token in ("verifyTranslatedJar", "classes-translated.classes.txt", "dextoclass-3"):
             if token not in converter_text:
                 fail("extensions", "DexToClassConverter.swift : jeton attendu absent « %s »" % token)
     dex_to_class_c_path = os.path.join(sources_dir, "CDalvikVM", "DexToClass.c")

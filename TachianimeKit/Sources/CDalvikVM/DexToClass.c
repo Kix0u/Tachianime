@@ -25,6 +25,9 @@
 typedef struct {
     char msg[512];
     int set;
+    int has_opcode;   /* 1 when failure is tied to a concrete DEX opcode */
+    uint8_t bad_opcode;
+    uint32_t bad_pc;
 } Error;
 
 static void err_set(Error *e, const char *fmt, ...) {
@@ -389,6 +392,9 @@ typedef struct {
     uint32_t field_ids_size, field_ids_off;
     uint32_t method_ids_size, method_ids_off;
     uint32_t class_defs_size, class_defs_off;
+    uint32_t map_off;
+    uint32_t method_handles_size, method_handles_off;
+    uint32_t call_site_ids_size, call_site_ids_off;
     char **strings;
 } Dex;
 
@@ -437,6 +443,7 @@ static int dex_init(Dex *d, const uint8_t *data, size_t size, Error *err) {
     d->method_ids_off = rd_u4(data + 92);
     d->class_defs_size = rd_u4(data + 96);
     d->class_defs_off = rd_u4(data + 100);
+    d->map_off = rd_u4(data + 52);
 
     if ((d->string_ids_size && !dex_range(d, d->string_ids_off, (uint64_t)d->string_ids_size * 4)) ||
         (d->type_ids_size && !dex_range(d, d->type_ids_off, (uint64_t)d->type_ids_size * 4)) ||
@@ -446,6 +453,41 @@ static int dex_init(Dex *d, const uint8_t *data, size_t size, Error *err) {
         (d->class_defs_size && !dex_range(d, d->class_defs_off, (uint64_t)d->class_defs_size * 32))) {
         err_set(err, "DEX tables are out of bounds");
         return 0;
+    }
+    /* DEX 038+ stores call_site_ids and method_handles in the map_list only
+     * (there are no fixed header fields for them). Parse the map to locate
+     * both tables so const-method-handle / invoke-polymorphic / invoke-custom
+     * operands can be validated and translated. */
+    if (d->map_off) {
+        if (!dex_range(d, d->map_off, 4)) {
+            err_set(err, "DEX map_list out of bounds");
+            return 0;
+        }
+        uint32_t map_size = rd_u4(data + d->map_off);
+        if (map_size > 1024u || (map_size && !dex_range(d, (uint64_t)d->map_off + 4, (uint64_t)map_size * 12))) {
+            err_set(err, "DEX map_list is truncated");
+            return 0;
+        }
+        for (uint32_t i = 0; i < map_size; i++) {
+            const uint8_t *item = data + d->map_off + 4 + (size_t)i * 12;
+            uint32_t type = rd_u2(item);
+            uint32_t size = rd_u4(item + 4);
+            uint32_t off = rd_u4(item + 8);
+            if (type == 0x0007u) { /* TYPE_CALL_SITE_ID_ITEM */
+                d->call_site_ids_size = size;
+                d->call_site_ids_off = off;
+            } else if (type == 0x0008u) { /* TYPE_METHOD_HANDLE_ITEM */
+                d->method_handles_size = size;
+                d->method_handles_off = off;
+            }
+        }
+        if ((d->call_site_ids_size &&
+             !dex_range(d, d->call_site_ids_off, (uint64_t)d->call_site_ids_size * 4)) ||
+            (d->method_handles_size &&
+             !dex_range(d, d->method_handles_off, (uint64_t)d->method_handles_size * 8))) {
+            err_set(err, "DEX call_site/method_handle tables are out of bounds");
+            return 0;
+        }
     }
     uint32_t count = d->string_ids_size ? d->string_ids_size : 1;
     d->strings = (char **)calloc(count, sizeof(char *));
@@ -565,6 +607,28 @@ static int dex_field_ref(Dex *d, uint32_t field_idx, const char **cls, const cha
     *name = dex_string(d, name_idx);
     if (!*cls || !*type || !*name) {
         err_set(err, "invalid field reference");
+        return 0;
+    }
+    return 1;
+}
+
+typedef struct {
+    uint16_t handle_type;
+    uint16_t member_idx;
+} DexMethodHandle;
+
+/* Reads a method_handle_item (8 bytes: handle_type, unused, member_idx, unused)
+ * from the DEX 038+ method_handles table located through the map_list. */
+static int dex_method_handle_ref(const Dex *d, uint32_t idx, DexMethodHandle *out, Error *err) {
+    if (idx >= d->method_handles_size) {
+        err_set(err, "invalid method_handle index %u", idx);
+        return 0;
+    }
+    const uint8_t *item = d->data + d->method_handles_off + (size_t)idx * 8;
+    out->handle_type = rd_u2(item);
+    out->member_idx = rd_u2(item + 4);
+    if (out->handle_type > 8u) {
+        err_set(err, "invalid method_handle type 0x%x", out->handle_type);
         return 0;
     }
     return 1;
@@ -1623,6 +1687,9 @@ typedef struct {
     int return_kind;
     Error *err;
     int failed;
+    int cur_opcode_valid;
+    uint8_t cur_opcode;
+    uint32_t cur_pc;
 } Mex;
 
 static int mex_fail(Mex *m, const char *fmt, ...) {
@@ -1631,6 +1698,11 @@ static int mex_fail(Mex *m, const char *fmt, ...) {
         va_start(ap, fmt);
         vsnprintf(m->err->msg, sizeof(m->err->msg), fmt, ap);
         va_end(ap);
+        if (m->cur_opcode_valid && !m->err->has_opcode) {
+            m->err->has_opcode = 1;
+            m->err->bad_opcode = m->cur_opcode;
+            m->err->bad_pc = m->cur_pc;
+        }
         m->err->set = 1;
         m->failed = 1;
     }
@@ -1815,7 +1887,7 @@ static int desc_step(const char **p, int *kind) {
 static int decode_invoke_args(Mex *m, uint32_t pc, uint8_t op, uint32_t *method_idx, uint32_t *regs, int *argc) {
     uint16_t u0 = u2_at(m->insns, pc);
     uint16_t u1 = u16_units_at(m->insns, pc + 1, m->insns_size);
-    int is_range = (op == 0x25) || (op == 0x74 || op == 0x75 || op == 0x76 || op == 0x77 || op == 0x78);
+    int is_range = (op == 0x25) || (op >= 0x74 && op <= 0x78) || op == 0xfb || op == 0xfd;
     *method_idx = u1;
     if (!is_range) {
         int count = (u0 >> 12) & 0xF;
@@ -1857,7 +1929,7 @@ static int invoke_reads_reg(Mex *m, uint32_t method_idx, uint32_t *regs, int arg
     }
     Buf sig = {0};
     const char *cls = NULL, *name = NULL;
-    Error local = {{0}, 0};
+    Error local = {0};
     if (!dex_method_ref((Dex *)m->dex, method_idx, &cls, &name, &sig, &local)) {
         buf_free(&sig);
         return 0;
@@ -2154,7 +2226,7 @@ static int infer_kind(Mex *m, uint32_t pc, uint32_t reg, int wide) {
             if (b == reg) return DK_REF;
             if (a == reg) {
                 const char *cls = NULL, *name = NULL, *type = NULL;
-                Error le = {{0}, 0};
+                Error le = {0};
                 if (dex_field_ref((Dex *)m->dex, u1, &cls, &name, &type, &le)) return desc_kind(type);
                 return DK_INT;
             }
@@ -2168,7 +2240,7 @@ static int infer_kind(Mex *m, uint32_t pc, uint32_t reg, int wide) {
             a = u0 >> 8;
             if (a == reg) {
                 const char *cls = NULL, *name = NULL, *type = NULL;
-                Error le = {{0}, 0};
+                Error le = {0};
                 if (dex_field_ref((Dex *)m->dex, u1, &cls, &name, &type, &le)) return desc_kind(type);
                 return DK_INT;
             }
@@ -2183,6 +2255,42 @@ static int infer_kind(Mex *m, uint32_t pc, uint32_t reg, int wide) {
             if (decode_invoke_args(m, cur, op, &midx, regs, &argc)) {
                 if (invoke_reads_reg(m, midx, regs, argc, is_static, reg, &kind)) return kind;
             }
+            break;
+        }
+        case 0xfa: case 0xfb: {
+            /* invoke-polymorphic: argument kinds come from the call-site proto@HHHH. */
+            uint32_t midx = 0;
+            uint32_t regs[256];
+            int argc = 0;
+            if (decode_invoke_args(m, cur, op, &midx, regs, &argc)) {
+                uint32_t proto_idx = u16_units_at(m->insns, cur + 3, m->insns_size);
+                Buf csig = {0};
+                Error pe = {0};
+                if (dex_proto_signature((Dex *)m->dex, proto_idx, &csig, &pe)) {
+                    if (argc >= 1 && regs[0] == reg) {
+                        buf_free(&csig);
+                        return DK_REF;
+                    }
+                    const char *p = strchr((const char *)csig.data, '(');
+                    if (p) p++;
+                    int idx = 1;
+                    while (p && *p && *p != ')') {
+                        int k = DK_INT;
+                        if (!desc_step(&p, &k) || idx >= argc) break;
+                        if (regs[idx] == reg) {
+                            buf_free(&csig);
+                            return k;
+                        }
+                        idx += kind_slots(k);
+                    }
+                }
+                buf_free(&csig);
+            }
+            break;
+        }
+        case 0xfe: case 0xff: {
+            a = u0 >> 8;
+            if (a == reg) stop = 1;
             break;
         }
         case 0x7b: case 0x7c: case 0x7f: {
@@ -2314,11 +2422,15 @@ static int collect_payloads(Mex *m) {
             pc = pend;
             continue;
         }
-        uint32_t len = dex_insn_length(m->insns, m->insns_size, pc);
-        if (!len || (uint64_t)pc + len > m->insns_size)
-            return mex_fail(m, "%s.%s: invalid instruction at pc %u", m->method_name, m->method_sig, pc);
         uint16_t u0 = u2_at(m->insns, pc);
         uint8_t op = (uint8_t)(u0 & 0xFF);
+        m->cur_opcode = op;
+        m->cur_pc = pc;
+        m->cur_opcode_valid = 1;
+        uint32_t len = dex_insn_length(m->insns, m->insns_size, pc);
+        if (!len || (uint64_t)pc + len > m->insns_size)
+            return mex_fail(m, "%s.%s: invalid or unimplemented DEX opcode 0x%02x at pc %u", m->method_name,
+                            m->method_sig, op, pc);
         if (op == 0x26 || op == 0x2b || op == 0x2c) {
             int32_t rel = s4_units(m->insns, pc + 1, m->insns_size);
             int64_t pstart64 = (int64_t)pc + (int64_t)rel;
@@ -2354,6 +2466,7 @@ static int collect_payloads(Mex *m) {
         }
         pc += len;
     }
+    m->cur_opcode_valid = 0;
     return 1;
 }
 
@@ -2430,7 +2543,7 @@ static int emit_invoke_instruction(Mex *m, uint32_t pc, uint8_t op) {
     if (!decode_invoke_args(m, pc, op, &method_idx, regs, &argc)) return 0;
     const char *cls = NULL, *name = NULL;
     Buf sig = {0};
-    Error local = {{0}, 0};
+    Error local = {0};
     if (!dex_method_ref((Dex *)m->dex, method_idx, &cls, &name, &sig, &local)) {
         buf_free(&sig);
         return mex_fail(m, "%s.%s: invalid method reference #%u", m->method_name, m->method_sig, method_idx);
@@ -2529,7 +2642,13 @@ static int emit_filled_new_array(Mex *m, uint32_t pc, uint8_t op) {
         else if (component[0] == 'F') elem = AE_FLOAT;
         else elem = AE_INT;
     }
-    if (!emit_push_int(&m->code, m->cp, argc)) return mex_fail(m, "%s.%s: emit failure", m->method_name, m->method_sig);
+    int elem_k = elem_kind(elem);
+    int elem_slots = kind_slots(elem_k);
+    if (elem_slots > 1 && (argc % elem_slots) != 0)
+        return mex_fail(m, "%s.%s: filled-new-array word count %d is not a multiple of %d", m->method_name,
+                        m->method_sig, argc, elem_slots);
+    int elem_count = argc / elem_slots;
+    if (!emit_push_int(&m->code, m->cp, elem_count)) return mex_fail(m, "%s.%s: emit failure", m->method_name, m->method_sig);
     if (component[0] == 'L' || component[0] == '[') {
         uint16_t cidx = cp_class_desc(m->cp, component);
         if (!cidx || !emit_u1(&m->code, 0xbd) || !emit_u2(&m->code, cidx))
@@ -2538,14 +2657,12 @@ static int emit_filled_new_array(Mex *m, uint32_t pc, uint8_t op) {
         if (!emit_u1(&m->code, 0xbc) || !emit_u1(&m->code, (uint32_t)newarray_atype(elem)))
             return mex_fail(m, "%s.%s: failed to emit newarray", m->method_name, m->method_sig);
     }
-    int elem_k = elem_kind(elem);
-    for (int i = 0; i < argc; i++) {
-        int reg = regs[i];
+    for (int i = 0; i < elem_count; i++) {
+        int reg = regs[i * elem_slots];
         if (!emit_u1(&m->code, 0x59)) return 0; /* dup */
         if (!emit_push_int(&m->code, m->cp, i)) return 0;
         if (!mex_load_reg(m, (uint32_t)reg, elem_k)) return 0;
         if (!emit_u1(&m->code, jvm_array_store(elem))) return 0;
-        if (kind_slots(elem_k) == 2 && i + 1 < argc) i++; /* wide element spans two DEX registers */
     }
     if (argc + 6 > m->max_stack_est) m->max_stack_est = argc + 6;
     m->pending = 1;
@@ -2770,14 +2887,244 @@ static int emit_const_zero_seed(Mex *m, uint32_t reg, int wide) {
              emit_u1(&m->code, 0x0b) && mex_store_reg(m, reg, DK_FLOAT) &&
              emit_u1(&m->code, 0x01) && mex_store_reg(m, reg, DK_REF);
     }
-    /* Zero is valid as every kind; leave no preferred hint. */
-    if (ok) m->reg_hint[reg] = 0;
+    /* Zero is valid as every kind, but keep a reference hint so a following
+     * if-eqz/if-nez tests with ifnull/ifnonnull (aload) instead of iload. */
+    if (ok && m->reg_hint[reg] != DK_REF) m->reg_hint[reg] = 0;
     return ok;
 }
 
-static int translate_method_code(const Dex *dex, Cp *cp, const char *method_name, const char *method_sig,
-                                 uint32_t method_flags, uint32_t code_off, Buf *out_code, Buf *out_exceptions,
-                                 uint16_t *out_max_stack, uint16_t *out_max_locals, Error *err) {
+/* ------------------------------------------------------------------------- */
+/* DEX 038/039 dynamic invocation opcodes (0xfa..0xff)                       */
+/* ------------------------------------------------------------------------- */
+
+static uint16_t cp_lookup_find(Mex *m, const char *name, const char *desc) {
+    return cp_member(m->cp, 10, "Ljava/lang/invoke/MethodHandles$Lookup;", name, desc);
+}
+
+static int emit_methodhandles_lookup(Mex *m) {
+    uint16_t lookup = cp_member(m->cp, 10, "Ljava/lang/invoke/MethodHandles;", "lookup",
+                                 "()Ljava/lang/invoke/MethodHandles$Lookup;");
+    if (!lookup) return mex_fail(m, "%s.%s: constant pool overflow", m->method_name, m->method_sig);
+    if (!emit_u1(&m->code, 0xb8) || !emit_u2(&m->code, lookup))
+        return mex_fail(m, "%s.%s: emit failure", m->method_name, m->method_sig);
+    return 1;
+}
+
+static int emit_lookup_class_arg(Mex *m, const char *desc) {
+    uint16_t cidx = cp_class_desc(m->cp, desc);
+    if (!cidx) return mex_fail(m, "%s.%s: constant pool overflow", m->method_name, m->method_sig);
+    if (!emit_ldc_index(&m->code, cidx))
+        return mex_fail(m, "%s.%s: emit failure", m->method_name, m->method_sig);
+    return 1;
+}
+
+static int emit_lookup_name_arg(Mex *m, const char *name) {
+    uint16_t sidx = cp_string(m->cp, name);
+    if (!sidx) return mex_fail(m, "%s.%s: constant pool overflow", m->method_name, m->method_sig);
+    if (!emit_ldc_index(&m->code, sidx))
+        return mex_fail(m, "%s.%s: emit failure", m->method_name, m->method_sig);
+    return 1;
+}
+
+/* Pushes a java.lang.invoke.MethodType for `sig` through the public JDK helper
+ * MethodType.fromMethodDescriptorString(String, ClassLoader) using the loader
+ * of the class being translated. The class file stays at version 49 (no
+ * CONSTANT_MethodType entry is required). */
+static int emit_method_type_expr(Mex *m, const char *sig) {
+    if (!m->class_desc)
+        return mex_fail(m, "%s.%s: missing class context for method type", m->method_name, m->method_sig);
+    uint16_t str_idx = cp_string(m->cp, sig);
+    uint16_t self_cls = cp_class_desc(m->cp, m->class_desc);
+    uint16_t get_loader = cp_member(m->cp, 10, "Ljava/lang/Class;", "getClassLoader", "()Ljava/lang/ClassLoader;");
+    uint16_t from_desc = cp_member(m->cp, 10, "Ljava/lang/invoke/MethodType;", "fromMethodDescriptorString",
+                                   "(Ljava/lang/String;Ljava/lang/ClassLoader;)Ljava/lang/invoke/MethodType;");
+    if (!str_idx || !self_cls || !get_loader || !from_desc)
+        return mex_fail(m, "%s.%s: constant pool overflow", m->method_name, m->method_sig);
+    if (!emit_ldc_index(&m->code, str_idx) || !emit_ldc_index(&m->code, self_cls) ||
+        !emit_u1(&m->code, 0xb6) || !emit_u2(&m->code, get_loader) ||
+        !emit_u1(&m->code, 0xb8) || !emit_u2(&m->code, from_desc))
+        return mex_fail(m, "%s.%s: emit failure", m->method_name, m->method_sig);
+    return 1;
+}
+
+/* Lowers const-method-handle (0xfe) to MethodHandles.lookup().find*.
+ * Returns with a java.lang.invoke.MethodHandle on the operand stack. */
+static int emit_method_handle_expr(Mex *m, uint32_t handle_idx) {
+    DexMethodHandle mh;
+    Error he = {0};
+    if (!dex_method_handle_ref(m->dex, handle_idx, &mh, &he))
+        return mex_fail(m, "%s.%s: %s (method_handle #%u)", m->method_name, m->method_sig,
+                        he.msg[0] ? he.msg : "invalid method handle", handle_idx);
+    const char *cls = NULL, *name = NULL, *type_desc = NULL;
+    Buf sig = {0};
+    Error me = {0};
+    int ok = 0;
+    if (mh.handle_type <= 3) {
+        if (!dex_field_ref((Dex *)m->dex, mh.member_idx, &cls, &name, &type_desc, &me)) {
+            mex_fail(m, "%s.%s: %s (method_handle #%u)", m->method_name, m->method_sig,
+                     me.msg[0] ? me.msg : "invalid field reference", handle_idx);
+            goto done;
+        }
+    } else {
+        if (!dex_method_ref((Dex *)m->dex, mh.member_idx, &cls, &name, &sig, &me)) {
+            mex_fail(m, "%s.%s: %s (method_handle #%u)", m->method_name, m->method_sig,
+                     me.msg[0] ? me.msg : "invalid method reference", handle_idx);
+            goto done;
+        }
+        type_desc = (const char *)sig.data;
+    }
+    if (!emit_methodhandles_lookup(m)) goto done;
+    if (!emit_lookup_class_arg(m, cls)) goto done;
+    if (mh.handle_type <= 3) {
+        const char *find_name = mh.handle_type == 0 ? "findStaticSetter" :
+                                mh.handle_type == 1 ? "findStaticGetter" :
+                                mh.handle_type == 2 ? "findSetter" : "findGetter";
+        uint16_t midx = cp_lookup_find(m, find_name,
+                                       "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/invoke/MethodHandle;");
+        if (!midx) goto cp_overflow;
+        if (!emit_lookup_name_arg(m, name)) goto done;
+        if (!emit_lookup_class_arg(m, type_desc)) goto done;
+        if (!emit_u1(&m->code, 0xb6) || !emit_u2(&m->code, midx)) goto emit_fail;
+    } else if (mh.handle_type == 6) { /* invoke-constructor */
+        uint16_t midx = cp_lookup_find(m, "findConstructor",
+                                       "(Ljava/lang/Class;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;");
+        if (!midx) goto cp_overflow;
+        if (!emit_method_type_expr(m, type_desc)) goto done;
+        if (!emit_u1(&m->code, 0xb6) || !emit_u2(&m->code, midx)) goto emit_fail;
+    } else if (mh.handle_type == 7) { /* invoke-direct */
+        uint16_t midx = cp_lookup_find(m, "findSpecial",
+                                       "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/Class;)Ljava/lang/invoke/MethodHandle;");
+        if (!midx) goto cp_overflow;
+        if (!emit_lookup_name_arg(m, name)) goto done;
+        if (!emit_method_type_expr(m, type_desc)) goto done;
+        if (!emit_lookup_class_arg(m, m->class_desc)) goto done;
+        if (!emit_u1(&m->code, 0xb6) || !emit_u2(&m->code, midx)) goto emit_fail;
+    } else { /* 4 invoke-static, 5 invoke-instance, 8 invoke-interface */
+        const char *find_name = mh.handle_type == 4 ? "findStatic" : "findVirtual";
+        uint16_t midx = cp_lookup_find(m, find_name,
+                                       "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;");
+        if (!midx) goto cp_overflow;
+        if (!emit_lookup_name_arg(m, name)) goto done;
+        if (!emit_method_type_expr(m, type_desc)) goto done;
+        if (!emit_u1(&m->code, 0xb6) || !emit_u2(&m->code, midx)) goto emit_fail;
+    }
+    ok = 1;
+    goto done;
+cp_overflow:
+    mex_fail(m, "%s.%s: constant pool overflow", m->method_name, m->method_sig);
+    goto done;
+emit_fail:
+    mex_fail(m, "%s.%s: emit failure", m->method_name, m->method_sig);
+done:
+    if (ok && 10 > m->max_stack_est) m->max_stack_est = 10;
+    buf_free(&sig);
+    return ok;
+}
+
+/* Lowers invoke-polymorphic (0xfa 45cc / 0xfb 4rcc) to the JVM
+ * signature-polymorphic invokevirtual on MethodHandle/VarHandle, using the
+ * call-site prototype proto@HHHH as the JVM method descriptor. */
+static int emit_invoke_polymorphic(Mex *m, uint32_t pc, uint8_t op) {
+    uint32_t method_idx = 0;
+    uint32_t regs[256];
+    int argc = 0;
+    const char *cls = NULL, *name = NULL;
+    Buf msig = {0};
+    Buf csig = {0};
+    Error le = {0};
+    Error pe = {0};
+    int ok = 0;
+    if (!decode_invoke_args(m, pc, op, &method_idx, regs, &argc)) return 0;
+    uint32_t proto_idx = u16_units_at(m->insns, pc + 3, m->insns_size);
+    if (!dex_method_ref((Dex *)m->dex, method_idx, &cls, &name, &msig, &le)) {
+        mex_fail(m, "%s.%s: invalid method reference #%u for invoke-polymorphic", m->method_name,
+                 m->method_sig, method_idx);
+        goto done;
+    }
+    int is_mh = cls && strcmp(cls, "Ljava/lang/invoke/MethodHandle;") == 0;
+    int is_vh = cls && strcmp(cls, "Ljava/lang/invoke/VarHandle;") == 0;
+    if (!is_mh && !is_vh) {
+        mex_fail(m, "%s.%s: invoke-polymorphic target %s.%s is not a signature-polymorphic class",
+                 m->method_name, m->method_sig, cls ? cls : "?", name ? name : "?");
+        goto done;
+    }
+    if (is_mh && strcmp(name, "invoke") != 0 && strcmp(name, "invokeExact") != 0) {
+        mex_fail(m, "%s.%s: invoke-polymorphic on MethodHandle requires invoke or invokeExact, got %s",
+                 m->method_name, m->method_sig, name ? name : "?");
+        goto done;
+    }
+    if (argc < 1) {
+        mex_fail(m, "%s.%s: invoke-polymorphic missing receiver register", m->method_name, m->method_sig);
+        goto done;
+    }
+    if (!dex_proto_signature((Dex *)m->dex, proto_idx, &csig, &pe)) {
+        mex_fail(m, "%s.%s: invalid call-site proto #%u for invoke-polymorphic", m->method_name,
+                 m->method_sig, proto_idx);
+        goto done;
+    }
+    uint16_t midx = cp_member(m->cp, 10, cls, name, (const char *)csig.data);
+    if (!midx) {
+        mex_fail(m, "%s.%s: constant pool overflow", m->method_name, m->method_sig);
+        goto done;
+    }
+    if (!mex_load_reg(m, regs[0], DK_REF)) goto done;
+    const char *p = strchr((const char *)csig.data, '(');
+    if (p) p++;
+    int argi = 1;
+    int words = 1;
+    int bad = 0;
+    while (p && *p && *p != ')') {
+        int k = DK_INT;
+        if (!desc_step(&p, &k)) {
+            mex_fail(m, "%s.%s: malformed call-site proto for invoke-polymorphic", m->method_name, m->method_sig);
+            bad = 1;
+            break;
+        }
+        if (argi >= argc) {
+            mex_fail(m, "%s.%s: not enough argument registers for invoke-polymorphic", m->method_name,
+                     m->method_sig);
+            bad = 1;
+            break;
+        }
+        if (!mex_load_reg(m, regs[argi], k)) {
+            bad = 1;
+            break;
+        }
+        argi += kind_slots(k);
+        words += kind_slots(k);
+    }
+    if (bad) goto done;
+    if (argi != argc) {
+        mex_fail(m, "%s.%s: invoke-polymorphic argument word count mismatch (proto uses %d, instruction has %d)",
+                 m->method_name, m->method_sig, argi, argc);
+        goto done;
+    }
+    if (words + 4 > m->max_stack_est) m->max_stack_est = words + 4;
+    if (!emit_u1(&m->code, 0xb6) || !emit_u2(&m->code, midx)) {
+        mex_fail(m, "%s.%s: emit failure", m->method_name, m->method_sig);
+        goto done;
+    }
+    const char *close = strchr((const char *)csig.data, ')');
+    const char *ret = (close && close[1]) ? close + 1 : "V";
+    if (ret[0] == 'V') {
+        m->pending = 0;
+        m->pending_kind = 0;
+        m->pending_elem = AE_NONE;
+    } else {
+        m->pending = 1;
+        m->pending_kind = desc_kind(ret);
+        m->pending_elem = (ret[0] == '[') ? array_elem_from_desc(ret) : AE_NONE;
+    }
+    ok = 1;
+done:
+    buf_free(&msig);
+    buf_free(&csig);
+    return ok;
+}
+
+static int translate_method_code(const Dex *dex, Cp *cp, const char *class_desc, const char *method_name,
+                                 const char *method_sig, uint32_t method_flags, uint32_t code_off, Buf *out_code,
+                                 Buf *out_exceptions, uint16_t *out_max_stack, uint16_t *out_max_locals, Error *err) {
     if (!dex_range(dex, code_off, 16)) {
         err_set(err, "%s.%s: code_item out of bounds", method_name, method_sig);
         return 0;
@@ -2800,6 +3147,7 @@ static int translate_method_code(const Dex *dex, Cp *cp, const char *method_name
     memset(&m, 0, sizeof(m));
     m.dex = dex;
     m.cp = cp;
+    m.class_desc = class_desc;
     m.method_name = method_name;
     m.method_sig = method_sig;
     m.method_flags = method_flags;
@@ -2921,20 +3269,19 @@ static int translate_method_code(const Dex *dex, Cp *cp, const char *method_name
             continue;
         }
         uint32_t len = dex_insn_length(m.insns, insns_size, pc);
+        uint16_t u0 = u2_at(m.insns, pc);
+        uint8_t op = (uint8_t)(u0 & 0xFF);
+        m.cur_opcode = op;
+        m.cur_pc = pc;
+        m.cur_opcode_valid = 1;
         if (!len || (uint64_t)pc + len > insns_size) {
-            mex_fail(&m, "%s.%s: invalid DEX instruction at pc %u", method_name, method_sig, pc);
+            mex_fail(&m, "%s.%s: invalid or unimplemented DEX opcode 0x%02x at pc %u", method_name, method_sig,
+                     op, pc);
             mex_cleanup(&m);
             return 0;
         }
-        uint16_t u0 = u2_at(m.insns, pc);
         uint16_t u1 = (pc + 1 < insns_size) ? u2_at(m.insns, pc + 1) : 0;
         uint16_t u2 = (pc + 2 < insns_size) ? u2_at(m.insns, pc + 2) : 0;
-        uint8_t op = (uint8_t)(u0 & 0xFF);
-        if (op >= 0xfa) {
-            mex_fail(&m, "%s.%s: unsupported DEX opcode 0x%02x at pc %u", method_name, method_sig, op, pc);
-            mex_cleanup(&m);
-            return 0;
-        }
         int handler_entry = mex_is_handler_pc(&m, pc);
         if (m.pending && !(op >= 0x0a && op <= 0x0c)) {
             if (!handler_entry) {
@@ -3403,7 +3750,7 @@ static int translate_method_code(const Dex *dex, Cp *cp, const char *method_name
             a = (u0 >> 8) & 0xF;
             b = (u0 >> 12) & 0xF;
             const char *cls = NULL, *name = NULL, *type = NULL;
-            Error fe = {{0}, 0};
+            Error fe = {0};
             if (!dex_field_ref((Dex *)m.dex, u1, &cls, &name, &type, &fe)) {
                 ok = mex_fail(&m, "%s.%s: invalid field reference #%u", method_name, method_sig, u1);
                 break;
@@ -3419,7 +3766,7 @@ static int translate_method_code(const Dex *dex, Cp *cp, const char *method_name
             a = (u0 >> 8) & 0xF;
             b = (u0 >> 12) & 0xF;
             const char *cls = NULL, *name = NULL, *type = NULL;
-            Error fe = {{0}, 0};
+            Error fe = {0};
             if (!dex_field_ref((Dex *)m.dex, u1, &cls, &name, &type, &fe)) {
                 ok = mex_fail(&m, "%s.%s: invalid field reference #%u", method_name, method_sig, u1);
                 break;
@@ -3434,7 +3781,7 @@ static int translate_method_code(const Dex *dex, Cp *cp, const char *method_name
         case 0x60: case 0x61: case 0x62: case 0x63: case 0x64: case 0x65: case 0x66: {
             a = u0 >> 8;
             const char *cls = NULL, *name = NULL, *type = NULL;
-            Error fe = {{0}, 0};
+            Error fe = {0};
             if (!dex_field_ref((Dex *)m.dex, u1, &cls, &name, &type, &fe)) {
                 ok = mex_fail(&m, "%s.%s: invalid field reference #%u", method_name, method_sig, u1);
                 break;
@@ -3448,7 +3795,7 @@ static int translate_method_code(const Dex *dex, Cp *cp, const char *method_name
         case 0x67: case 0x68: case 0x69: case 0x6a: case 0x6b: case 0x6c: case 0x6d: {
             a = u0 >> 8;
             const char *cls = NULL, *name = NULL, *type = NULL;
-            Error fe = {{0}, 0};
+            Error fe = {0};
             if (!dex_field_ref((Dex *)m.dex, u1, &cls, &name, &type, &fe)) {
                 ok = mex_fail(&m, "%s.%s: invalid field reference #%u", method_name, method_sig, u1);
                 break;
@@ -3463,6 +3810,37 @@ static int translate_method_code(const Dex *dex, Cp *cp, const char *method_name
         case 0x74: case 0x75: case 0x76: case 0x77: case 0x78:
             ok = emit_invoke_instruction(&m, pc, op);
             break;
+        /* ---- DEX 038/039 dynamic invocation (0xfa..0xff) ---- */
+        case 0xfa: case 0xfb:
+            ok = emit_invoke_polymorphic(&m, pc, op);
+            break;
+        case 0xfc: case 0xfd:
+            /* invoke-custom needs CONSTANT_InvokeDynamic + BootstrapMethods and
+             * a class file version >= 51; emit an explicit diagnostic instead of
+             * silently producing a bodyless method. */
+            ok = mex_fail(&m, "%s.%s: invoke-custom (call_site #%u) requires invokedynamic support, which is not implemented",
+                          method_name, method_sig, u1);
+            break;
+        case 0xfe: {
+            a = u0 >> 8;
+            ok = emit_method_handle_expr(&m, u1) && mex_store_reg(&m, a, DK_REF);
+            if (ok) m.reg_elem[a] = AE_NONE;
+            break;
+        }
+        case 0xff: {
+            a = u0 >> 8;
+            Buf psig = {0};
+            Error pe = {0};
+            if (!dex_proto_signature((Dex *)m.dex, u1, &psig, &pe)) {
+                buf_free(&psig);
+                ok = mex_fail(&m, "%s.%s: invalid proto #%u for const-method-type", method_name, method_sig, u1);
+                break;
+            }
+            ok = emit_method_type_expr(&m, (const char *)psig.data) && mex_store_reg(&m, a, DK_REF);
+            buf_free(&psig);
+            if (ok) m.reg_elem[a] = AE_NONE;
+            break;
+        }
         /* ---- unary / conversion (12x) ---- */
         case 0x7b: case 0x7c: case 0x7d: case 0x7e: case 0x7f: case 0x80:
         case 0x81: case 0x82: case 0x83: case 0x84: case 0x85: case 0x86: case 0x87: case 0x88:
@@ -3572,7 +3950,7 @@ static int translate_method_code(const Dex *dex, Cp *cp, const char *method_name
             break;
         }
         default:
-            ok = mex_fail(&m, "%s.%s: unsupported DEX opcode 0x%02x at pc %u", method_name, method_sig, op, pc);
+            ok = mex_fail(&m, "%s.%s: unimplemented DEX opcode 0x%02x at pc %u", method_name, method_sig, op, pc);
             break;
         }
         if (!ok || m.failed) {
@@ -3586,6 +3964,7 @@ static int translate_method_code(const Dex *dex, Cp *cp, const char *method_name
         }
         pc += len;
     }
+    m.cur_opcode_valid = 0;
     m.pc_map[insns_size] = (uint32_t)m.code.len;
 
     /* Patch branch offsets. */
@@ -3806,8 +4185,8 @@ static int emit_unsupported_stub(Cp *cp, const char *message, uint32_t method_fl
     return 1;
 }
 
-static int emit_method_info(Dex *dex, Cp *cp, const char *class_name, const ClassData *data, Buf *body,
-                            Error *err) {
+static int emit_method_info(Dex *dex, Cp *cp, const char *class_desc, const char *class_name, const ClassData *data,
+                            Buf *body, Error *err) {
     uint32_t total = data->direct_count + data->virtual_count;
     if (total > 65535u) {
         err_set(err, "%s: too many methods (%u)", class_name ? class_name : "?", total);
@@ -3822,7 +4201,7 @@ static int emit_method_info(Dex *dex, Cp *cp, const char *class_name, const Clas
                                                       : &data->virtual_methods[i - data->direct_count];
         const char *mcls = NULL, *mname = NULL;
         Buf sig = {0};
-        Error local = {{0}, 0};
+        Error local = {0};
         if (!dex_method_ref(dex, em->idx, &mcls, &mname, &sig, &local)) {
             err_set(err, "%s", local.msg[0] ? local.msg : "invalid method reference");
             buf_free(&sig);
@@ -3845,20 +4224,26 @@ static int emit_method_info(Dex *dex, Cp *cp, const char *class_name, const Clas
              * (or the whole DEX image). Translate into a private Error so the
              * class-level error state stays clean, then fall back to a valid
              * UnsupportedOperationException stub and log the exact reason. */
-            Error merr = {{0}, 0};
-            if (!translate_method_code(dex, cp, mname, msig, em->flags, em->code_off, &code, &exceptions,
+            Error merr = {0};
+            if (!translate_method_code(dex, cp, class_desc, mname, msig, em->flags, em->code_off, &code, &exceptions,
                                        &max_stack, &max_locals, &merr)) {
                 const char *reason = merr.msg[0] ? merr.msg : "method code translation failed";
+                char message[256];
+                if (merr.has_opcode) {
+                    snprintf(message, sizeof(message),
+                             "Unimplemented DEX opcode 0x%02X in %s.%s%s at pc %u: %.90s", merr.bad_opcode,
+                             class_name ? class_name : "?", mname, msig, merr.bad_pc, reason);
+                } else {
+                    snprintf(message, sizeof(message), "DexToClass: unimplemented method %s.%s%s: %.150s",
+                             class_name ? class_name : "?", mname, msig, reason);
+                }
                 fprintf(stderr,
-                        "[DexToClass] %s.%s%s: %s -> emitting UnsupportedOperationException stub\n",
-                        class_name ? class_name : "?", mname, msig, reason);
+                        "[DexToClass] %s.%s%s: %s -> emitting UnsupportedOperationException stub (%s)\n",
+                        class_name ? class_name : "?", mname, msig, reason, message);
                 buf_free(&code);
                 buf_free(&exceptions);
                 code = (Buf){0};
                 exceptions = (Buf){0};
-                char message[240];
-                snprintf(message, sizeof(message), "DexToClass: %s.%s%s: %.150s",
-                         class_name ? class_name : "?", mname, msig, reason);
                 if (!emit_unsupported_stub(cp, message, em->flags, msig, &code, &exceptions, &max_stack,
                                            &max_locals) ||
                     cp->oom) {
@@ -4000,7 +4385,7 @@ static int translate_class(Dex *dex, uint32_t class_index, dex_class_output **ou
         int is_static = i < data.static_count;
         const EncField *ef = is_static ? &data.static_fields[i] : &data.instance_fields[i - data.static_count];
         const char *fcls = NULL, *fname = NULL, *ftype = NULL;
-        Error local = {{0}, 0};
+        Error local = {0};
         if (!dex_field_ref(dex, ef->idx, &fcls, &fname, &ftype, &local)) {
             err_set(err, "%s: %s", class_name, local.msg[0] ? local.msg : "invalid field reference");
             goto done;
@@ -4014,7 +4399,7 @@ static int translate_class(Dex *dex, uint32_t class_index, dex_class_output **ou
         }
         uint16_t cv_idx = 0;
         if (is_static && i < svals_count && svals[i].type != EV_NULL) {
-            Error cverr = {{0}, 0};
+            Error cverr = {0};
             cv_idx = class_constant_value_index(&cp, dex, &svals[i], ftype, &cverr);
             if (cp.oom) {
                 err_set(err, "%s.%s: constant pool overflow", class_name, fname);
@@ -4044,7 +4429,7 @@ static int translate_class(Dex *dex, uint32_t class_index, dex_class_output **ou
     }
 
     /* Methods */
-    if (!emit_method_info(dex, &cp, class_name, &data, &body, err)) {
+    if (!emit_method_info(dex, &cp, class_desc, class_name, &data, &body, err)) {
         if (!err->set || !err->msg[0]) err_set(err, "%s: method translation failed", class_name);
         goto done;
     }
@@ -4145,7 +4530,7 @@ int dex_to_class_convert(const uint8_t *dex, size_t size, dex_conversion **out) 
     *out = NULL;
     dex_conversion *conv = (dex_conversion *)calloc(1, sizeof(dex_conversion));
     if (!conv) return 1;
-    Error err = {{0}, 0};
+    Error err = {0};
     Dex parsed;
     memset(&parsed, 0, sizeof(parsed));
     if (!dex_init(&parsed, dex, size, &err)) {
@@ -4170,7 +4555,7 @@ int dex_to_class_convert(const uint8_t *dex, size_t size, dex_conversion **out) 
         }
     }
     for (uint32_t i = 0; i < count; i++) {
-        Error cerr = {{0}, 0};
+        Error cerr = {0};
         dex_class_output *co = NULL;
         if (!translate_class(&parsed, i, &co, &cerr)) {
             snprintf(conv->error, sizeof(conv->error), "%s", cerr.msg[0] ? cerr.msg : "class translation failed");
@@ -4299,7 +4684,7 @@ int dex_to_jar_convert_multi(const uint8_t *const *dex_images, const size_t *dex
         }
     }
 
-    Error zerr = {{0}, 0};
+    Error zerr = {0};
     if (!zip_write(jar_path, entries, count, &zerr)) {
         if (err && err_len) snprintf(err, err_len, "%s", zerr.msg[0] ? zerr.msg : "failed to write JAR");
         goto cleanup;

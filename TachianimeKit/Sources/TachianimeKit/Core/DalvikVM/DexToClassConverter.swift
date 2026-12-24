@@ -50,7 +50,7 @@ private struct DexClassDeclaration {
 /// present) before being cached inside the extension directory and handed to
 /// the embedded JVM.
 enum DexToClassConverter {
-    private static let converterVersion = "dextoclass-2"
+    private static let converterVersion = "dextoclass-3"
     private static let jarName = "classes-translated.jar"
     private static let digestName = "classes-translated.sha256"
     private static let classesListName = "classes-translated.classes.txt"

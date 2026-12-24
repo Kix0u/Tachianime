@@ -293,17 +293,22 @@ private func dvlCoroutineFindBlock(_ vm: DalvikVM, _ args: [DVValue]) -> UInt32 
 private func dvlCoroutineInvokeBlock(_ vm: DalvikVM, _ blockRef: UInt32) throws -> DVValue {
     guard blockRef != 0 else { throw DalvikError.runtime("Bloc de coroutine introuvable.") }
     let scopeRef = vm.newObject("Lkotlinx/coroutines/CoroutineScope;")
-    let continuationRef = vm.newObject("Lkotlin/coroutines/Continuation;")
+    let created = TachianimeContinuation.make(vm: vm)
+    let continuation = created.state
+    let continuationRef = created.ref
     var value = DVValue.void
     do {
         value = try DVLInvoke.callMethod(vm, blockRef, methods: ["invoke"], args: [.object(scopeRef), .object(continuationRef)])
     } catch {
         value = try DVLInvoke.callMethod(vm, blockRef, methods: ["invoke"], args: [.object(continuationRef)])
     }
-    if value.kind == DVKind.object, value.ref != 0, let className = vm.className(value.ref), className.contains("CoroutineSingletons") {
-        throw DalvikError.unsupported("suspension de coroutine native")
+    if TachianimeContinuation.isSuspendedSentinel(vm: vm, value: value) {
+        guard continuation.isResumed else {
+            throw DalvikError.unsupported("suspension de coroutine native")
+        }
+        return try continuation.takeResult()
     }
-    return value
+    return try TachianimeContinuation.resolveDirect(vm: vm, value: value)
 }
 
 private func dvlCoroutineJobRef(_ vm: DalvikVM, className: String, result: DVValue) -> UInt32 {
@@ -588,7 +593,49 @@ private func dvlHandleCoroutines(
 
     // MARK: kotlinx.coroutines
 
-    if classDesc.contains("EmptyCoroutineContext") || classDesc == "Lkotlin/coroutines/Continuation;" {
+    // Host bridge implementing kotlin.coroutines.Continuation. The native state
+    // captures the resumed value or the Result$Failure exception.
+    if classDesc == "Lkotlin/coroutines/Continuation;" {
+        if method == "<sget>" {
+            return .object(vm.newObject("Lkotlin/coroutines/EmptyCoroutineContext;"))
+        }
+        switch method {
+        case "getContext":
+            return .object(vm.newObject("Lkotlin/coroutines/EmptyCoroutineContext;"))
+        case "resumeWith":
+            if receiver != 0, let state: TachianimeContinuation = vm.nativeObject(for: receiver) {
+                state.resume(vm: vm, value: args.first ?? .nullObject)
+            }
+            return .void
+        case "resumeWithException":
+            if receiver != 0, let state: TachianimeContinuation = vm.nativeObject(for: receiver) {
+                let exceptionRef: UInt32
+                if let first = args.first, first.kind == DVKind.object {
+                    exceptionRef = first.ref
+                } else {
+                    exceptionRef = 0
+                }
+                state.resumeFailure(vm: vm, exceptionRef: exceptionRef)
+            }
+            return .void
+        case "intercepted":
+            if receiver != 0 { return .object(receiver) }
+            return .object(vm.newObject(SourceABI.continuation))
+        case "plus":
+            return args.count > 1 ? args[1] : .object(receiver)
+        case "get":
+            return .nullObject
+        case "minusKey", "fold":
+            if method == "fold", args.count > 1 { return args[1] }
+            return .object(vm.newObject("Lkotlin/coroutines/EmptyCoroutineContext;"))
+        case "toString":
+            return .object(vm.newString("TachianimeContinuation"))
+        default:
+            throw DalvikError.methodNotFound("\(classDesc)->\(method)\(signature)")
+        }
+    }
+
+    if classDesc.contains("EmptyCoroutineContext") || classDesc == "Lkotlin/coroutines/CoroutineContext;" {
         if method == "<sget>" {
             return .object(vm.newObject("Lkotlin/coroutines/EmptyCoroutineContext;"))
         }
@@ -602,8 +649,6 @@ private func dvlHandleCoroutines(
             return .object(vm.newObject("Lkotlin/coroutines/EmptyCoroutineContext;"))
         case "getContext":
             return .object(vm.newObject("Lkotlin/coroutines/EmptyCoroutineContext;"))
-        case "resumeWith", "resumeWithException":
-            return .void
         case "toString":
             return .object(vm.newString("EmptyCoroutineContext"))
         default:

@@ -35,10 +35,60 @@
 #define ABI_ONLINE_PREFIX ABI_SOURCE_PREFIX "online/"
 #define ABI_NETWORK_PREFIX ABI_NS "/network/"
 
-#define MAX_STATES 1024
+#define MAX_STATES 2048
 #define MAX_CHILDREN 128
 #define MAX_UNKNOWN_LOG 60
 #define SYNTHETIC_HTML "<html><head><title>Anime</title></head><body></body></html>"
+
+/* Minimal DOM used to exercise the real Jsoup selectors of the extensions. */
+#define DOM_MAX_ATTRS 16
+#define DOM_MAX_CHILDREN 128
+#define DOM_MAX_DEPTH 64
+
+typedef struct {
+    char tag[32];
+    char attr_names[DOM_MAX_ATTRS][32];
+    char attr_values[DOM_MAX_ATTRS][384];
+    int attr_count;
+    char text[1024];
+    int parent;
+    int children[DOM_MAX_CHILDREN];
+    int child_count;
+} dom_node;
+
+/* Deterministic Anime-Sama v16.39 HTML fixtures matching the selectors used by
+ * getPopularAnime (c1: #containerPepites > div) and getSearchAnime (g1:
+ * #list_catalog > div); each card exposes data-url / data-nom / data-img and
+ * the .as-carte-titre / a / img fallback structure read by m0(Element). */
+static const char ANIME_SAMA_POPULAR_HTML[] =
+    "<html><head><title>Anime-Sama - Populaires</title></head><body>"
+    "<div id=\"containerPepites\">"
+    "<div class=\"as-carte\" data-url=\"/catalogue/test-anime-1/\" data-nom=\"Test Anime Un\" "
+    "data-img=\"https://cdn.anime-sama.to/thumbs/test-anime-1.jpg\">"
+    "<a href=\"/catalogue/test-anime-1/\"><img src=\"https://cdn.anime-sama.to/thumbs/test-anime-1.jpg\" "
+    "alt=\"Test Anime Un\"><span class=\"as-carte-titre\">Test Anime Un</span></a></div>"
+    "<div class=\"as-carte\" data-url=\"/catalogue/test-anime-2/\" data-nom=\"Test Anime Deux\" "
+    "data-img=\"https://cdn.anime-sama.to/thumbs/test-anime-2.jpg\">"
+    "<a href=\"/catalogue/test-anime-2/\"><img src=\"https://cdn.anime-sama.to/thumbs/test-anime-2.jpg\" "
+    "alt=\"Test Anime Deux\"><span class=\"as-carte-titre\">Test Anime Deux</span></a></div>"
+    "<div class=\"as-carte\" data-url=\"/catalogue/test-anime-3/\" data-nom=\"Test Anime Trois\" "
+    "data-img=\"https://cdn.anime-sama.to/thumbs/test-anime-3.jpg\">"
+    "<a href=\"/catalogue/test-anime-3/\"><img src=\"https://cdn.anime-sama.to/thumbs/test-anime-3.jpg\" "
+    "alt=\"Test Anime Trois\"><span class=\"as-carte-titre\">Test Anime Trois</span></a></div>"
+    "</div></body></html>";
+
+static const char ANIME_SAMA_SEARCH_HTML[] =
+    "<html><head><title>Anime-Sama - Recherche</title></head><body>"
+    "<div id=\"list_catalog\">"
+    "<div class=\"as-carte\" data-url=\"/catalogue/naruto-vf/\" data-nom=\"Naruto VF\" "
+    "data-img=\"https://cdn.anime-sama.to/thumbs/naruto-vf.jpg\">"
+    "<a href=\"/catalogue/naruto-vf/\"><img src=\"https://cdn.anime-sama.to/thumbs/naruto-vf.jpg\" "
+    "alt=\"Naruto VF\"><span class=\"as-carte-titre\">Naruto VF</span></a></div>"
+    "<div class=\"as-carte\" data-url=\"/catalogue/naruto-shippuden-vostfr/\" "
+    "data-nom=\"Naruto Shippuden VOSTFR\" data-img=\"https://cdn.anime-sama.to/thumbs/naruto-shippuden.jpg\">"
+    "<a href=\"/catalogue/naruto-shippuden-vostfr/\"><img src=\"https://cdn.anime-sama.to/thumbs/naruto-shippuden.jpg\" "
+    "alt=\"Naruto Shippuden VOSTFR\"><span class=\"as-carte-titre\">Naruto Shippuden VOSTFR</span></a></div>"
+    "</div></body></html>";
 
 typedef enum {
     ST_NONE = 0,
@@ -90,6 +140,15 @@ typedef struct {
     uint32_t map_keys[64];
     uint32_t map_values[64];
     int pair_count;
+    /* Jsoup DOM binding: node index for Document/Element states. */
+    int dom_node;
+    /* ResponseBody fixture HTML (NULL falls back to `text`). */
+    const char *html;
+    /* TachianimeContinuation bridge state (captures resumeWith result / failure). */
+    dv_value cont_result;
+    int cont_resumed;
+    int cont_failure;
+    char cont_error[512];
 } obj_state;
 
 typedef struct {
@@ -101,6 +160,10 @@ typedef struct {
     int unknown_calls;
     int logged;
     int trace;
+    dom_node *dom;
+    int dom_count;
+    int dom_cap;
+    char dom_base_uri[384];
 } smoke_ctx;
 
 /* ------------------------------------------------------------------------- */
@@ -365,6 +428,599 @@ static int url_port_part(const char *url) {
 static const char *state_text(smoke_ctx *ctx, uint32_t ref) {
     obj_state *st = state_for(ctx, ref, 0);
     return st ? st->text : "";
+}
+
+static const char *state_html(smoke_ctx *ctx, uint32_t ref) {
+    obj_state *st = state_for(ctx, ref, 0);
+    if (!st) return "";
+    return st->html ? st->html : st->text;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Minimal HTML DOM + CSS selector engine (for the real Jsoup calls)          */
+/* ------------------------------------------------------------------------- */
+
+static void copy_lower(char *out, size_t out_len, const char *text);
+
+static int dom_alloc_node(smoke_ctx *ctx, const char *tag) {
+    if (ctx->dom_count == ctx->dom_cap) {
+        int cap = ctx->dom_cap ? ctx->dom_cap * 2 : 128;
+        dom_node *grown = (dom_node *)realloc(ctx->dom, (size_t)cap * sizeof(dom_node));
+        if (!grown) return -1;
+        memset(grown + ctx->dom_cap, 0, (size_t)(cap - ctx->dom_cap) * sizeof(dom_node));
+        ctx->dom = grown;
+        ctx->dom_cap = cap;
+    }
+    dom_node *node = &ctx->dom[ctx->dom_count];
+    memset(node, 0, sizeof(*node));
+    node->parent = -1;
+    snprintf(node->tag, sizeof(node->tag), "%s", tag ? tag : "");
+    return ctx->dom_count++;
+}
+
+static void dom_add_child(dom_node *parent, int child) {
+    if (!parent || child < 0 || parent->child_count >= DOM_MAX_CHILDREN) return;
+    parent->children[parent->child_count++] = child;
+}
+
+static void dom_set_attr(dom_node *node, const char *name, const char *value) {
+    if (!node || !name || !name[0]) return;
+    for (int i = 0; i < node->attr_count; i++) {
+        if (strcmp(node->attr_names[i], name) == 0) {
+            snprintf(node->attr_values[i], sizeof(node->attr_values[i]), "%s", value ? value : "");
+            return;
+        }
+    }
+    if (node->attr_count >= DOM_MAX_ATTRS) return;
+    int idx = node->attr_count++;
+    snprintf(node->attr_names[idx], sizeof(node->attr_names[idx]), "%s", name);
+    snprintf(node->attr_values[idx], sizeof(node->attr_values[idx]), "%s", value ? value : "");
+}
+
+static const char *dom_get_attr(const dom_node *node, const char *name) {
+    if (!node || !name) return NULL;
+    for (int i = 0; i < node->attr_count; i++) {
+        if (strcmp(node->attr_names[i], name) == 0) return node->attr_values[i];
+    }
+    return NULL;
+}
+
+static void dom_append_text(dom_node *node, const char *text, size_t len) {
+    if (!node || !text || len == 0) return;
+    size_t start = 0;
+    while (start < len && isspace((unsigned char)text[start])) start++;
+    size_t end = len;
+    while (end > start && isspace((unsigned char)text[end - 1])) end--;
+    if (end <= start) return;
+    size_t out_len = strlen(node->text);
+    int need_space = out_len > 0 && node->text[out_len - 1] != ' ';
+    if (need_space && out_len + 1 < sizeof(node->text)) node->text[out_len++] = ' ';
+    int prev_space = 0;
+    for (size_t i = start; i < end; i++) {
+        unsigned char c = (unsigned char)text[i];
+        if (isspace(c)) {
+            if (prev_space) continue;
+            c = ' ';
+            prev_space = 1;
+        } else {
+            prev_space = 0;
+        }
+        if (out_len + 1 < sizeof(node->text)) node->text[out_len++] = (char)c;
+    }
+    node->text[out_len] = 0;
+}
+
+static int dom_tag_is_void(const char *tag) {
+    static const char *const voids[] = {"area", "base", "br", "col", "embed", "hr", "img", "input",
+                                        "link", "meta", "param", "source", "track", "wbr"};
+    for (size_t i = 0; i < sizeof(voids) / sizeof(voids[0]); i++) {
+        if (strcmp(tag, voids[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static int html_parse_document(smoke_ctx *ctx, const char *html, const char *base_uri) {
+    int root = dom_alloc_node(ctx, "#document");
+    if (root < 0) return -1;
+    if (base_uri) snprintf(ctx->dom_base_uri, sizeof(ctx->dom_base_uri), "%s", base_uri);
+    else ctx->dom_base_uri[0] = 0;
+    int stack[DOM_MAX_DEPTH];
+    int sp = 0;
+    stack[sp++] = root;
+    const char *p = html ? html : "";
+    while (*p) {
+        if (*p == '<') {
+            if (p[1] == '!' || p[1] == '?') {
+                const char *gt = strchr(p + 2, '>');
+                p = gt ? gt + 1 : p + strlen(p);
+                continue;
+            }
+            if (p[1] == '/') {
+                p += 2;
+                char name[32];
+                size_t n = 0;
+                while (*p && (isalnum((unsigned char)*p) || *p == '-' || *p == '_') && n + 1 < sizeof(name)) name[n++] = (char)tolower((unsigned char)*p++);
+                name[n] = 0;
+                const char *gt = strchr(p, '>');
+                p = gt ? gt + 1 : p + strlen(p);
+                for (int i = sp - 1; i > 0; i--) {
+                    if (strcmp(ctx->dom[stack[i]].tag, name) == 0) {
+                        sp = i;
+                        break;
+                    }
+                }
+                continue;
+            }
+            p++;
+            char tag[32];
+            size_t n = 0;
+            while (*p && (isalnum((unsigned char)*p) || *p == '-' || *p == '_') && n + 1 < sizeof(tag)) tag[n++] = (char)tolower((unsigned char)*p++);
+            tag[n] = 0;
+            if (n == 0) continue;
+            int node_idx = dom_alloc_node(ctx, tag);
+            if (node_idx < 0) return -1;
+            ctx->dom[node_idx].parent = stack[sp - 1];
+            dom_add_child(&ctx->dom[stack[sp - 1]], node_idx);
+            int self_close = 0;
+            while (*p) {
+                while (*p && isspace((unsigned char)*p)) p++;
+                if (!*p) break;
+                if (*p == '>') { p++; break; }
+                if (*p == '/' && p[1] == '>') { self_close = 1; p += 2; break; }
+                char aname[32];
+                size_t an = 0;
+                while (*p && (isalnum((unsigned char)*p) || *p == '-' || *p == '_' || *p == ':' || *p == '.') && an + 1 < sizeof(aname)) aname[an++] = (char)tolower((unsigned char)*p++);
+                aname[an] = 0;
+                if (an == 0) { p++; continue; }
+                while (*p && isspace((unsigned char)*p)) p++;
+                char avalue[384] = {0};
+                if (*p == '=') {
+                    p++;
+                    while (*p && isspace((unsigned char)*p)) p++;
+                    if (*p == '"' || *p == '\'') {
+                        char quote = *p++;
+                        size_t vn = 0;
+                        while (*p && *p != quote && vn + 1 < sizeof(avalue)) avalue[vn++] = *p++;
+                        if (*p == quote) p++;
+                        avalue[vn] = 0;
+                    } else {
+                        size_t vn = 0;
+                        while (*p && !isspace((unsigned char)*p) && *p != '>' && vn + 1 < sizeof(avalue)) avalue[vn++] = *p++;
+                        avalue[vn] = 0;
+                    }
+                }
+                dom_set_attr(&ctx->dom[node_idx], aname, avalue);
+            }
+            if (!self_close && !dom_tag_is_void(tag) && sp < DOM_MAX_DEPTH) stack[sp++] = node_idx;
+            continue;
+        }
+        const char *start = p;
+        while (*p && *p != '<') p++;
+        dom_append_text(&ctx->dom[stack[sp - 1]], start, (size_t)(p - start));
+    }
+    return root;
+}
+
+typedef struct {
+    char tag[32];
+    char id[96];
+    char classes[8][48];
+    int class_count;
+    int last_child;
+} css_simple;
+
+typedef struct {
+    css_simple parts[8];
+    char combinators[8]; /* combinator before parts[i]: ' ' (descendant) or '>' (child) */
+    int count;
+} css_selector;
+
+static int css_parse_simple(const char *start, size_t len, css_simple *out) {
+    memset(out, 0, sizeof(*out));
+    size_t i = 0;
+    while (i < len) {
+        char c = start[i];
+        if (c == '#') {
+            i++;
+            size_t n = 0;
+            while (i < len && start[i] != '.' && start[i] != '#' && start[i] != ':' && n + 1 < sizeof(out->id)) out->id[n++] = start[i++];
+            out->id[n] = 0;
+        } else if (c == '.') {
+            i++;
+            if (out->class_count < 8) {
+                char *cls = out->classes[out->class_count++];
+                size_t n = 0;
+                while (i < len && start[i] != '.' && start[i] != '#' && start[i] != ':' && n + 1 < 48) cls[n++] = start[i++];
+                cls[n] = 0;
+            } else {
+                while (i < len && start[i] != '.' && start[i] != '#' && start[i] != ':') i++;
+            }
+        } else if (c == ':') {
+            i++;
+            char pseudo[48];
+            size_t n = 0;
+            while (i < len && start[i] != '.' && start[i] != '#' && start[i] != ':' && n + 1 < sizeof(pseudo)) pseudo[n++] = (char)tolower((unsigned char)start[i++]);
+            pseudo[n] = 0;
+            if (strcmp(pseudo, "last-child") == 0) out->last_child = 1;
+            else if (strcmp(pseudo, "first-child") == 0) out->last_child = 2;
+        } else if (c == '[') {
+            /* Attribute selectors are not used by the Anime-Sama parsers. */
+            while (i < len && start[i] != ']') i++;
+            if (i < len) i++;
+        } else if (c == '*') {
+            i++;
+        } else {
+            size_t n = 0;
+            while (i < len && start[i] != '.' && start[i] != '#' && start[i] != ':' && n + 1 < sizeof(out->tag)) out->tag[n++] = (char)tolower((unsigned char)start[i++]);
+            out->tag[n] = 0;
+        }
+    }
+    return 1;
+}
+
+static int css_parse_selector(const char *query, css_selector *out) {
+    memset(out, 0, sizeof(*out));
+    if (!query) return 0;
+    const char *p = query;
+    while (*p && isspace((unsigned char)*p)) p++;
+    while (*p && out->count < 8) {
+        const char *start = p;
+        while (*p && !isspace((unsigned char)*p) && *p != '>') p++;
+        size_t len = (size_t)(p - start);
+        if (len == 0) break;
+        if (out->count > 0) out->combinators[out->count - 1] = ' ';
+        css_parse_simple(start, len, &out->parts[out->count]);
+        out->count++;
+        int space = 0;
+        int child = 0;
+        while (*p && (isspace((unsigned char)*p) || *p == '>')) {
+            if (*p == '>') child = 1;
+            else if (!child) space = 1;
+            p++;
+        }
+        if (child && out->count > 0) out->combinators[out->count - 1] = '>';
+        else if (space && out->count > 0) out->combinators[out->count - 1] = ' ';
+    }
+    return out->count > 0;
+}
+
+static int dom_class_contains(const char *class_attr, const char *name) {
+    if (!class_attr || !name || !name[0]) return 0;
+    size_t nlen = strlen(name);
+    const char *p = class_attr;
+    while (*p) {
+        while (*p && isspace((unsigned char)*p)) p++;
+        const char *start = p;
+        while (*p && !isspace((unsigned char)*p)) p++;
+        if ((size_t)(p - start) == nlen && strncmp(start, name, nlen) == 0) return 1;
+    }
+    return 0;
+}
+
+static int dom_matches_simple(smoke_ctx *ctx, int node_idx, const css_simple *s) {
+    if (node_idx < 0 || node_idx >= ctx->dom_count) return 0;
+    dom_node *node = &ctx->dom[node_idx];
+    if (strcmp(node->tag, "#document") == 0) return 0;
+    if (s->tag[0] && strcmp(node->tag, s->tag) != 0) return 0;
+    if (s->id[0]) {
+        const char *id = dom_get_attr(node, "id");
+        if (!id || strcmp(id, s->id) != 0) return 0;
+    }
+    const char *classes = dom_get_attr(node, "class");
+    for (int i = 0; i < s->class_count; i++) {
+        if (!dom_class_contains(classes, s->classes[i])) return 0;
+    }
+    if (s->last_child == 1 || s->last_child == 2) {
+        if (node->parent < 0) return 0;
+        dom_node *parent = &ctx->dom[node->parent];
+        if (parent->child_count <= 0) return 0;
+        int idx = s->last_child == 1 ? parent->child_count - 1 : 0;
+        if (parent->children[idx] != node_idx) return 0;
+    }
+    return 1;
+}
+
+static int dom_matches_selector(smoke_ctx *ctx, int node_idx, const css_selector *sel, int idx) {
+    if (!dom_matches_simple(ctx, node_idx, &sel->parts[idx])) return 0;
+    if (idx == 0) return 1;
+    char comb = sel->combinators[idx - 1];
+    if (comb == '>') {
+        int parent = ctx->dom[node_idx].parent;
+        return parent >= 0 && dom_matches_selector(ctx, parent, sel, idx - 1);
+    }
+    int cur = ctx->dom[node_idx].parent;
+    while (cur >= 0) {
+        if (dom_matches_selector(ctx, cur, sel, idx - 1)) return 1;
+        cur = ctx->dom[cur].parent;
+    }
+    return 0;
+}
+
+static void dom_collect_nodes(smoke_ctx *ctx, int scope, int include_scope, const css_selector *sel, int *out, int max, int *count) {
+    if (scope < 0 || scope >= ctx->dom_count || !sel || !out || !count) return;
+    if (include_scope && dom_matches_selector(ctx, scope, sel, sel->count - 1)) {
+        if (*count < max) out[(*count)++] = scope;
+    }
+    dom_node *node = &ctx->dom[scope];
+    for (int i = 0; i < node->child_count; i++) {
+        int child = node->children[i];
+        if (dom_matches_selector(ctx, child, sel, sel->count - 1)) {
+            if (*count < max) out[(*count)++] = child;
+        }
+        dom_collect_nodes(ctx, child, 0, sel, out, max, count);
+    }
+}
+
+static int dom_select_nodes(smoke_ctx *ctx, int scope, int include_scope, const char *query, int *out, int max) {
+    css_selector sel;
+    if (!css_parse_selector(query, &sel)) return 0;
+    int count = 0;
+    dom_collect_nodes(ctx, scope, include_scope, &sel, out, max, &count);
+    return count;
+}
+
+static void dom_collect_text(smoke_ctx *ctx, int node_idx, int own_only, char *out, size_t out_len, size_t *used) {
+    if (node_idx < 0 || node_idx >= ctx->dom_count || !out || !used || *used + 1 >= out_len) return;
+    dom_node *node = &ctx->dom[node_idx];
+    if (node->text[0]) {
+        if (*used > 0 && out[*used - 1] != ' ' && *used + 1 < out_len) out[(*used)++] = ' ';
+        size_t n = strlen(node->text);
+        if (*used + n >= out_len) n = out_len - *used - 1;
+        memcpy(out + *used, node->text, n);
+        *used += n;
+        out[*used] = 0;
+    }
+    if (own_only) return;
+    for (int i = 0; i < node->child_count; i++) {
+        dom_collect_text(ctx, node->children[i], 0, out, out_len, used);
+    }
+}
+
+static const char *dom_node_text(smoke_ctx *ctx, int node_idx, int own_only, char *out, size_t out_len) {
+    if (!out || out_len == 0) return "";
+    out[0] = 0;
+    size_t used = 0;
+    dom_collect_text(ctx, node_idx, own_only, out, out_len, &used);
+    return out;
+}
+
+static void resolve_abs_url(const char *base, const char *rel, char *out, size_t out_len) {
+    if (!out || out_len == 0) return;
+    out[0] = 0;
+    if (!rel) return;
+    if (strncmp(rel, "http://", 7) == 0 || strncmp(rel, "https://", 8) == 0) {
+        snprintf(out, out_len, "%s", rel);
+        return;
+    }
+    if (strncmp(rel, "//", 2) == 0) {
+        snprintf(out, out_len, "https:%s", rel);
+        return;
+    }
+    if (!base || !base[0]) {
+        snprintf(out, out_len, "%s", rel);
+        return;
+    }
+    char scheme[16] = "https";
+    char host[256] = "";
+    url_scheme_part(base, scheme, sizeof(scheme));
+    url_host_part(base, host, sizeof(host));
+    if (rel[0] == '/') {
+        snprintf(out, out_len, "%s://%s%s", scheme[0] ? scheme : "https", host, rel);
+        return;
+    }
+    snprintf(out, out_len, "%s://%s/%s", scheme[0] ? scheme : "https", host, rel);
+}
+
+static uint32_t make_element_ref(smoke_ctx *ctx, int node_idx) {
+    uint32_t ref = dv_new_object(ctx->vm, "Lorg/jsoup/nodes/Element;");
+    if (ref != 0) {
+        obj_state *st = state_set_kind(ctx, ref, ST_ELEMENT, "Lorg/jsoup/nodes/Element;");
+        if (st) st->dom_node = node_idx;
+    }
+    return ref;
+}
+
+/* Elements extends java.util.ArrayList in the runtime stubs: mirror the state
+ * children into the real ArrayList backing fields so JDK bytecode (size(),
+ * get(i), iterator()) observes the selected elements. */
+static uint32_t make_elements_ref(smoke_ctx *ctx, const int *indices, int count) {
+    uint32_t ref = dv_new_object(ctx->vm, "Lorg/jsoup/select/Elements;");
+    if (ref == 0) return 0;
+    obj_state *st = state_set_kind(ctx, ref, ST_ELEMENTS, "Lorg/jsoup/select/Elements;");
+    if (!st) return ref;
+    if (count > MAX_CHILDREN) count = MAX_CHILDREN;
+    uint32_t *element_refs = count > 0 ? (uint32_t *)calloc((size_t)count, sizeof(uint32_t)) : NULL;
+    for (int i = 0; i < count; i++) {
+        uint32_t child = make_element_ref(ctx, indices[i]);
+        st->children[st->child_count++] = child;
+        if (element_refs) element_refs[i] = child;
+    }
+    if (count > 0) {
+        uint32_t array = dv_new_array(ctx->vm, DV_KIND_OBJECT, (uint32_t)count);
+        if (array != 0) {
+            for (int i = 0; i < count; i++) {
+                dv_value item;
+                memset(&item, 0, sizeof(item));
+                item.kind = DV_KIND_OBJECT;
+                item.ref = element_refs ? element_refs[i] : 0;
+                dv_array_set(ctx->vm, array, i, item);
+            }
+            dv_value array_value;
+            memset(&array_value, 0, sizeof(array_value));
+            array_value.kind = DV_KIND_OBJECT;
+            array_value.ref = array;
+            dv_field_set(ctx->vm, ref, "elementData", array_value);
+            dv_field_set_int(ctx->vm, ref, "size", count);
+        }
+    }
+    free(element_refs);
+    return ref;
+}
+
+/* ------------------------------------------------------------------------- */
+/* TachianimeContinuation bridge (native kotlin.coroutines.Continuation)      */
+/* ------------------------------------------------------------------------- */
+
+static uint32_t make_tachianime_continuation(smoke_ctx *ctx) {
+    uint32_t ref = dv_new_object(ctx->vm, "Lkotlin/coroutines/Continuation;");
+    if (ref != 0) {
+        obj_state *st = state_set_kind(ctx, ref, ST_CONTINUATION, "Lkotlin/coroutines/Continuation;");
+        if (st) {
+            st->cont_resumed = 0;
+            st->cont_failure = 0;
+            st->cont_error[0] = 0;
+            memset(&st->cont_result, 0, sizeof(st->cont_result));
+            st->cont_result.kind = DV_KIND_VOID;
+        }
+    }
+    return ref;
+}
+
+static void extract_throwable_text(smoke_ctx *ctx, uint32_t ref, char *out, size_t out_len) {
+    if (!out || out_len == 0) return;
+    out[0] = 0;
+    if (!ref) {
+        snprintf(out, out_len, "unknown exception");
+        return;
+    }
+    const char *cls = dv_ref_class(ctx->vm, ref);
+    const char *direct = dv_string_cstr(ctx->vm, ref);
+    if (direct && direct[0]) {
+        snprintf(out, out_len, "%s", direct);
+        return;
+    }
+    dv_value message;
+    char err[256] = {0};
+    memset(&message, 0, sizeof(message));
+    if (dv_vm_invoke_ref(ctx->vm, ref, "getMessage", "()Ljava/lang/String;", NULL, 0, &message, err, sizeof(err)) == DV_OK &&
+        message.kind == DV_KIND_OBJECT && message.ref != 0) {
+        const char *text = dv_string_cstr(ctx->vm, message.ref);
+        if (text && text[0]) {
+            if (cls && strstr(cls, "UnsupportedOperationException")) snprintf(out, out_len, "%s: %s", cls, text);
+            else snprintf(out, out_len, "%s", text);
+            return;
+        }
+    }
+    if (dv_vm_invoke_ref(ctx->vm, ref, "toString", "()Ljava/lang/String;", NULL, 0, &message, err, sizeof(err)) == DV_OK &&
+        message.kind == DV_KIND_OBJECT && message.ref != 0) {
+        const char *text = dv_string_cstr(ctx->vm, message.ref);
+        if (text && text[0]) {
+            snprintf(out, out_len, "%s", text);
+            return;
+        }
+    }
+    snprintf(out, out_len, "%s", cls ? cls : "exception");
+}
+
+static void continuation_record_failure(smoke_ctx *ctx, obj_state *st, uint32_t exception_ref, uint32_t fallback_ref) {
+    if (!st) return;
+    st->cont_resumed = 1;
+    st->cont_failure = 1;
+    st->cont_result.kind = DV_KIND_VOID;
+    uint32_t ref = exception_ref ? exception_ref : fallback_ref;
+    const char *cls = ref ? dv_ref_class(ctx->vm, ref) : NULL;
+    char detail[400];
+    extract_throwable_text(ctx, ref, detail, sizeof(detail));
+    if (cls && strstr(cls, "UnsupportedOperationException") && strstr(detail, "UnsupportedOperationException") == NULL) {
+        snprintf(st->cont_error, sizeof(st->cont_error), "UnsupportedOperationException: %s", detail);
+    } else {
+        snprintf(st->cont_error, sizeof(st->cont_error), "%s", detail);
+    }
+}
+
+static int value_is_result_failure(smoke_ctx *ctx, dv_value value, uint32_t *exception_out) {
+    if (value.kind != DV_KIND_OBJECT || value.ref == 0) return 0;
+    const char *cls = dv_ref_class(ctx->vm, value.ref);
+    if (!cls || strstr(cls, "Result$Failure") == NULL) return 0;
+    dv_value exc;
+    memset(&exc, 0, sizeof(exc));
+    if (dv_field_get(ctx->vm, value.ref, "exception", &exc) == DV_OK && exc.kind == DV_KIND_OBJECT) {
+        if (exception_out) *exception_out = exc.ref;
+    } else if (exception_out) {
+        *exception_out = 0;
+    }
+    return 1;
+}
+
+static void continuation_capture(smoke_ctx *ctx, uint32_t cont_ref, dv_value result) {
+    obj_state *st = state_for(ctx, cont_ref, 1);
+    if (!st) return;
+    st->cont_resumed = 1;
+    st->cont_failure = 0;
+    st->cont_error[0] = 0;
+    uint32_t exception_ref = 0;
+    if (result.kind == DV_KIND_OBJECT && result.ref != 0) {
+        const char *cls = dv_ref_class(ctx->vm, result.ref);
+        if (cls && strstr(cls, "Result$Failure")) {
+            dv_value exc;
+            memset(&exc, 0, sizeof(exc));
+            if (dv_field_get(ctx->vm, result.ref, "exception", &exc) == DV_OK && exc.kind == DV_KIND_OBJECT) exception_ref = exc.ref;
+            continuation_record_failure(ctx, st, exception_ref, result.ref);
+            return;
+        }
+        if (cls && strcmp(cls, "Lkotlin/Result;") == 0) {
+            dv_value inner;
+            memset(&inner, 0, sizeof(inner));
+            if (dv_field_get(ctx->vm, result.ref, "value", &inner) == DV_OK && inner.kind != DV_KIND_VOID) {
+                uint32_t inner_exc = 0;
+                if (value_is_result_failure(ctx, inner, &inner_exc)) {
+                    continuation_record_failure(ctx, st, inner_exc, inner.ref);
+                    return;
+                }
+                st->cont_result = inner;
+                return;
+            }
+        }
+    }
+    st->cont_result = result;
+}
+
+/* Resolves the raw return value of a suspend method: direct value, raw
+ * Result$Failure, boxed kotlin.Result, or COROUTINE_SUSPENDED completed later
+ * through TachianimeContinuation.resumeWith. Returns 1 on success. */
+static int continuation_resolve(smoke_ctx *ctx, uint32_t cont_ref, dv_value raw, dv_value *out, char *error, size_t error_len) {
+    if (error && error_len) error[0] = 0;
+    uint32_t exc = 0;
+    if (value_is_result_failure(ctx, raw, &exc)) {
+        char detail[400];
+        extract_throwable_text(ctx, exc ? exc : raw.ref, detail, sizeof(detail));
+        const char *cls = raw.ref ? dv_ref_class(ctx->vm, raw.ref) : NULL;
+        if (error && error_len) {
+            if (cls && strstr(cls, "UnsupportedOperationException")) snprintf(error, error_len, "UnsupportedOperationException: %s", detail);
+            else snprintf(error, error_len, "%s", detail);
+        }
+        return 0;
+    }
+    if (raw.kind == DV_KIND_OBJECT && raw.ref != 0) {
+        const char *cls = dv_ref_class(ctx->vm, raw.ref);
+        if (cls && strcmp(cls, "Lkotlin/Result;") == 0) {
+            dv_value inner;
+            memset(&inner, 0, sizeof(inner));
+            if (dv_field_get(ctx->vm, raw.ref, "value", &inner) == DV_OK && inner.kind != DV_KIND_VOID) {
+                uint32_t inner_exc = 0;
+                if (value_is_result_failure(ctx, inner, &inner_exc)) {
+                    char detail[400];
+                    extract_throwable_text(ctx, inner_exc ? inner_exc : inner.ref, detail, sizeof(detail));
+                    if (error && error_len) snprintf(error, error_len, "%s", detail);
+                    return 0;
+                }
+                raw = inner;
+            }
+        } else if (cls && strstr(cls, "CoroutineSingletons")) {
+            obj_state *st = state_for(ctx, cont_ref, 0);
+            if (!st || !st->cont_resumed) {
+                if (error && error_len) snprintf(error, error_len, "COROUTINE_SUSPENDED without TachianimeContinuation resume");
+                return 0;
+            }
+            if (st->cont_failure) {
+                if (error && error_len) snprintf(error, error_len, "%s", st->cont_error[0] ? st->cont_error : "continuation resumed with failure");
+                return 0;
+            }
+            raw = st->cont_result;
+        }
+    }
+    if (out) *out = raw;
+    return 1;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -662,6 +1318,37 @@ static uint32_t injekt_object_for_type(smoke_ctx *ctx, const char *type_name, co
     return dv_new_object(vm, "Ljava/lang/Object;");
 }
 
+static const char *fixture_html_for_url(const char *url) {
+    if (!url || !url[0]) return SYNTHETIC_HTML;
+    if (strstr(url, "anime-sama") != NULL) {
+        if (strstr(url, "/catalogue/") != NULL || strstr(url, "search=") != NULL) return ANIME_SAMA_SEARCH_HTML;
+        return ANIME_SAMA_POPULAR_HTML;
+    }
+    return SYNTHETIC_HTML;
+}
+
+static uint32_t make_response_for_url(smoke_ctx *ctx, const char *url) {
+    uint32_t ref = dv_new_object(ctx->vm, "Lokhttp3/Response;");
+    if (ref == 0) return 0;
+    obj_state *st = state_set_kind(ctx, ref, ST_RESPONSE, "Lokhttp3/Response;");
+    if (st) {
+        snprintf(st->text, sizeof(st->text), "%s", url ? url : "");
+        st->html = fixture_html_for_url(url);
+    }
+    return ref;
+}
+
+static const char *object_url_from_args(smoke_ctx *ctx, const dv_value *args, int argc) {
+    for (int i = 0; i < argc && i < 3; i++) {
+        if (args[i].kind != DV_KIND_OBJECT || args[i].ref == 0) continue;
+        const char *direct = dv_string_cstr(ctx->vm, args[i].ref);
+        if (direct && strstr(direct, "://")) return direct;
+        obj_state *st = state_for(ctx, args[i].ref, 0);
+        if (st && st->text[0]) return st->text;
+    }
+    return "";
+}
+
 static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char *method,
                               const char *sig, uint32_t receiver, const dv_value *args, int argc,
                               dv_value *out) {
@@ -678,7 +1365,30 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
         base[mlen] = 0;
         if (strstr(class_desc, "/util/JsoupExtensionsKt;") != NULL) {
             if (strcmp(base, "asJsoup") == 0 || strstr(base, "Jsoup") != NULL || strcmp(base, "parse") == 0) {
-                uint32_t ref = make_state_object(ctx, "Lorg/jsoup/nodes/Document;", ST_DOCUMENT, "");
+                const char *html = SYNTHETIC_HTML;
+                const char *base_uri = "";
+                for (int i = 0; i < argc && i < 2; i++) {
+                    if (args[i].kind != DV_KIND_OBJECT || args[i].ref == 0) continue;
+                    obj_state *st = state_for(ctx, args[i].ref, 0);
+                    if (st && (st->kind == ST_RESPONSE || st->kind == ST_BODY)) {
+                        html = state_html(ctx, args[i].ref);
+                        if (st->kind == ST_RESPONSE && st->text[0]) base_uri = st->text;
+                        break;
+                    }
+                }
+                if (!base_uri[0]) {
+                    const char *s = arg_text(ctx, args, argc, 0);
+                    if (s && strstr(s, "://")) base_uri = s;
+                }
+                int root = html_parse_document(ctx, html, base_uri);
+                uint32_t ref = dv_new_object(vm, "Lorg/jsoup/nodes/Document;");
+                if (ref != 0) {
+                    obj_state *dst = state_set_kind(ctx, ref, ST_DOCUMENT, "Lorg/jsoup/nodes/Document;");
+                    if (dst) {
+                        dst->dom_node = root;
+                        snprintf(dst->text, sizeof(dst->text), "%s", base_uri ? base_uri : "");
+                    }
+                }
                 set_object(out, ref);
                 return 1;
             }
@@ -686,7 +1396,8 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
             return 1;
         }
         if (strcmp(base, "awaitSuccess") == 0 || strcmp(base, "await") == 0) {
-            uint32_t ref = make_state_object(ctx, "Lokhttp3/Response;", ST_RESPONSE, "HTTP/1.1 200 OK");
+            const char *url = object_url_from_args(ctx, args, argc);
+            uint32_t ref = make_response_for_url(ctx, url);
             set_object(out, ref);
             return 1;
         }
@@ -864,7 +1575,63 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
         if (strcmp(method, "encodedPath") == 0 || strcmp(method, "query") == 0) {
             const char *p = strstr(url, "://");
             p = p ? strchr(p + 3, '/') : strchr(url, '/');
-            set_string(out, vm, p ? p : "/");
+            if (p) {
+                const char *end = strpbrk(p, "?#");
+                char path[512];
+                size_t n = end ? (size_t)(end - p) : strlen(p);
+                if (n >= sizeof(path)) n = sizeof(path) - 1;
+                memcpy(path, p, n);
+                path[n] = 0;
+                set_string(out, vm, path[0] ? path : "/");
+            } else {
+                set_string(out, vm, "/");
+            }
+            return 1;
+        }
+        if (strcmp(method, "fragment") == 0) {
+            const char *hash = strchr(url, '#');
+            set_string(out, vm, hash ? hash + 1 : "");
+            return 1;
+        }
+        if (strcmp(method, "queryParameter") == 0 || strcmp(method, "queryParameterValues") == 0) {
+            const char *name = arg_text(ctx, args, argc, 0);
+            uint32_t list = new_host_list(ctx, "queryParameterValues");
+            const char *q = strchr(url, '?');
+            const char *end = strchr(url, '#');
+            if (q && (!end || q < end) && name && name[0]) {
+                const char *p = q + 1;
+                while (*p && (!end || p < end)) {
+                    const char *amp = strchr(p, '&');
+                    if (end && amp && amp > end) amp = NULL;
+                    const char *stop = amp ? amp : (end ? end : p + strlen(p));
+                    const char *eq = memchr(p, '=', (size_t)(stop - p));
+                    const char *key_end = eq ? eq : stop;
+                    if ((size_t)(key_end - p) == strlen(name) && strncmp(p, name, (size_t)(key_end - p)) == 0) {
+                        char value[256] = {0};
+                        if (eq) {
+                            size_t vn = (size_t)(stop - (eq + 1));
+                            if (vn >= sizeof(value)) vn = sizeof(value) - 1;
+                            memcpy(value, eq + 1, vn);
+                            value[vn] = 0;
+                        }
+                        if (strcmp(method, "queryParameter") == 0) {
+                            set_string(out, vm, value);
+                            return 1;
+                        }
+                        obj_state *lst = state_for(ctx, list, 0);
+                        if (lst && lst->child_count < MAX_CHILDREN) {
+                            lst->children[lst->child_count++] = dv_new_string(vm, value);
+                        }
+                    }
+                    if (!amp) break;
+                    p = amp + 1;
+                }
+            }
+            if (strcmp(method, "queryParameter") == 0) {
+                set_object(out, 0);
+            } else {
+                set_object(out, list);
+            }
             return 1;
         }
         if (strcmp(method, "pathSegments") == 0) {
@@ -1071,7 +1838,8 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
     if (strcmp(class_desc, "Lokhttp3/OkHttpClient;") == 0) {
         state_set_kind(ctx, receiver, ST_CLIENT, class_desc);
         if (strcmp(method, "newCall") == 0) {
-            uint32_t ref = make_state_object(ctx, "Lokhttp3/Call;", ST_CALL, "call");
+            const char *url = object_url_from_args(ctx, args, argc);
+            uint32_t ref = make_state_object(ctx, "Lokhttp3/Call;", ST_CALL, url ? url : "call");
             set_object(out, ref);
             return 1;
         }
@@ -1094,7 +1862,8 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
     }
     if (strcmp(class_desc, "Lokhttp3/Call;") == 0) {
         if (strcmp(method, "execute") == 0) {
-            uint32_t ref = make_state_object(ctx, "Lokhttp3/Response;", ST_RESPONSE, "HTTP/1.1 200 OK");
+            const char *url = state_text(ctx, receiver);
+            uint32_t ref = make_response_for_url(ctx, url);
             set_object(out, ref);
             return 1;
         }
@@ -1108,7 +1877,7 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
             return 1;
         }
         if (strcmp(method, "request") == 0) {
-            uint32_t ref = make_state_object(ctx, "Lokhttp3/Request;", ST_REQUEST, "");
+            uint32_t ref = make_state_object(ctx, "Lokhttp3/Request;", ST_REQUEST, state_text(ctx, receiver));
             set_object(out, ref);
             return 1;
         }
@@ -1151,8 +1920,11 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
             set_string(out, vm, "OK");
             return 1;
         }
-        if (strcmp(method, "body") == 0) {
-            uint32_t ref = make_state_object(ctx, "Lokhttp3/ResponseBody;", ST_BODY, SYNTHETIC_HTML);
+        if (strcmp(method, "body") == 0 || strcmp(method, "peekBody") == 0) {
+            const char *html = state_html(ctx, receiver);
+            uint32_t ref = dv_new_object(vm, "Lokhttp3/ResponseBody;");
+            obj_state *st = state_set_kind(ctx, ref, ST_BODY, "Lokhttp3/ResponseBody;");
+            if (st) st->html = html ? html : SYNTHETIC_HTML;
             set_object(out, ref);
             return 1;
         }
@@ -1162,7 +1934,7 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
             return 1;
         }
         if (strcmp(method, "request") == 0) {
-            uint32_t ref = make_state_object(ctx, "Lokhttp3/Request;", ST_REQUEST, "");
+            uint32_t ref = make_state_object(ctx, "Lokhttp3/Request;", ST_REQUEST, state_text(ctx, receiver));
             set_object(out, ref);
             return 1;
         }
@@ -1174,18 +1946,13 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
             set_string(out, vm, "Response");
             return 1;
         }
-        if (strcmp(method, "peekBody") == 0) {
-            uint32_t ref = make_state_object(ctx, "Lokhttp3/ResponseBody;", ST_BODY, SYNTHETIC_HTML);
-            set_object(out, ref);
-            return 1;
-        }
         neutral_for_sig(ctx, sig, out);
         return 1;
     }
     if (strcmp(class_desc, "Lokhttp3/ResponseBody;") == 0) {
         state_set_kind(ctx, receiver, ST_BODY, class_desc);
         if (strcmp(method, "string") == 0) {
-            set_string(out, vm, state_text(ctx, receiver));
+            set_string(out, vm, state_html(ctx, receiver));
             return 1;
         }
         if (strcmp(method, "bytes") == 0) {
@@ -1252,7 +2019,15 @@ static int handle_jsoup_call(smoke_ctx *ctx, const char *class_desc, const char 
     if (strcmp(class_desc, "Lorg/jsoup/Jsoup;") == 0) {
         if (strcmp(method, "parse") == 0 || strcmp(method, "parseBodyFragment") == 0 ||
             strcmp(method, "parseHTML") == 0 || strcmp(method, "clean") == 0) {
-            uint32_t ref = make_state_object(ctx, "Lorg/jsoup/nodes/Document;", ST_DOCUMENT, "");
+            const char *html = argc >= 1 ? arg_text(ctx, args, argc, 0) : NULL;
+            const char *base_uri = argc >= 2 ? arg_text(ctx, args, argc, 1) : NULL;
+            int root = html_parse_document(ctx, html ? html : "", base_uri ? base_uri : "");
+            uint32_t ref = dv_new_object(vm, "Lorg/jsoup/nodes/Document;");
+            obj_state *st = state_set_kind(ctx, ref, ST_DOCUMENT, "Lorg/jsoup/nodes/Document;");
+            if (st) {
+                st->dom_node = root;
+                snprintf(st->text, sizeof(st->text), "%s", base_uri ? base_uri : "");
+            }
             set_object(out, ref);
             return 1;
         }
@@ -1260,47 +2035,135 @@ static int handle_jsoup_call(smoke_ctx *ctx, const char *class_desc, const char 
         return 1;
     }
     if (strcmp(class_desc, "Lorg/jsoup/select/Elements;") == 0) {
+        obj_state *est = state_for(ctx, receiver, 0);
+        int count = est ? est->child_count : 0;
         if (strcmp(method, "select") == 0) {
-            uint32_t ref = make_state_object(ctx, "Lorg/jsoup/select/Elements;", ST_ELEMENTS, "");
+            const char *query = argc >= 1 ? arg_text(ctx, args, argc, 0) : "";
+            int matches[DOM_MAX_CHILDREN * 2];
+            int match_count = 0;
+            for (int i = 0; i < count; i++) {
+                obj_state *cst = state_for(ctx, est->children[i], 0);
+                if (!cst) continue;
+                int node = cst->dom_node;
+                int local[DOM_MAX_CHILDREN];
+                int n = dom_select_nodes(ctx, node, 1, query, local, DOM_MAX_CHILDREN);
+                for (int k = 0; k < n && match_count < (int)(sizeof(matches) / sizeof(matches[0])); k++) matches[match_count++] = local[k];
+            }
+            uint32_t ref = make_elements_ref(ctx, matches, match_count);
             set_object(out, ref);
             return 1;
         }
         if (strcmp(method, "size") == 0) {
             out->kind = DV_KIND_INT;
-            out->i = 0;
-            out->j = 0;
+            out->i = count;
+            out->j = count;
             return 1;
         }
         if (strcmp(method, "isEmpty") == 0) {
             out->kind = DV_KIND_BOOLEAN;
-            out->i = 1;
+            out->i = count == 0 ? 1 : 0;
             return 1;
         }
-        if (strcmp(method, "get") == 0 || strcmp(method, "first") == 0 || strcmp(method, "last") == 0) {
-            set_object(out, 0);
+        if (strcmp(method, "get") == 0) {
+            int index = argc >= 1 ? args[0].i : -1;
+            if (est && index >= 0 && index < count) set_object(out, est->children[index]);
+            else set_object(out, 0);
             return 1;
         }
-        if (strcmp(method, "text") == 0 || strcmp(method, "toString") == 0) {
-            set_string(out, vm, "");
+        if (strcmp(method, "first") == 0) {
+            set_object(out, count > 0 ? est->children[0] : 0);
+            return 1;
+        }
+        if (strcmp(method, "last") == 0) {
+            set_object(out, count > 0 ? est->children[count - 1] : 0);
+            return 1;
+        }
+        if (strcmp(method, "text") == 0 || strcmp(method, "toString") == 0 || strcmp(method, "outerHtml") == 0) {
+            char combined[4096] = {0};
+            size_t used = 0;
+            for (int i = 0; i < count; i++) {
+                obj_state *cst = state_for(ctx, est->children[i], 0);
+                if (!cst) continue;
+                char part[1024];
+                dom_node_text(ctx, cst->dom_node, 0, part, sizeof(part));
+                if (!part[0]) continue;
+                if (used > 0 && used + 1 < sizeof(combined)) combined[used++] = ' ';
+                size_t n = strlen(part);
+                if (used + n >= sizeof(combined)) n = sizeof(combined) - used - 1;
+                memcpy(combined + used, part, n);
+                used += n;
+                combined[used] = 0;
+            }
+            set_string(out, vm, combined);
             return 1;
         }
         if (strcmp(method, "attr") == 0) {
-            set_string(out, vm, "");
+            const char *name = argc >= 1 ? arg_text(ctx, args, argc, 0) : "";
+            char value[512] = "";
+            if (count > 0) {
+                obj_state *cst = state_for(ctx, est->children[0], 0);
+                if (cst && cst->dom_node >= 0 && cst->dom_node < ctx->dom_count) {
+                    if (name && strncmp(name, "abs:", 4) == 0) {
+                        const char *raw = dom_get_attr(&ctx->dom[cst->dom_node], name + 4);
+                        resolve_abs_url(ctx->dom_base_uri, raw ? raw : "", value, sizeof(value));
+                    } else {
+                        const char *raw = dom_get_attr(&ctx->dom[cst->dom_node], name ? name : "");
+                        if (raw) snprintf(value, sizeof(value), "%s", raw);
+                    }
+                }
+            }
+            set_string(out, vm, value);
+            return 1;
+        }
+        if (strcmp(method, "hasClass") == 0) {
+            const char *name = argc >= 1 ? arg_text(ctx, args, argc, 0) : "";
+            int found = 0;
+            for (int i = 0; i < count && !found; i++) {
+                obj_state *cst = state_for(ctx, est->children[i], 0);
+                if (cst && cst->dom_node >= 0 && cst->dom_node < ctx->dom_count &&
+                    dom_class_contains(dom_get_attr(&ctx->dom[cst->dom_node], "class"), name)) found = 1;
+            }
+            out->kind = DV_KIND_BOOLEAN;
+            out->i = found;
             return 1;
         }
         if (strcmp(method, "iterator") == 0) {
             uint32_t iter = dv_new_object(vm, "Ljava/util/Iterator;");
-            obj_state *st = state_set_kind(ctx, iter, ST_ITERATOR, "elements");
-            if (st) st->cursor = 0;
+            obj_state *ist = state_set_kind(ctx, iter, ST_ITERATOR, "elements");
+            if (ist && est) {
+                ist->cursor = 0;
+                for (int i = 0; i < count; i++) ist->children[ist->child_count++] = est->children[i];
+            }
             set_object(out, iter);
             return 1;
         }
-        if (strcmp(method, "eachText") == 0 || strcmp(method, "texts") == 0 || strcmp(method, "toArray") == 0) {
+        if (strcmp(method, "eachText") == 0 || strcmp(method, "texts") == 0) {
             uint32_t list = new_host_list(ctx, "elements");
+            obj_state *lst = state_for(ctx, list, 0);
+            for (int i = 0; i < count && lst; i++) {
+                obj_state *cst = state_for(ctx, est->children[i], 0);
+                if (!cst) continue;
+                char part[1024];
+                dom_node_text(ctx, cst->dom_node, 0, part, sizeof(part));
+                lst->children[lst->child_count++] = dv_new_string(vm, part);
+            }
             set_object(out, list);
             return 1;
         }
-        if (strcmp(method, "add") == 0 || strcmp(method, "remove") == 0 || strcmp(method, "clear") == 0) {
+        if (strcmp(method, "toArray") == 0) {
+            uint32_t array = dv_new_array(vm, DV_KIND_OBJECT, (uint32_t)count);
+            for (int i = 0; i < count; i++) {
+                dv_value item;
+                memset(&item, 0, sizeof(item));
+                item.kind = DV_KIND_OBJECT;
+                item.ref = est->children[i];
+                dv_array_set(vm, array, i, item);
+            }
+            set_object(out, array);
+            return 1;
+        }
+        if (strcmp(method, "clear") == 0) {
+            if (est) est->child_count = 0;
             out->kind = DV_KIND_VOID;
             return 1;
         }
@@ -1322,47 +2185,160 @@ static int handle_jsoup_call(smoke_ctx *ctx, const char *class_desc, const char 
         strcmp(class_desc, "Lorg/jsoup/nodes/Element;") == 0 ||
         strcmp(class_desc, "Lorg/jsoup/nodes/Node;") == 0 ||
         strcmp(class_desc, "Lorg/jsoup/select/Element;") == 0) {
-        state_set_kind(ctx, receiver, ST_DOCUMENT, class_desc);
+        obj_state *st = state_for(ctx, receiver, 1);
+        if (st && st->kind != ST_DOCUMENT && st->kind != ST_ELEMENT) {
+            st->kind = strstr(class_desc, "Document") ? ST_DOCUMENT : ST_ELEMENT;
+            st->dom_node = -1;
+        }
+        int node = (st && st->dom_node >= 0 && st->dom_node < ctx->dom_count) ? st->dom_node : -1;
         if (strcmp(method, "select") == 0 || strcmp(method, "getElementsByClass") == 0 ||
             strcmp(method, "getElementsByTag") == 0 || strcmp(method, "getElementsByAttribute") == 0 ||
-            strcmp(method, "getElementsByAttributeValue") == 0 || strcmp(method, "getElementsByIndexEquals") == 0 ||
-            strcmp(method, "getElementsContainingText") == 0 || strcmp(method, "getAllElements") == 0 ||
-            strcmp(method, "children") == 0 || strcmp(method, "parents") == 0) {
-            uint32_t ref = make_state_object(ctx, "Lorg/jsoup/select/Elements;", ST_ELEMENTS, "");
+            strcmp(method, "getElementsByAttributeValue") == 0 || strcmp(method, "getAllElements") == 0 ||
+            strcmp(method, "children") == 0) {
+            int matches[DOM_MAX_CHILDREN];
+            int match_count = 0;
+            if (node >= 0) {
+                if (strcmp(method, "children") == 0) {
+                    dom_node *dn = &ctx->dom[node];
+                    for (int i = 0; i < dn->child_count && match_count < DOM_MAX_CHILDREN; i++) matches[match_count++] = dn->children[i];
+                } else {
+                    const char *query = argc >= 1 ? arg_text(ctx, args, argc, 0) : "";
+                    if (strcmp(method, "getElementsByClass") == 0 && query) {
+                        char sel[160];
+                        snprintf(sel, sizeof(sel), ".%s", query);
+                        match_count = dom_select_nodes(ctx, node, 0, sel, matches, DOM_MAX_CHILDREN);
+                    } else if (strcmp(method, "getElementsByTag") == 0 && query) {
+                        match_count = dom_select_nodes(ctx, node, 0, query, matches, DOM_MAX_CHILDREN);
+                    } else if (strcmp(method, "getAllElements") == 0) {
+                        match_count = dom_select_nodes(ctx, node, 0, "*", matches, DOM_MAX_CHILDREN);
+                    } else {
+                        int include_self = strstr(class_desc, "Document") == NULL;
+                        match_count = dom_select_nodes(ctx, node, include_self, query, matches, DOM_MAX_CHILDREN);
+                    }
+                }
+            }
+            uint32_t ref = make_elements_ref(ctx, matches, match_count);
             set_object(out, ref);
             return 1;
         }
-        if (strcmp(method, "selectFirst") == 0 || strcmp(method, "getElementById") == 0 ||
-            strcmp(method, "first") == 0 || strcmp(method, "last") == 0 || strcmp(method, "child") == 0 ||
-            strcmp(method, "parent") == 0 || strcmp(method, "nextElementSibling") == 0 ||
-            strcmp(method, "previousElementSibling") == 0 || strcmp(method, "nextSibling") == 0 ||
-            strcmp(method, "previousSibling") == 0) {
-            set_object(out, 0);
+        if (strcmp(method, "selectFirst") == 0 || strcmp(method, "getElementById") == 0) {
+            int matches[DOM_MAX_CHILDREN];
+            int match_count = 0;
+            if (node >= 0) {
+                const char *query = argc >= 1 ? arg_text(ctx, args, argc, 0) : "";
+                if (strcmp(method, "getElementById") == 0 && query) {
+                    char sel[160];
+                    snprintf(sel, sizeof(sel), "#%s", query);
+                    match_count = dom_select_nodes(ctx, node, 0, sel, matches, DOM_MAX_CHILDREN);
+                } else {
+                    int include_self = strstr(class_desc, "Document") == NULL;
+                    match_count = dom_select_nodes(ctx, node, include_self, query, matches, DOM_MAX_CHILDREN);
+                }
+            }
+            set_object(out, match_count > 0 ? make_element_ref(ctx, matches[0]) : 0);
             return 1;
         }
-        if (strcmp(method, "text") == 0 || strcmp(method, "ownText") == 0 || strcmp(method, "html") == 0 ||
-            strcmp(method, "outerHtml") == 0 || strcmp(method, "data") == 0 || strcmp(method, "id") == 0 ||
-            strcmp(method, "className") == 0 || strcmp(method, "val") == 0 || strcmp(method, "tagName") == 0 ||
-            strcmp(method, "nodeName") == 0 || strcmp(method, "toString") == 0) {
-            set_string(out, vm, strcmp(method, "tagName") == 0 || strcmp(method, "nodeName") == 0 ? "div" : "");
+        if (strcmp(method, "parent") == 0 || strcmp(method, "first") == 0 || strcmp(method, "last") == 0 ||
+            strcmp(method, "child") == 0 || strcmp(method, "nextElementSibling") == 0 ||
+            strcmp(method, "previousElementSibling") == 0) {
+            int target = -1;
+            if (node >= 0) {
+                if (strcmp(method, "parent") == 0) {
+                    int parent = ctx->dom[node].parent;
+                    if (parent >= 0 && strcmp(ctx->dom[parent].tag, "#document") != 0) target = parent;
+                } else if (strcmp(method, "first") == 0 && ctx->dom[node].child_count > 0) {
+                    target = ctx->dom[node].children[0];
+                } else if (strcmp(method, "last") == 0 && ctx->dom[node].child_count > 0) {
+                    target = ctx->dom[node].children[ctx->dom[node].child_count - 1];
+                } else if (strcmp(method, "child") == 0 && argc >= 1) {
+                    int idx = args[0].i;
+                    if (idx >= 0 && idx < ctx->dom[node].child_count) target = ctx->dom[node].children[idx];
+                }
+            }
+            set_object(out, target >= 0 ? make_element_ref(ctx, target) : 0);
+            return 1;
+        }
+        if (strcmp(method, "text") == 0 || strcmp(method, "ownText") == 0) {
+            char buffer[4096];
+            dom_node_text(ctx, node, strcmp(method, "ownText") == 0, buffer, sizeof(buffer));
+            set_string(out, vm, buffer);
             return 1;
         }
         if (strcmp(method, "attr") == 0) {
             if (argc >= 2) {
+                if (st && node >= 0) dom_set_attr(&ctx->dom[node], arg_text(ctx, args, argc, 0), arg_text(ctx, args, argc, 1));
                 set_object(out, receiver);
-            } else {
-                set_string(out, vm, "");
+                return 1;
             }
+            const char *name = argc >= 1 ? arg_text(ctx, args, argc, 0) : "";
+            char value[512] = "";
+            if (node >= 0 && name) {
+                if (strncmp(name, "abs:", 4) == 0) {
+                    const char *raw = dom_get_attr(&ctx->dom[node], name + 4);
+                    resolve_abs_url(ctx->dom_base_uri, raw ? raw : "", value, sizeof(value));
+                } else {
+                    const char *raw = dom_get_attr(&ctx->dom[node], name);
+                    if (raw) snprintf(value, sizeof(value), "%s", raw);
+                }
+            }
+            set_string(out, vm, value);
             return 1;
         }
-        if (strcmp(method, "absUrl") == 0 || strcmp(method, "baseUri") == 0) {
-            set_string(out, vm, "");
+        if (strcmp(method, "absUrl") == 0) {
+            const char *name = argc >= 1 ? arg_text(ctx, args, argc, 0) : "";
+            char value[512] = "";
+            if (node >= 0 && name) {
+                const char *raw = dom_get_attr(&ctx->dom[node], name);
+                resolve_abs_url(ctx->dom_base_uri, raw ? raw : "", value, sizeof(value));
+            }
+            set_string(out, vm, value);
             return 1;
         }
-        if (strstr(method, "has") == method || strncmp(method, "has", 3) == 0 || strcmp(method, "is") == 0 ||
-            strcmp(method, "equals") == 0) {
+        if (strcmp(method, "hasClass") == 0) {
+            const char *name = argc >= 1 ? arg_text(ctx, args, argc, 0) : "";
+            int found = node >= 0 && dom_class_contains(dom_get_attr(&ctx->dom[node], "class"), name);
+            out->kind = DV_KIND_BOOLEAN;
+            out->i = found;
+            return 1;
+        }
+        if (strcmp(method, "hasAttr") == 0) {
+            const char *name = argc >= 1 ? arg_text(ctx, args, argc, 0) : "";
+            out->kind = DV_KIND_BOOLEAN;
+            out->i = node >= 0 && dom_get_attr(&ctx->dom[node], name) != NULL;
+            return 1;
+        }
+        if (strcmp(method, "id") == 0 || strcmp(method, "className") == 0) {
+            const char *value = "";
+            if (node >= 0) {
+                const char *raw = dom_get_attr(&ctx->dom[node], strcmp(method, "id") == 0 ? "id" : "class");
+                if (raw) value = raw;
+            }
+            set_string(out, vm, value);
+            return 1;
+        }
+        if (strcmp(method, "tagName") == 0 || strcmp(method, "nodeName") == 0) {
+            set_string(out, vm, node >= 0 ? ctx->dom[node].tag : "");
+            return 1;
+        }
+        if (strcmp(method, "html") == 0 || strcmp(method, "outerHtml") == 0 || strcmp(method, "data") == 0 ||
+            strcmp(method, "val") == 0 || strcmp(method, "toString") == 0) {
+            char buffer[4096];
+            dom_node_text(ctx, node, 0, buffer, sizeof(buffer));
+            set_string(out, vm, buffer);
+            return 1;
+        }
+        if (strcmp(method, "baseUri") == 0) {
+            set_string(out, vm, ctx->dom_base_uri);
+            return 1;
+        }
+        if (strncmp(method, "has", 3) == 0 || strcmp(method, "is") == 0) {
             out->kind = DV_KIND_BOOLEAN;
             out->i = 0;
+            return 1;
+        }
+        if (strcmp(method, "equals") == 0) {
+            out->kind = DV_KIND_BOOLEAN;
+            out->i = (argc >= 1 && args[0].kind == DV_KIND_OBJECT && args[0].ref == receiver) ? 1 : 0;
             return 1;
         }
         if (strcmp(method, "hashCode") == 0) {
@@ -1373,11 +2349,18 @@ static int handle_jsoup_call(smoke_ctx *ctx, const char *class_desc, const char 
         }
         if (strcmp(method, "childNodeSize") == 0 || strcmp(method, "childrenSize") == 0) {
             out->kind = DV_KIND_INT;
-            out->i = 0;
+            out->i = node >= 0 ? ctx->dom[node].child_count : 0;
+            out->j = out->i;
             return 1;
         }
         if (strcmp(method, "eachText") == 0) {
             uint32_t list = new_host_list(ctx, "eachText");
+            obj_state *lst = state_for(ctx, list, 0);
+            if (lst) {
+                char buffer[1024];
+                dom_node_text(ctx, node, 0, buffer, sizeof(buffer));
+                lst->children[lst->child_count++] = dv_new_string(vm, buffer);
+            }
             set_object(out, list);
             return 1;
         }
@@ -1388,6 +2371,31 @@ static int handle_jsoup_call(smoke_ctx *ctx, const char *class_desc, const char 
     return 1;
 }
 
+static int collection_real_size(smoke_ctx *ctx, uint32_t receiver, obj_state *st) {
+    if (st && st->child_count > 0) return st->child_count;
+    int32_t n = 0;
+    if (dv_field_get_int(ctx->vm, receiver, "size", &n) == DV_OK && n > 0) return n;
+    return st ? st->child_count : 0;
+}
+
+static int collection_real_get(smoke_ctx *ctx, uint32_t receiver, obj_state *st, int index, uint32_t *out) {
+    if (st && index >= 0 && index < st->child_count) {
+        if (out) *out = st->children[index];
+        return 1;
+    }
+    uint32_t array_ref = 0;
+    if (dv_field_get_ref(ctx->vm, receiver, "elementData", &array_ref) == DV_OK && array_ref != 0 &&
+        dv_ref_is_array(ctx->vm, array_ref)) {
+        dv_value item;
+        memset(&item, 0, sizeof(item));
+        if (dv_array_get(ctx->vm, array_ref, index, &item) == DV_OK && item.kind == DV_KIND_OBJECT && item.ref != 0) {
+            if (out) *out = item.ref;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int handle_collection_proxy_call(smoke_ctx *ctx, const char *class_desc, const char *method,
                                         const char *sig, uint32_t receiver, const dv_value *args, int argc,
                                         dv_value *out) {
@@ -1395,7 +2403,10 @@ static int handle_collection_proxy_call(smoke_ctx *ctx, const char *class_desc, 
     int is_list = strcmp(class_desc, "Ljava/util/List;") == 0 ||
                   strcmp(class_desc, "Ljava/util/Collection;") == 0 ||
                   strcmp(class_desc, "Ljava/lang/Iterable;") == 0 ||
-                  strcmp(class_desc, "Ljava/util/Set;") == 0;
+                  strcmp(class_desc, "Ljava/util/Set;") == 0 ||
+                  strstr(class_desc, "ArrayList") != NULL ||
+                  strstr(class_desc, "EmptyList") != NULL ||
+                  strstr(class_desc, "SingletonList") != NULL;
     int is_map = strcmp(class_desc, "Ljava/util/Map;") == 0;
     int is_entry = strcmp(class_desc, "Ljava/util/Map$Entry;") == 0;
     if (!is_list && !is_map && !is_entry) return 0;
@@ -1621,19 +2632,21 @@ static int handle_collection_proxy_call(smoke_ctx *ctx, const char *class_desc, 
         return 1;
     }
     if (strcmp(method, "size") == 0) {
+        int count = collection_real_size(ctx, receiver, st);
         out->kind = DV_KIND_INT;
-        out->i = st->child_count;
-        out->j = out->i;
+        out->i = count;
+        out->j = count;
         return 1;
     }
     if (strcmp(method, "isEmpty") == 0) {
         out->kind = DV_KIND_BOOLEAN;
-        out->i = st->child_count == 0 ? 1 : 0;
+        out->i = collection_real_size(ctx, receiver, st) == 0 ? 1 : 0;
         return 1;
     }
     if (strcmp(method, "get") == 0 && argc >= 1) {
         int index = args[0].i;
-        if (index >= 0 && index < st->child_count) set_object(out, st->children[index]);
+        uint32_t item = 0;
+        if (collection_real_get(ctx, receiver, st, index, &item)) set_object(out, item);
         else set_object(out, 0);
         return 1;
     }
@@ -1697,32 +2710,39 @@ static int handle_collection_proxy_call(smoke_ctx *ctx, const char *class_desc, 
         uint32_t iter = dv_new_object(vm, "Ljava/util/Iterator;");
         obj_state *ist = state_set_kind(ctx, iter, ST_ITERATOR, "list-iterator");
         if (ist) {
-            ist->child_count = st->child_count;
+            int count = collection_real_size(ctx, receiver, st);
             ist->cursor = 0;
-            for (int i = 0; i < st->child_count; i++) ist->children[i] = st->children[i];
+            ist->child_count = 0;
+            for (int i = 0; i < count && ist->child_count < MAX_CHILDREN; i++) {
+                uint32_t item = 0;
+                if (collection_real_get(ctx, receiver, st, i, &item) && item != 0) {
+                    ist->children[ist->child_count++] = item;
+                }
+            }
         }
         set_object(out, iter);
         return 1;
     }
     if (strcmp(method, "toArray") == 0) {
         uint32_t array = 0;
+        int count = collection_real_size(ctx, receiver, st);
         if (argc >= 1 && args[0].kind == DV_KIND_OBJECT && args[0].ref != 0 && dv_ref_is_array(vm, args[0].ref)) {
             array = args[0].ref;
             int capacity = dv_array_length(vm, array);
-            for (int i = 0; i < capacity && i < st->child_count; i++) {
+            for (int i = 0; i < capacity && i < count; i++) {
                 dv_value item;
                 memset(&item, 0, sizeof(item));
                 item.kind = DV_KIND_OBJECT;
-                item.ref = st->children[i];
+                collection_real_get(ctx, receiver, st, i, &item.ref);
                 dv_array_set(vm, array, i, item);
             }
         } else {
-            array = dv_new_array(vm, DV_KIND_OBJECT, (uint32_t)st->child_count);
-            for (int i = 0; i < st->child_count; i++) {
+            array = dv_new_array(vm, DV_KIND_OBJECT, (uint32_t)count);
+            for (int i = 0; i < count; i++) {
                 dv_value item;
                 memset(&item, 0, sizeof(item));
                 item.kind = DV_KIND_OBJECT;
-                item.ref = st->children[i];
+                collection_real_get(ctx, receiver, st, i, &item.ref);
                 dv_array_set(vm, array, i, item);
             }
         }
@@ -2386,10 +3406,16 @@ static int handle_source_base_call(smoke_ctx *ctx, const char *class_desc, const
                                    dv_value *out) {
     if (!class_desc || strstr(class_desc, "/animesource/") == NULL) return 0;
     (void)receiver;
-    (void)args;
-    (void)argc;
     if (is_model_class(class_desc)) return 0;
     dv_vm *vm = ctx->vm;
+    if (strcmp(method, "setUrlWithoutDomain") == 0) {
+        if (argc >= 2 && args[0].kind == DV_KIND_OBJECT && args[0].ref != 0) {
+            const char *url = arg_text(ctx, args, argc, 1);
+            dv_field_set_string(vm, args[0].ref, "url", url ? url : "");
+        }
+        out->kind = DV_KIND_VOID;
+        return 1;
+    }
     if (strcmp(method, "headersBuilder") == 0) {
         uint32_t ref = make_state_object(ctx, "Lokhttp3/Headers$Builder;", ST_HEADERS_BUILDER, "");
         set_object(out, ref);
@@ -2444,6 +3470,174 @@ static int handle_source_base_call(smoke_ctx *ctx, const char *class_desc, const
         return 1;
     }
     neutral_for_sig(ctx, sig, out);
+    return 1;
+}
+
+static uint32_t make_boxed_bool(smoke_ctx *ctx, int value) {
+    uint32_t ref = dv_new_object(ctx->vm, "Ljava/lang/Boolean;");
+    if (ref != 0) {
+        dv_value v;
+        memset(&v, 0, sizeof(v));
+        v.kind = DV_KIND_BOOLEAN;
+        v.i = value ? 1 : 0;
+        dv_field_set(ctx->vm, ref, "value", v);
+    }
+    return ref;
+}
+
+static uint32_t make_boxed_int(smoke_ctx *ctx, int value) {
+    uint32_t ref = dv_new_object(ctx->vm, "Ljava/lang/Integer;");
+    if (ref != 0) {
+        dv_value v;
+        memset(&v, 0, sizeof(v));
+        v.kind = DV_KIND_INT;
+        v.i = value;
+        v.j = value;
+        dv_field_set(ctx->vm, ref, "value", v);
+    }
+    return ref;
+}
+
+static int is_list_like_ref(dv_vm *vm, uint32_t ref) {
+    if (!ref) return 0;
+    if (dv_ref_is_array(vm, ref)) return 1;
+    const char *cls = dv_ref_class(vm, ref);
+    return cls && (strstr(cls, "List") != NULL || strstr(cls, "Collection") != NULL || strstr(cls, "Set;") != NULL);
+}
+
+static uint32_t make_sort_selection(smoke_ctx *ctx, int index, int ascending) {
+    uint32_t ref = dv_new_object(ctx->vm, ABI_MODEL_PREFIX "AnimeFilter$Sort$Selection;");
+    if (ref) {
+        dv_field_set_int(ctx->vm, ref, "index", index);
+        dv_value v;
+        memset(&v, 0, sizeof(v));
+        v.kind = DV_KIND_BOOLEAN;
+        v.i = ascending ? 1 : 0;
+        dv_field_set(ctx->vm, ref, "ascending", v);
+    }
+    return ref;
+}
+
+static int handle_boxed_call(smoke_ctx *ctx, const char *class_desc, const char *method,
+                             uint32_t receiver, dv_value *out) {
+    if (!ctx || !class_desc || !method) return 0;
+    int is_bool = strcmp(class_desc, "Ljava/lang/Boolean;") == 0;
+    int is_num = strcmp(class_desc, "Ljava/lang/Number;") == 0 || strcmp(class_desc, "Ljava/lang/Integer;") == 0 ||
+                 strcmp(class_desc, "Ljava/lang/Long;") == 0 || strcmp(class_desc, "Ljava/lang/Short;") == 0 ||
+                 strcmp(class_desc, "Ljava/lang/Byte;") == 0;
+    if (!is_bool && !is_num) return 0;
+    if (is_bool && strcmp(method, "booleanValue") != 0 && strcmp(method, "value") != 0) return 0;
+    if (is_num && strcmp(method, "intValue") != 0 && strcmp(method, "shortValue") != 0 &&
+        strcmp(method, "byteValue") != 0) {
+        return 0;
+    }
+    int have = 0;
+    dv_value value;
+    memset(&value, 0, sizeof(value));
+    if (receiver != 0 && dv_field_get(ctx->vm, receiver, "value", &value) == DV_OK &&
+        value.kind != DV_KIND_VOID) {
+        have = 1;
+    }
+    if (is_bool) {
+        out->kind = DV_KIND_BOOLEAN;
+        out->i = have && (value.kind == DV_KIND_BOOLEAN || value.kind == DV_KIND_INT ? (value.i != 0 || value.j != 0)
+                                                                               : 0);
+        return 1;
+    }
+    int32_t iv = 0;
+    if (have) {
+        if (value.kind == DV_KIND_INT || value.kind == DV_KIND_BYTE || value.kind == DV_KIND_SHORT ||
+            value.kind == DV_KIND_CHAR) {
+            iv = value.i;
+        } else {
+            iv = (int32_t)value.j;
+        }
+    }
+    out->kind = DV_KIND_INT;
+    out->i = iv;
+    out->j = iv;
+    return 1;
+}
+
+static int handle_filter_constructor(smoke_ctx *ctx, const char *class_desc, uint32_t receiver,
+                                     const dv_value *args, int argc) {
+    if (!class_desc || !strstr(class_desc, "/animesource/model/AnimeFilter")) return 0;
+    if (strstr(class_desc, "AnimeFilterList;")) return 0;
+    if (receiver == 0) return 1;
+    dv_vm *vm = ctx->vm;
+    const char *name = "";
+    const char *state_text = NULL;
+    uint32_t values_ref = 0, extra_list_ref = 0, selection_ref = 0;
+    int have_int = 0, int_value = 0, have_bool = 0, bool_value = 0;
+    for (int i = 0; i < argc; i++) {
+        const dv_value *a = &args[i];
+        if (a->kind == DV_KIND_OBJECT && a->ref != 0) {
+            const char *text = dv_string_cstr(vm, a->ref);
+            if (text) {
+                if (!name[0]) name = text;
+                else if (!state_text) state_text = text;
+                continue;
+            }
+            if (is_list_like_ref(vm, a->ref)) {
+                if (!values_ref) values_ref = a->ref;
+                else if (!extra_list_ref) extra_list_ref = a->ref;
+                continue;
+            }
+            const char *cls = dv_ref_class(vm, a->ref);
+            if (cls && strstr(cls, "Selection") != NULL && !selection_ref) selection_ref = a->ref;
+        } else if (a->kind == DV_KIND_INT || a->kind == DV_KIND_BYTE || a->kind == DV_KIND_SHORT ||
+                   a->kind == DV_KIND_CHAR) {
+            if (!have_int) {
+                have_int = 1;
+                int_value = a->i;
+            }
+        } else if (a->kind == DV_KIND_BOOLEAN) {
+            if (!have_bool) {
+                have_bool = 1;
+                bool_value = a->i != 0;
+            }
+        }
+    }
+    if (strstr(class_desc, "AnimeFilter$Header") || strstr(class_desc, "AnimeFilter$Separator")) {
+        dv_field_set_string(vm, receiver, "name", name);
+    } else if (strstr(class_desc, "AnimeFilter$Text")) {
+        dv_field_set_string(vm, receiver, "name", name);
+        dv_field_set_string(vm, receiver, "state", state_text ? state_text : "");
+    } else if (strstr(class_desc, "AnimeFilter$CheckBox")) {
+        dv_field_set_string(vm, receiver, "name", name);
+        uint32_t boxed = make_boxed_bool(ctx, have_bool ? bool_value : 0);
+        if (boxed) dv_field_set_ref(vm, receiver, "state", boxed);
+    } else if (strstr(class_desc, "AnimeFilter$TriState")) {
+        dv_field_set_string(vm, receiver, "name", name);
+        uint32_t boxed = make_boxed_int(ctx, have_int ? int_value : 0);
+        if (boxed) dv_field_set_ref(vm, receiver, "state", boxed);
+    } else if (strstr(class_desc, "AnimeFilter$Sort$Selection")) {
+        dv_field_set_int(vm, receiver, "index", have_int ? int_value : 0);
+        dv_value v;
+        memset(&v, 0, sizeof(v));
+        v.kind = DV_KIND_BOOLEAN;
+        v.i = have_bool ? bool_value : 1;
+        dv_field_set(vm, receiver, "ascending", v);
+    } else if (strstr(class_desc, "AnimeFilter$Select")) {
+        dv_field_set_string(vm, receiver, "name", name);
+        if (values_ref) dv_field_set_ref(vm, receiver, "values", values_ref);
+        uint32_t boxed = make_boxed_int(ctx, have_int ? int_value : 0);
+        if (boxed) dv_field_set_ref(vm, receiver, "state", boxed);
+    } else if (strstr(class_desc, "AnimeFilter$Sort")) {
+        dv_field_set_string(vm, receiver, "name", name);
+        if (values_ref) dv_field_set_ref(vm, receiver, "values", values_ref);
+        uint32_t selection = selection_ref ? selection_ref : make_sort_selection(ctx, 0, 1);
+        if (selection) dv_field_set_ref(vm, receiver, "state", selection);
+    } else if (strstr(class_desc, "AnimeFilter$MultiSelect")) {
+        dv_field_set_string(vm, receiver, "name", name);
+        if (values_ref) dv_field_set_ref(vm, receiver, "values", values_ref);
+        uint32_t state_ref = extra_list_ref ? extra_list_ref : new_host_list(ctx, "ArrayList");
+        if (state_ref) dv_field_set_ref(vm, receiver, "state", state_ref);
+    } else if (strstr(class_desc, "AnimeFilter$Group")) {
+        dv_field_set_string(vm, receiver, "name", name);
+        uint32_t state_ref = values_ref ? values_ref : new_host_list(ctx, "ArrayList");
+        if (state_ref) dv_field_set_ref(vm, receiver, "state", state_ref);
+    }
     return 1;
 }
 
@@ -2521,6 +3715,14 @@ static int smoke_handler(void *vctx, dv_vm *vm, const char *class_desc,
     /* Constructors of host stub classes and models. */
     if (strcmp(method_name, "<init>") == 0) {
         if (receiver != 0) {
+            if (handle_filter_list_call(ctx, class_desc, method_name, method_sig, receiver, args, argc, out)) {
+                out->kind = DV_KIND_VOID;
+                return 0;
+            }
+            if (handle_filter_constructor(ctx, class_desc, receiver, args, argc)) {
+                out->kind = DV_KIND_VOID;
+                return 0;
+            }
             if (strstr(class_desc, "Landroidx/preference/") != NULL) {
                 state_set_kind(ctx, receiver, strstr(class_desc, "PreferenceScreen") ? ST_SCREEN : ST_PREF, class_desc);
             } else if (strstr(class_desc, "SharedPreferences$Editor") != NULL) {
@@ -2554,13 +3756,23 @@ static int smoke_handler(void *vctx, dv_vm *vm, const char *class_desc,
             } else if (strcmp(class_desc, "Lokhttp3/MediaType;") == 0) {
                 state_set_kind(ctx, receiver, ST_MEDIA, class_desc);
             } else if (strcmp(class_desc, "Lorg/jsoup/nodes/Document;") == 0) {
-                state_set_kind(ctx, receiver, ST_DOCUMENT, class_desc);
+                obj_state *st = state_set_kind(ctx, receiver, ST_DOCUMENT, class_desc);
+                if (st) st->dom_node = -1;
             } else if (strcmp(class_desc, "Lorg/jsoup/nodes/Element;") == 0) {
-                state_set_kind(ctx, receiver, ST_ELEMENT, class_desc);
+                obj_state *st = state_set_kind(ctx, receiver, ST_ELEMENT, class_desc);
+                if (st) st->dom_node = -1;
             } else if (strcmp(class_desc, "Lorg/jsoup/select/Elements;") == 0) {
                 state_set_kind(ctx, receiver, ST_ELEMENTS, class_desc);
+            } else if (strstr(class_desc, "ArrayList") != NULL || strstr(class_desc, "EmptyList") != NULL) {
+                state_set_kind(ctx, receiver, ST_LIST, class_desc);
             } else if (strstr(class_desc, "Lkotlin/coroutines/Continuation;") != NULL) {
-                state_set_kind(ctx, receiver, ST_CONTINUATION, class_desc);
+                obj_state *st = state_set_kind(ctx, receiver, ST_CONTINUATION, class_desc);
+                if (st) {
+                    st->cont_resumed = 0;
+                    st->cont_failure = 0;
+                    st->cont_error[0] = 0;
+                    st->cont_result.kind = DV_KIND_VOID;
+                }
             } else if (strstr(class_desc, "/animesource/model/AnimesPage;") != NULL) {
                 for (int i = 0; i < argc; i++) {
                     if (args[i].kind == DV_KIND_OBJECT && args[i].ref != 0) {
@@ -2624,15 +3836,21 @@ static int smoke_handler(void *vctx, dv_vm *vm, const char *class_desc,
         strstr(class_desc, "Lkotlin/coroutines/EmptyCoroutineContext;") != NULL ||
         strstr(class_desc, "Lkotlin/coroutines/jvm/internal/") != NULL) {
         if (strcmp(method_name, "getContext") == 0) {
-            uint32_t ref = state_for(ctx, receiver, 0) ? receiver : 0;
-            uint32_t context = dv_new_object(vm, "Lkotlin/coroutines/CoroutineContext;");
-            if (context == 0) context = dv_new_object(vm, "Lkotlin/coroutines/EmptyCoroutineContext;");
-            state_set_kind(ctx, context, ST_CORO_CONTEXT, "CoroutineContext");
-            (void)ref;
+            uint32_t context = dv_new_object(vm, "Lkotlin/coroutines/EmptyCoroutineContext;");
+            if (context == 0) context = dv_new_object(vm, "Lkotlin/coroutines/CoroutineContext;");
+            state_set_kind(ctx, context, ST_CORO_CONTEXT, "EmptyCoroutineContext");
             set_object(out, context);
             return 0;
         }
         if (strcmp(method_name, "resumeWith") == 0) {
+            if (argc >= 1) continuation_capture(ctx, receiver, args[0]);
+            out->kind = DV_KIND_VOID;
+            return 0;
+        }
+        if (strcmp(method_name, "resumeWithException") == 0) {
+            obj_state *st = state_for(ctx, receiver, 1);
+            uint32_t exc = (argc >= 1 && args[0].kind == DV_KIND_OBJECT) ? args[0].ref : 0;
+            continuation_record_failure(ctx, st, exc, 0);
             out->kind = DV_KIND_VOID;
             return 0;
         }
@@ -2697,6 +3915,11 @@ static int smoke_handler(void *vctx, dv_vm *vm, const char *class_desc,
 
     /* Android framework shims. */
     if (handle_android_call(ctx, class_desc, method_name, method_sig, receiver, args, argc, out)) {
+        return 0;
+    }
+
+    /* Boxed numbers / booleans (filter states). */
+    if (handle_boxed_call(ctx, class_desc, method_name, receiver, out)) {
         return 0;
     }
 
@@ -3040,6 +4263,211 @@ static int invoke_report(smoke_ctx *ctx, uint32_t receiver, const char *label, c
     return 1;
 }
 
+static const char *model_string_field(smoke_ctx *ctx, uint32_t ref, const char *field,
+                                     const char *getter, char *buf, size_t buf_len) {
+    if (buf && buf_len) buf[0] = 0;
+    if (!ctx || !ref || !buf || buf_len == 0) return buf ? buf : "";
+    dv_value value;
+    memset(&value, 0, sizeof(value));
+    if (dv_field_get(ctx->vm, ref, field, &value) == DV_OK && value.kind == DV_KIND_OBJECT && value.ref != 0) {
+        const char *text = dv_string_cstr(ctx->vm, value.ref);
+        if (text) {
+            snprintf(buf, buf_len, "%s", text);
+            return buf;
+        }
+    }
+    if (getter) {
+        char err[256] = {0};
+        memset(&value, 0, sizeof(value));
+        if (dv_vm_invoke_ref(ctx->vm, ref, getter, "()Ljava/lang/String;", NULL, 0, &value, err, sizeof(err)) == DV_OK &&
+            value.kind == DV_KIND_OBJECT && value.ref != 0) {
+            const char *text = dv_string_cstr(ctx->vm, value.ref);
+            if (text) {
+                snprintf(buf, buf_len, "%s", text);
+                return buf;
+            }
+        }
+    }
+    return buf;
+}
+
+/* Returns the list length when index < 0, otherwise fetches element `index`
+ * (returns 1 on success). Handles arrays, host lists and Java collections. */
+static int list_size_or_get(smoke_ctx *ctx, uint32_t ref, int index, uint32_t *item_out) {
+    if (!ctx || ref == 0) return 0;
+    dv_vm *vm = ctx->vm;
+    if (dv_ref_is_array(vm, ref)) {
+        int length = dv_array_length(vm, ref);
+        if (index < 0) return length;
+        dv_value item;
+        memset(&item, 0, sizeof(item));
+        if (dv_array_get(vm, ref, index, &item) == DV_OK && item.kind == DV_KIND_OBJECT && item.ref != 0) {
+            if (item_out) *item_out = item.ref;
+            return 1;
+        }
+        return 0;
+    }
+    obj_state *st = state_for(ctx, ref, 0);
+    if (st && (st->kind == ST_LIST || st->kind == ST_ELEMENTS) && st->child_count > 0) {
+        if (index < 0) return st->child_count;
+        if (index >= 0 && index < st->child_count) {
+            if (item_out) *item_out = st->children[index];
+            return 1;
+        }
+        return 0;
+    }
+    char err[256] = {0};
+    if (index < 0) {
+        dv_value size;
+        memset(&size, 0, sizeof(size));
+        if (dv_vm_invoke_ref(vm, ref, "size", "()I", NULL, 0, &size, err, sizeof(err)) == DV_OK &&
+            (size.kind == DV_KIND_INT || size.kind == DV_KIND_BYTE || size.kind == DV_KIND_SHORT)) {
+            return size.i;
+        }
+        return 0;
+    }
+    dv_value index_value;
+    memset(&index_value, 0, sizeof(index_value));
+    index_value.kind = DV_KIND_INT;
+    index_value.i = index;
+    index_value.j = index;
+    dv_value item;
+    memset(&item, 0, sizeof(item));
+    if (dv_vm_invoke_ref(vm, ref, "get", "(I)Ljava/lang/Object;", &index_value, 1, &item, err, sizeof(err)) == DV_OK &&
+        item.kind == DV_KIND_OBJECT && item.ref != 0) {
+        if (item_out) *item_out = item.ref;
+        return 1;
+    }
+    return 0;
+}
+
+static int verify_animes_page(smoke_ctx *ctx, const char *label, uint32_t page_ref, int require_non_empty) {
+    dv_vm *vm = ctx->vm;
+    if (page_ref == 0) {
+        printf("  FAIL %s: null AnimesPage\n", label);
+        return 0;
+    }
+    const char *cls = dv_ref_class(vm, page_ref);
+    if (!cls || strstr(cls, "AnimesPage") == NULL) {
+        printf("  FAIL %s: expected AnimesPage, got %s\n", label, cls ? cls : "?");
+        return 0;
+    }
+    printf("  PASS %s -> %s#%u (AnimesPage)\n", label, cls, page_ref);
+    uint32_t list_ref = 0;
+    dv_value animes;
+    memset(&animes, 0, sizeof(animes));
+    if (dv_field_get(vm, page_ref, "animes", &animes) == DV_OK && animes.kind == DV_KIND_OBJECT && animes.ref != 0) {
+        list_ref = animes.ref;
+    }
+    if (list_ref == 0) {
+        char err[256] = {0};
+        dv_value list;
+        memset(&list, 0, sizeof(list));
+        if (dv_vm_invoke_ref(vm, page_ref, "getAnimes", "()Ljava/util/List;", NULL, 0, &list, err, sizeof(err)) == DV_OK &&
+            list.kind == DV_KIND_OBJECT && list.ref != 0) {
+            list_ref = list.ref;
+        }
+    }
+    int count = list_ref ? list_size_or_get(ctx, list_ref, -1, NULL) : 0;
+    if (count <= 0) {
+        if (require_non_empty) {
+            printf("  FAIL %s: animes list is empty\n", label);
+            return 0;
+        }
+        printf("  PASS %s: animes list empty (not required for this extension)\n", label);
+        return 1;
+    }
+    int ok = 1;
+    for (int i = 0; i < count; i++) {
+        uint32_t item = 0;
+        if (!list_size_or_get(ctx, list_ref, i, &item) || item == 0) {
+            printf("  FAIL %s: animes[%d] is unreadable\n", label, i);
+            ok = 0;
+            continue;
+        }
+        const char *item_cls = dv_ref_class(vm, item);
+        if (!item_cls || strstr(item_cls, "SAnime") == NULL) {
+            printf("  FAIL %s: animes[%d] is not an SAnime (%s)\n", label, i, item_cls ? item_cls : "?");
+            ok = 0;
+            continue;
+        }
+        char title[512], url[512], thumb[512];
+        model_string_field(ctx, item, "title", "getTitle", title, sizeof(title));
+        model_string_field(ctx, item, "url", "getUrl", url, sizeof(url));
+        model_string_field(ctx, item, "thumbnail_url", "getThumbnail_url", thumb, sizeof(thumb));
+        if (!title[0] || !url[0] || !thumb[0]) {
+            printf("  FAIL %s: animes[%d] incomplete (title=\"%s\" url=\"%s\" thumbnail_url=\"%s\")\n",
+                   label, i, title, url, thumb);
+            ok = 0;
+        } else {
+            printf("  PASS %s: animes[%d] title=\"%s\" url=\"%s\" thumbnail_url=\"%s\"\n",
+                   label, i, title, url, thumb);
+        }
+    }
+    printf("  %s %s: %d SAnime(s) returned\n", ok ? "PASS" : "FAIL", label, count);
+    return ok;
+}
+
+/* Calls the first available suspend entry point (getPopularAnime, etc.) with
+ * a TachianimeContinuation argument and resolves direct or suspended results. */
+static int invoke_suspend_entry(smoke_ctx *ctx, uint32_t receiver, const char *display,
+                                const char *const *names, int name_count, const dv_value *base_args,
+                                int base_argc, dv_value *page_out, char *error, size_t error_len) {
+    dv_vm *vm = ctx->vm;
+    if (error && error_len) error[0] = 0;
+    for (int ni = 0; ni < name_count; ni++) {
+        const char *name = names[ni];
+        char sig[320] = {0};
+        if (dv_vm_resolve_signature(vm, receiver, name, base_argc + 1, sig, sizeof(sig)) != DV_OK) continue;
+        if (!strstr(sig, "Lkotlin/coroutines/Continuation;")) continue;
+        uint32_t continuation = make_tachianime_continuation(ctx);
+        if (continuation == 0) {
+            if (error && error_len) snprintf(error, error_len, "TachianimeContinuation allocation failed");
+            return -1;
+        }
+        dv_value args[6];
+        memset(args, 0, sizeof(args));
+        for (int i = 0; i < base_argc && i < 5; i++) args[i] = base_args[i];
+        args[base_argc].kind = DV_KIND_OBJECT;
+        args[base_argc].ref = continuation;
+        dv_value raw;
+        memset(&raw, 0, sizeof(raw));
+        char invoke_error[1024] = {0};
+        int rc = dv_vm_invoke_ref(vm, receiver, name, sig, args, base_argc + 1, &raw, invoke_error, sizeof(invoke_error));
+        if (rc != DV_OK) {
+            if (error && error_len) {
+                if (strstr(invoke_error, "UnsupportedOperationException")) {
+                    snprintf(error, error_len, "UnsupportedOperationException from %s%s: %s", name, sig, invoke_error);
+                } else {
+                    snprintf(error, error_len, "%s", invoke_error[0] ? invoke_error : "invocation failed");
+                }
+            }
+            return -1;
+        }
+        dv_value resolved;
+        memset(&resolved, 0, sizeof(resolved));
+        char resolve_error[512] = {0};
+        if (!continuation_resolve(ctx, continuation, raw, &resolved, resolve_error, sizeof(resolve_error))) {
+            if (error && error_len) {
+                if (strstr(resolve_error, "UnsupportedOperationException")) {
+                    snprintf(error, error_len, "UnsupportedOperationException: %s", resolve_error);
+                } else {
+                    snprintf(error, error_len, "%s", resolve_error[0] ? resolve_error : "suspend result unresolved");
+                }
+            }
+            return -1;
+        }
+        if (resolved.kind != DV_KIND_OBJECT || resolved.ref == 0) {
+            if (error && error_len) snprintf(error, error_len, "expected non-null object, got kind=%d", resolved.kind);
+            return -1;
+        }
+        if (page_out) *page_out = resolved;
+        printf("  PASS %s [%s] via TachianimeContinuation\n", display, sig);
+        return 1;
+    }
+    return 0;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Realistic test run                                                        */
 /* ------------------------------------------------------------------------- */
@@ -3290,7 +4718,10 @@ static int run_source(const char *label, const char *runtime_dir, const char *ja
         }
     }
 
+    int is_anime_sama = strstr(label, "Anime-Sama") != NULL;
+
     /* 9. getFilterList(). */
+    uint32_t filter_list = 0;
     {
         dv_value filters;
         if (invoke_report(&ctx, instance, "getFilterList", "getFilterList",
@@ -3300,47 +4731,67 @@ static int run_source(const char *label, const char *runtime_dir, const char *ja
             printf("  FAIL getFilterList returned an invalid value (kind=%d ref=%u)\n", filters.kind, filters.ref);
             failures++;
         } else {
+            filter_list = filters.ref;
             const char *cls = dv_ref_class(vm, filters.ref);
-            printf("  PASS getFilterList -> %s#%u\n", cls ? cls : "?", filters.ref);
+            obj_state *fst = state_for(&ctx, filters.ref, 0);
+            printf("  PASS getFilterList -> %s#%u (%d filter(s))\n", cls ? cls : "?", filters.ref,
+                   fst ? fst->child_count : 0);
         }
     }
 
-    /* 10. getPopularAnime(1, Continuation): real translated bytecode of the high-level entry point. */
+    /* 10. getPopularAnime(1, Continuation) through TachianimeContinuation. */
     {
-        uint32_t continuation = dv_new_object(vm, "Lkotlin/coroutines/Continuation;");
-        state_set_kind(&ctx, continuation, ST_CONTINUATION, "Lkotlin/coroutines/Continuation;");
-        dv_value args[2];
-        memset(args, 0, sizeof(args));
-        args[0].kind = DV_KIND_INT;
-        args[0].i = 1;
-        args[0].j = 1;
-        args[1].kind = DV_KIND_OBJECT;
-        args[1].ref = continuation;
+        static const char *const popular_names[] = {"getPopularAnime", "fetchPopularAnime"};
+        dv_value base[1];
+        memset(base, 0, sizeof(base));
+        base[0].kind = DV_KIND_INT;
+        base[0].i = 1;
+        base[0].j = 1;
         dv_value page;
-        char sig[256] = {0};
-        char first_err[1024] = {0};
-        int rc_popular = invoke_report(&ctx, instance, "getPopularAnime(1, Continuation)", "getPopularAnime",
-                                       NULL, 2, args, 0, &page, sig, sizeof(sig), first_err, sizeof(first_err));
-        if (rc_popular < 0) {
-            /* Retry with the alternate high-level name used by older extensions. */
-            rc_popular = invoke_report(&ctx, instance, "fetchPopularAnime(1, Continuation)", "fetchPopularAnime",
-                                       NULL, 2, args, 0, &page, sig, sizeof(sig), first_err, sizeof(first_err));
-        }
+        memset(&page, 0, sizeof(page));
+        char error[1024] = {0};
+        const char *display = "getPopularAnime(1, Continuation)";
+        int rc_popular = invoke_suspend_entry(&ctx, instance, display, popular_names, 2, base, 1, &page, error, sizeof(error));
         if (rc_popular == 0) {
-            printf("  FAIL getPopularAnime(1, Continuation): absent from DEX\n");
+            printf("  FAIL %s: absent from DEX\n", display);
             failures++;
         } else if (rc_popular < 0) {
+            printf("  FAIL %s: %s\n", display, error[0] ? error : "unknown error");
             failures++;
-        } else if (page.kind != DV_KIND_OBJECT || page.ref == 0) {
-            printf("  FAIL getPopularAnime(1, Continuation): expected non-null object, got kind=%d\n", page.kind);
+        } else if (!verify_animes_page(&ctx, display, page.ref, is_anime_sama)) {
             failures++;
-        } else {
-            const char *cls = dv_ref_class(vm, page.ref);
-            printf("  PASS getPopularAnime(1, Continuation) [%s] -> %s#%u\n", sig, cls ? cls : "?", page.ref);
-            if (!cls || strstr(cls, "AnimesPage") == NULL) {
-                printf("  FAIL getPopularAnime(1, Continuation): expected AnimesPage, got %s\n", cls ? cls : "?");
+        }
+    }
+
+    /* 11. getSearchAnime(1, "naruto", AnimeFilterList, Continuation). */
+    {
+        static const char *const search_names[] = {"getSearchAnime", "fetchSearchAnime"};
+        dv_value base[3];
+        memset(base, 0, sizeof(base));
+        base[0].kind = DV_KIND_INT;
+        base[0].i = 1;
+        base[0].j = 1;
+        base[1].kind = DV_KIND_OBJECT;
+        base[1].ref = dv_new_string(vm, "naruto");
+        base[2].kind = DV_KIND_OBJECT;
+        base[2].ref = filter_list;
+        dv_value page;
+        memset(&page, 0, sizeof(page));
+        char error[1024] = {0};
+        const char *display = "getSearchAnime(1, \"naruto\", filterList, Continuation)";
+        int rc_search = invoke_suspend_entry(&ctx, instance, display, search_names, 2, base, 3, &page, error, sizeof(error));
+        if (rc_search == 0) {
+            if (is_anime_sama) {
+                printf("  FAIL %s: absent from DEX\n", display);
                 failures++;
+            } else {
+                printf("  SKIP %s: absent from DEX\n", display);
             }
+        } else if (rc_search < 0) {
+            printf("  FAIL %s: %s\n", display, error[0] ? error : "unknown error");
+            failures++;
+        } else if (!verify_animes_page(&ctx, display, page.ref, is_anime_sama)) {
+            if (is_anime_sama) failures++;
         }
     }
 
@@ -3358,6 +4809,7 @@ cleanup:
     free(buffers);
     free(sizes);
     free(ctx.states);
+    free(ctx.dom);
     return ok;
 }
 

@@ -18,8 +18,10 @@ verifies that:
     and the file has no trailing bytes;
   * the main extension classes (``ExtensionGenerated`` and the concrete
     source class, e.g. ``AnimeSama``) are present;
-  * DEX ``code_item`` payloads are scanned for opcodes that the translator is
-    known not to handle (0xfa..0xff and undefined gaps).
+  * DEX ``code_item`` payloads are scanned for undefined opcodes and for
+    invoke-custom (0xfc/0xfd), which still requires invokedynamic support;
+    invoke-polymorphic (0xfa/0xfb) and const-method-handle/type (0xfe/0xff)
+    are lowered by the translator.
 
 ``javap`` is used for an extra disassembly pass when it is available; when it
 is not installed, the output states that the built-in Python class-file
@@ -145,8 +147,10 @@ for _op in (0x03, 0x06, 0x09, 0x14, 0x17, 0x1B, 0x24, 0x25, 0x26, 0x2A,
 for _op in (0xFA, 0xFB):
     _OP_WIDTH[_op] = 4
 _OP_WIDTH[0x18] = 5
-# Opcodes defined by newer DEX versions (038+) that the translator rejects.
-_UNSUPPORTED_OPS = {0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF}
+# Opcodes still rejected explicitly by the translator: invoke-custom needs
+# CONSTANT_InvokeDynamic + BootstrapMethods. invoke-polymorphic (0xfa/0xfb)
+# and const-method-handle/type (0xfe/0xff) are lowered to real bytecode.
+_UNSUPPORTED_OPS = {0xFC, 0xFD}
 
 
 def parse_dex(path):

@@ -13,7 +13,11 @@ Steps:
      translated JAR (``dv_dex_to_jar_cache``), create the bjvm VM, set the
      runtime dir and cached JAR, add every DEX, instantiate
      ``ExtensionGenerated``, then invoke ``setupPreferenceScreen``,
-     ``getFilterList()`` and ``getPopularAnime(1, Continuation)``;
+     ``getFilterList()``, ``getPopularAnime(1, Continuation)`` and
+     ``getSearchAnime(1, "naruto", filterList, Continuation)`` through the
+     TachianimeContinuation bridge (direct result or COROUTINE_SUSPENDED);
+     for Anime-Sama v16.39 the returned AnimesPage must contain a non-empty
+     list of SAnime with non-empty title, url and thumbnail_url values;
   4. verify with ``zipfile`` that the translated JAR contains every class
      declared by every DEX image, including the main extension class and its
      DEX-declared superclass chain.
@@ -422,7 +426,8 @@ def main(argv=None):
                 log(message)
             failures.append(label)
             continue
-        log("%s: PASS (multi-DEX translation, ExtensionGenerated, setupPreferenceScreen, getFilterList, getPopularAnime(1))"
+        log("%s: PASS (multi-DEX translation, ExtensionGenerated, setupPreferenceScreen, getFilterList, "
+            "getPopularAnime(1) + TachianimeContinuation, getSearchAnime(1, naruto))"
             % label)
 
     if failures:

@@ -19,9 +19,81 @@ final class JvmExtensionRuntime: @unchecked Sendable {
     // MARK: - Calls
 
     func call(extension ext: InstalledExtension, method: String, arguments: [JSONValue]) async throws -> JSONValue {
+        switch method {
+        case "popular":
+            return try await fetchPopularAnime(extension: ext, page: intArgument(arguments, 0) ?? 1)
+        case "latest":
+            return try await fetchLatestUpdates(extension: ext, page: intArgument(arguments, 0) ?? 1)
+        case "search":
+            let query = arguments.first?.stringValue ?? ""
+            var filters: [String: String] = [:]
+            if arguments.count > 1, let object = arguments[1].objectValue {
+                for (key, value) in object {
+                    if let text = value.stringValue {
+                        filters[key] = text
+                    }
+                }
+            }
+            return try await fetchSearchAnime(extension: ext, page: intArgument(arguments, 2) ?? 1, query: query, filters: filters)
+        case "details":
+            return try await fetchAnimeDetails(extension: ext, anime: arguments.first?.objectValue ?? [:])
+        case "episodes":
+            return try await fetchEpisodeList(extension: ext, anime: arguments.first?.objectValue ?? [:])
+        case "videos":
+            return try await fetchVideoList(extension: ext, episode: arguments.first?.objectValue ?? [:])
+        default:
+            try requireRuntimeDirectory()
+            let session = session(for: ext)
+            return try await perform(on: session) { try $0.call(method: method, arguments: arguments) }
+        }
+    }
+
+    func fetchPopularAnime(extension ext: InstalledExtension, page: Int = 1) async throws -> JSONValue {
         try requireRuntimeDirectory()
         let session = session(for: ext)
-        return try await perform(on: session) { try $0.call(method: method, arguments: arguments) }
+        return try await perform(on: session) { try $0.fetchPopularAnime(page: page) }
+    }
+
+    func fetchLatestUpdates(extension ext: InstalledExtension, page: Int = 1) async throws -> JSONValue {
+        try requireRuntimeDirectory()
+        let session = session(for: ext)
+        return try await perform(on: session) { try $0.fetchLatestUpdates(page: page) }
+    }
+
+    func fetchSearchAnime(
+        extension ext: InstalledExtension,
+        page: Int = 1,
+        query: String,
+        filters: [String: String] = [:]
+    ) async throws -> JSONValue {
+        try requireRuntimeDirectory()
+        let session = session(for: ext)
+        return try await perform(on: session) { try $0.fetchSearchAnime(page: page, query: query, filters: filters) }
+    }
+
+    func fetchAnimeDetails(extension ext: InstalledExtension, anime: [String: JSONValue]) async throws -> JSONValue {
+        try requireRuntimeDirectory()
+        let session = session(for: ext)
+        return try await perform(on: session) { try $0.fetchAnimeDetails(argument: anime) }
+    }
+
+    func fetchEpisodeList(extension ext: InstalledExtension, anime: [String: JSONValue]) async throws -> JSONValue {
+        try requireRuntimeDirectory()
+        let session = session(for: ext)
+        return try await perform(on: session) { try $0.fetchEpisodeList(argument: anime) }
+    }
+
+    func fetchVideoList(extension ext: InstalledExtension, episode: [String: JSONValue]) async throws -> JSONValue {
+        try requireRuntimeDirectory()
+        let session = session(for: ext)
+        return try await perform(on: session) { try $0.fetchVideoList(argument: episode) }
+    }
+
+    private func intArgument(_ arguments: [JSONValue], _ index: Int) -> Int? {
+        guard index < arguments.count else { return nil }
+        if let value = arguments[index].intValue { return value }
+        if let value = arguments[index].doubleValue { return Int(value) }
+        return nil
     }
 
     func metadata(for ext: InstalledExtension) async throws -> ExtensionMetadata {

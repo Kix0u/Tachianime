@@ -21,6 +21,8 @@ python3 "$ROOT/tools/dalvik_selftest/make_fixture.py" "$OUT/fixture.dex"
 
 "$OUT/selftest" "$OUT/fixture.dex" "$OUT"
 
+python3 "$HERE/dynamic_opcode_test.py"
+
 if [ -x "$OUT/../tachianime-bjvm-selftest/run_bjvm_selftest" ] || [ -f "$ROOT/Vendor/bjvm/bridge/tjvm_bridge.c" ]; then
     echo "-- executing translated classes on bjvm --"
     "$HERE/run_translated.sh" "$OUT/fixture.dex" "$OUT"

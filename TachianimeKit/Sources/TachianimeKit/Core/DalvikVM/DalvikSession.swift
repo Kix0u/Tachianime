@@ -701,6 +701,36 @@ final class DalvikSession: @unchecked Sendable {
         }
     }
 
+    func fetchPopularAnime(page: Int) throws -> JSONValue {
+        try ensureReady()
+        return try fetchAnimePage(kind: .popular, page: page)
+    }
+
+    func fetchLatestUpdates(page: Int) throws -> JSONValue {
+        try ensureReady()
+        return try fetchAnimePage(kind: .latest, page: page)
+    }
+
+    func fetchSearchAnime(page: Int, query: String, filters: [String: String]) throws -> JSONValue {
+        try ensureReady()
+        return try fetchAnimePage(kind: .search, page: page, query: query, filters: filters)
+    }
+
+    func fetchAnimeDetails(argument: [String: JSONValue]) throws -> JSONValue {
+        try ensureReady()
+        return try fetchDetails(argument)
+    }
+
+    func fetchEpisodeList(argument: [String: JSONValue]) throws -> JSONValue {
+        try ensureReady()
+        return try fetchEpisodes(argument)
+    }
+
+    func fetchVideoList(argument: [String: JSONValue]) throws -> JSONValue {
+        try ensureReady()
+        return try fetchVideos(argument: argument)
+    }
+
     private func intArgument(_ arguments: [JSONValue], _ index: Int) -> Int? {
         guard index < arguments.count else { return nil }
         if let value = arguments[index].intValue { return value }
@@ -815,10 +845,19 @@ final class DalvikSession: @unchecked Sendable {
         case .latest: parseMethod = "latestUpdatesParse"
         case .search: parseMethod = "searchAnimeParse"
         }
-        if dexMethod(classDesc: runtimeClass, name: parseMethod, signature: nil) == nil,
-           let direct = try fetchAnimePageHighLevel(kind: kind, page: page, query: query, filters: filters, runtimeClass: runtimeClass),
-           direct.kind == DVKind.object, direct.ref != 0 {
-            return try animePageJSON(from: direct.ref, baseUrl: baseUrl)
+        // High-level entry points first: Kotlin suspend method, then rx.Observable/Single.
+        // The legacy request/parse pair is only used when neither high-level form exists.
+        do {
+            if let direct = try fetchAnimePageHighLevel(kind: kind, page: page, query: query, filters: filters, runtimeClass: runtimeClass) {
+                guard direct.kind == DVKind.object, direct.ref != 0 else {
+                    throw DalvikError.runtime("La source n'a pas renvoyé de page pour \(page).")
+                }
+                return try animePageJSON(from: direct.ref, baseUrl: baseUrl)
+            }
+        } catch {
+            if !isDalvikMissingImplementation(error) {
+                throw error
+            }
         }
         var requestRef: UInt32 = 0
         do {
@@ -846,13 +885,6 @@ final class DalvikSession: @unchecked Sendable {
                 )
                 requestRef = value.kind == DVKind.object ? value.ref : 0
             }
-        } catch {
-            if isDalvikMissingImplementation(error),
-               let fallback = try fetchAnimePageHighLevel(kind: kind, page: page, query: query, filters: filters, runtimeClass: runtimeClass),
-               fallback.kind == DVKind.object, fallback.ref != 0 {
-                return try animePageJSON(from: fallback.ref, baseUrl: baseUrl)
-            }
-            throw error
         }
         guard requestRef != 0 else {
             throw DalvikError.runtime("La source n'a pas fourni de requête pour la page \(page).")
@@ -865,87 +897,222 @@ final class DalvikSession: @unchecked Sendable {
            dexMethod(classDesc: runtimeClass, name: "latestAnimeParse", signature: nil) != nil {
             actualParseMethod = "latestAnimeParse"
         }
-        let pageValue: DVValue
-        do {
-            pageValue = try vm.invokeRef(receiver: sourceRef, method: actualParseMethod, signature: parseSignature, args: [.object(responseRef)])
-        } catch {
-            if isDalvikMissingImplementation(error) {
-                if let fallback = try fetchAnimePageHighLevel(kind: kind, page: page, query: query, filters: filters, runtimeClass: runtimeClass),
-                   fallback.kind == DVKind.object, fallback.ref != 0 {
-                    return try animePageJSON(from: fallback.ref, baseUrl: baseUrl)
-                }
-                if kind == .latest,
-                   let alias = try? vm.invokeRef(receiver: sourceRef, method: "latestAnimeParse", signature: parseSignature, args: [.object(responseRef)]) {
-                    return try animePageJSON(from: alias.ref, baseUrl: baseUrl)
-                }
-            }
-            throw error
-        }
+        let pageValue = try vm.invokeRef(receiver: sourceRef, method: actualParseMethod, signature: parseSignature, args: [.object(responseRef)])
         return try animePageJSON(from: pageValue.ref, baseUrl: baseUrl)
     }
 
     private func fetchAnimePageHighLevel(kind: DalvikPageKind, page: Int, query: String, filters: [String: String], runtimeClass: String) throws -> DVValue? {
         let vm = try requireVM()
-        let names: [String]
+        let suspendNames: [String]
+        let observableNames: [String]
         var baseArgs: [DVValue]
         switch kind {
         case .popular:
-            names = ["getPopularAnime", "fetchPopularAnime"]
+            suspendNames = ["getPopularAnime"]
+            observableNames = ["fetchPopularAnime"]
             baseArgs = [.int(page)]
         case .latest:
-            names = ["getLatestUpdates", "getLatestAnime", "fetchLatestAnime", "fetchLatestUpdates"]
+            suspendNames = ["getLatestUpdates", "getLatestAnime"]
+            observableNames = ["fetchLatestUpdates", "fetchLatestAnime"]
             baseArgs = [.int(page)]
         case .search:
-            names = ["getSearchAnime", "fetchSearchAnime"]
+            suspendNames = ["getSearchAnime"]
+            observableNames = ["fetchSearchAnime"]
             let filterList = try makeFilterList(with: filters)
             baseArgs = [.int(page), .object(vm.newString(query)), .object(filterList)]
         }
-        return try invokeHighLevel(names: names, baseArgs: baseArgs, runtimeClass: runtimeClass)
+        return try invokeHighLevel(
+            suspendNames: suspendNames,
+            observableNames: observableNames,
+            baseArgs: baseArgs,
+            runtimeClass: runtimeClass
+        )
     }
 
-    private func invokeHighLevel(names: [String], baseArgs: [DVValue], runtimeClass: String) throws -> DVValue? {
+    /// Invokes a high-level source entry point with strict priority:
+    /// 1. Kotlin `suspend` method (Continuation as last parameter),
+    /// 2. `rx.Observable` / `rx.Single` `fetch*` method,
+    /// 3. direct high-level method returning the value,
+    /// 4. legacy request/parse (handled by callers when this returns nil).
+    private func invokeHighLevel(
+        suspendNames: [String],
+        observableNames: [String],
+        baseArgs: [DVValue],
+        runtimeClass: String,
+        argumentProvider: ((DalvikMethodInfo) -> [DVValue]?)? = nil
+    ) throws -> DVValue? {
         let vm = try requireVM()
-        for name in names {
-            guard let method = dexMethod(classDesc: runtimeClass, name: name, signature: nil) else { continue }
-            var args = baseArgs
-            let count = parameterCount(method.signature)
-            if count == baseArgs.count + 1 && method.signature.contains("Continuation") {
-                args.append(.object(vm.newObject(SourceABI.continuation)))
-            } else if count != baseArgs.count {
-                continue
-            }
-            let value = try vm.invokeRef(receiver: sourceRef, method: name, signature: method.signature, args: args)
-            if value.kind == DVKind.object, value.ref != 0 {
-                let resultClass = vm.className(value.ref) ?? ""
-                if resultClass.contains("CoroutineSingletons") {
-                    throw DalvikError.unsupported("la source suspend sa requête (\(name)).")
+
+        // Phase 1: Kotlin suspend methods.
+        for name in suspendNames {
+            for method in dexMethods(classDesc: runtimeClass, name: name) {
+                let params = parameterDescriptors(method.signature)
+                guard params.count == baseArgs.count + 1, let last = params.last, last.contains("Continuation") else { continue }
+                let args: [DVValue]
+                if let argumentProvider {
+                    guard let provided = argumentProvider(method), provided.count == baseArgs.count else { continue }
+                    args = provided
+                } else {
+                    args = baseArgs
                 }
+                return try invokeSuspendHighLevel(name: name, method: method, baseArgs: args)
             }
-            return value
         }
+
+        // Phase 2: rx.Observable / rx.Single fetch methods.
+        for name in observableNames {
+            for method in dexMethods(classDesc: runtimeClass, name: name) {
+                let params = parameterDescriptors(method.signature)
+                guard params.count == baseArgs.count else { continue }
+                let ret = returnDescriptor(of: method.signature)
+                guard ret.hasPrefix("Lrx/Observable;") || ret.hasPrefix("Lrx/Single;") ||
+                      ret.hasPrefix("Lrx/Maybe;") || ret.hasPrefix("Lrx/Flowable;") else { continue }
+                let args: [DVValue]
+                if let argumentProvider {
+                    guard let provided = argumentProvider(method), provided.count == baseArgs.count else { continue }
+                    args = provided
+                } else {
+                    args = baseArgs
+                }
+                return try invokeObservableHighLevel(name: name, method: method, baseArgs: args)
+            }
+        }
+
+        // Phase 2b: direct high-level methods returning the result without a Continuation.
+        for name in suspendNames + observableNames {
+            for method in dexMethods(classDesc: runtimeClass, name: name) {
+                let params = parameterDescriptors(method.signature)
+                guard params.count == baseArgs.count else { continue }
+                let ret = returnDescriptor(of: method.signature)
+                guard !ret.hasPrefix("Lrx/") else { continue }
+                let args: [DVValue]
+                if let argumentProvider {
+                    guard let provided = argumentProvider(method), provided.count == baseArgs.count else { continue }
+                    args = provided
+                } else {
+                    args = baseArgs
+                }
+                let value = try vm.invokeRef(receiver: sourceRef, method: name, signature: method.signature, args: args)
+                return try TachianimeContinuation.resolveDirect(vm: vm, value: value)
+            }
+        }
+
         return nil
     }
 
-    private func parameterCount(_ signature: String) -> Int {
-        guard let open = signature.firstIndex(of: "("), let close = signature.firstIndex(of: ")"), open < close else { return 0 }
-        var count = 0
+    private func invokeSuspendHighLevel(name: String, method: DalvikMethodInfo, baseArgs: [DVValue]) throws -> DVValue {
+        let vm = try requireVM()
+        let continuation = TachianimeContinuation()
+        let continuationRef = vm.newObject(SourceABI.continuation, native: continuation)
+        guard continuationRef != 0 else {
+            throw DalvikError.runtime("Impossible de créer la continuation pour \(name).")
+        }
+        var args = baseArgs
+        args.append(.object(continuationRef))
+        let raw = try vm.invokeRef(receiver: sourceRef, method: name, signature: method.signature, args: args)
+        if TachianimeContinuation.isSuspendedSentinel(vm: vm, value: raw) {
+            guard continuation.isResumed else {
+                throw DalvikError.unsupported("la méthode suspendue \(name) n'a pas fourni de résultat.")
+            }
+            return try continuation.takeResult()
+        }
+        return try TachianimeContinuation.resolveDirect(vm: vm, value: raw)
+    }
+
+    private func invokeObservableHighLevel(name: String, method: DalvikMethodInfo, baseArgs: [DVValue]) throws -> DVValue {
+        let vm = try requireVM()
+        let raw = try vm.invokeRef(receiver: sourceRef, method: name, signature: method.signature, args: baseArgs)
+        let normalized = try TachianimeContinuation.resolveDirect(vm: vm, value: raw)
+        guard normalized.kind == DVKind.object, normalized.ref != 0 else {
+            throw DalvikError.runtime("La source n'a pas renvoyé d'Observable pour \(name).")
+        }
+        let className = vm.className(normalized.ref) ?? ""
+        if className.contains("Observable") || className.contains("Single") || className.contains("Maybe") || className.contains("Flowable") {
+            return try extractRxValue(vm: vm, ref: normalized.ref, name: name)
+        }
+        return normalized
+    }
+
+    private func extractRxValue(vm: DalvikVM, ref: UInt32, name: String) throws -> DVValue {
+        let className = vm.className(ref) ?? ""
+        if className.contains("BlockingObservable") {
+            for (extractName, signature) in [
+                ("single", "()Ljava/lang/Object;"),
+                ("first", "()Ljava/lang/Object;"),
+                ("last", "()Ljava/lang/Object;")
+            ] {
+                if let value = try? vm.invokeRef(receiver: ref, method: extractName, signature: signature) {
+                    return value
+                }
+            }
+        }
+        var lastError: Error?
+        for (extractName, signature) in [
+            ("blockingFirst", "()Ljava/lang/Object;"),
+            ("blockingGet", "()Ljava/lang/Object;"),
+            ("blockingSingle", "()Ljava/lang/Object;"),
+            ("blockingLast", "()Ljava/lang/Object;")
+        ] {
+            do {
+                return try vm.invokeRef(receiver: ref, method: extractName, signature: signature)
+            } catch {
+                lastError = error
+            }
+        }
+        if let blocking = try? vm.invokeRef(receiver: ref, method: "toBlocking", signature: "()Lrx/observers/BlockingObservable;"),
+           blocking.kind == DVKind.object, blocking.ref != 0 {
+            for (extractName, signature) in [
+                ("single", "()Ljava/lang/Object;"),
+                ("first", "()Ljava/lang/Object;"),
+                ("last", "()Ljava/lang/Object;")
+            ] {
+                if let value = try? vm.invokeRef(receiver: blocking.ref, method: extractName, signature: signature) {
+                    return value
+                }
+            }
+        }
+        if let lastError { throw lastError }
+        throw DalvikError.runtime("Impossible d'extraire la valeur de \(name).")
+    }
+
+    private func dexMethods(classDesc: String, name: String) -> [DalvikMethodInfo] {
+        var result: [DalvikMethodInfo] = []
+        var seen = Set<String>()
+        for descriptor in allDescriptors(of: classDesc) {
+            guard let info = classes[descriptor] else { continue }
+            for method in info.methods where method.name == name {
+                let key = descriptor + "|" + method.name + "|" + method.signature
+                if seen.insert(key).inserted {
+                    result.append(method)
+                }
+            }
+        }
+        return result
+    }
+
+    private func parameterDescriptors(_ signature: String) -> [String] {
+        guard let open = signature.firstIndex(of: "("), let close = signature.firstIndex(of: ")"), open < close else { return [] }
+        var result: [String] = []
         var index = signature.index(after: open)
         while index < close {
-            var character = signature[index]
-            while character == "[" {
+            let start = index
+            while index < close, signature[index] == "[" {
                 index = signature.index(after: index)
-                if index >= close { return count }
-                character = signature[index]
             }
-            if character == "L" {
-                guard let end = signature[index...].firstIndex(of: ";") else { return count }
+            if index < close, signature[index] == "L" {
+                guard let end = signature[index...].firstIndex(of: ";") else { break }
                 index = signature.index(after: end)
-            } else {
+            } else if index < close {
                 index = signature.index(after: index)
             }
-            count += 1
+            result.append(String(signature[start..<index]))
         }
-        return count
+        return result
+    }
+
+    private func returnDescriptor(of signature: String) -> String {
+        guard let close = signature.firstIndex(of: ")") else { return "V" }
+        return String(signature[signature.index(after: close)...])
     }
 
     private func animePageJSON(from pageRef: UInt32, baseUrl: String) throws -> JSONValue {
@@ -994,36 +1161,49 @@ final class DalvikSession: @unchecked Sendable {
         let title = argument["title"]?.stringValue ?? ""
         let animeRef = makeSAnimeRef(url: url, title: title, baseUrl: baseUrl)
         let runtimeClass = vm.className(sourceRef) ?? ""
-        let highLevelNames = ["getAnimeDetails", "fetchAnimeDetails"]
-        if dexMethod(classDesc: runtimeClass, name: "animeDetailsParse", signature: nil) == nil,
-           let direct = try invokeHighLevel(names: highLevelNames, baseArgs: [.object(animeRef)], runtimeClass: runtimeClass) {
-            return try animeDetailsJSON(direct, baseUrl: baseUrl, fallbackURL: url, fallbackTitle: title)
-        }
         do {
-            let requestValue = try vm.invokeRef(
-                receiver: sourceRef,
-                method: "animeDetailsRequest",
-                signature: "(\(SourceABI.sAnime))\(SourceABI.request)",
-                args: [.object(animeRef)]
-            )
-            guard requestValue.kind == DVKind.object, requestValue.ref != 0 else {
-                throw DalvikError.runtime("La source n'a pas fourni de requête pour la fiche.")
+            if let direct = try invokeHighLevel(
+                suspendNames: ["getAnimeDetails"],
+                observableNames: ["fetchAnimeDetails"],
+                baseArgs: [.object(animeRef)],
+                runtimeClass: runtimeClass
+            ) {
+                let value = resolvedDetailsValue(vm: vm, direct: direct, fallbackRef: animeRef)
+                return try animeDetailsJSON(value, baseUrl: baseUrl, fallbackURL: url, fallbackTitle: title)
             }
-            let responseRef = try DalvikPlatformSupport.executeRequest(vm, requestRef: requestValue.ref)
-            let parsed = try vm.invokeRef(
-                receiver: sourceRef,
-                method: "animeDetailsParse",
-                signature: "(\(SourceABI.response))\(SourceABI.sAnime)",
-                args: [.object(responseRef)]
-            )
-            return try animeDetailsJSON(parsed, baseUrl: baseUrl, fallbackURL: url, fallbackTitle: title)
         } catch {
-            if isDalvikMissingImplementation(error),
-               let fallback = try invokeHighLevel(names: highLevelNames, baseArgs: [.object(animeRef)], runtimeClass: runtimeClass) {
-                return try animeDetailsJSON(fallback, baseUrl: baseUrl, fallbackURL: url, fallbackTitle: title)
+            if !isDalvikMissingImplementation(error) {
+                throw error
             }
-            throw error
         }
+        let requestValue = try vm.invokeRef(
+            receiver: sourceRef,
+            method: "animeDetailsRequest",
+            signature: "(\(SourceABI.sAnime))\(SourceABI.request)",
+            args: [.object(animeRef)]
+        )
+        guard requestValue.kind == DVKind.object, requestValue.ref != 0 else {
+            throw DalvikError.runtime("La source n'a pas fourni de requête pour la fiche.")
+        }
+        let responseRef = try DalvikPlatformSupport.executeRequest(vm, requestRef: requestValue.ref)
+        let parsed = try vm.invokeRef(
+            receiver: sourceRef,
+            method: "animeDetailsParse",
+            signature: "(\(SourceABI.response))\(SourceABI.sAnime)",
+            args: [.object(responseRef)]
+        )
+        return try animeDetailsJSON(parsed, baseUrl: baseUrl, fallbackURL: url, fallbackTitle: title)
+    }
+
+    private func resolvedDetailsValue(vm: DalvikVM, direct: DVValue, fallbackRef: UInt32) -> DVValue {
+        if direct.kind == DVKind.object, direct.ref != 0 {
+            let className = vm.className(direct.ref) ?? ""
+            if className == "Lkotlin/Unit;" || className == "Ljava/lang/Void;" {
+                return .object(fallbackRef)
+            }
+            return direct
+        }
+        return .object(fallbackRef)
     }
 
     private func animeDetailsJSON(_ value: DVValue, baseUrl: String, fallbackURL: String, fallbackTitle: String) throws -> JSONValue {
@@ -1057,11 +1237,21 @@ final class DalvikSession: @unchecked Sendable {
         let animeRef = makeSAnimeRef(url: url, title: title, baseUrl: baseUrl)
         let runtimeClass = vm.className(sourceRef) ?? ""
         var listValue: DVValue?
-        if dexMethod(classDesc: runtimeClass, name: "episodeListParse", signature: nil) == nil,
-           let direct = try invokeHighLevel(names: ["getEpisodeList", "fetchEpisodeList"], baseArgs: [.object(animeRef)], runtimeClass: runtimeClass) {
-            listValue = direct
-        } else {
         do {
+            if let direct = try invokeHighLevel(
+                suspendNames: ["getEpisodeList"],
+                observableNames: ["fetchEpisodeList"],
+                baseArgs: [.object(animeRef)],
+                runtimeClass: runtimeClass
+            ) {
+                listValue = direct
+            }
+        } catch {
+            if !isDalvikMissingImplementation(error) {
+                throw error
+            }
+        }
+        if listValue == nil {
             let requestValue = try vm.invokeRef(
                 receiver: sourceRef,
                 method: "episodeListRequest",
@@ -1078,14 +1268,6 @@ final class DalvikSession: @unchecked Sendable {
                 signature: "(\(SourceABI.response))\(SourceABI.list)",
                 args: [.object(responseRef)]
             )
-        } catch {
-            if isDalvikMissingImplementation(error),
-               let fallback = try invokeHighLevel(names: ["getEpisodeList", "fetchEpisodeList"], baseArgs: [.object(animeRef)], runtimeClass: runtimeClass) {
-                listValue = fallback
-            } else {
-                throw error
-            }
-        }
         }
         guard let listValue, listValue.kind == DVKind.object, listValue.ref != 0 else {
             return .array([])
@@ -1109,36 +1291,64 @@ final class DalvikSession: @unchecked Sendable {
         let title = argument["title"]?.stringValue ?? ""
         let number = argument["number"]?.doubleValue ?? 0
         let episodeRef = makeSEpisodeRef(url: url, title: title, number: number, baseUrl: baseUrl)
+        let hosterRef = makeHosterRef(url: url, title: title, baseUrl: baseUrl)
         let runtimeClass = vm.className(sourceRef) ?? ""
-        if dexMethod(classDesc: runtimeClass, name: "videoListParse", signature: nil) == nil,
-           let direct = try invokeHighLevel(names: ["getVideoList", "fetchVideoList"], baseArgs: [.object(episodeRef)], runtimeClass: runtimeClass) {
-            return try videosJSON(direct, baseUrl: baseUrl)
-        }
         do {
-            let requestValue = try vm.invokeRef(
-                receiver: sourceRef,
-                method: "videoListRequest",
-                signature: "(\(SourceABI.sEpisode))\(SourceABI.request)",
-                args: [.object(episodeRef)]
-            )
-            guard requestValue.kind == DVKind.object, requestValue.ref != 0 else {
-                throw DalvikError.runtime("La source n'a pas fourni de requête pour les vidéos.")
+            if let direct = try invokeHighLevel(
+                suspendNames: ["getVideoList"],
+                observableNames: ["fetchVideoList"],
+                baseArgs: [.object(episodeRef)],
+                runtimeClass: runtimeClass,
+                argumentProvider: { method in
+                    let params = self.parameterDescriptors(method.signature)
+                    guard let first = params.first else { return nil }
+                    if first.hasSuffix("/Hoster;") {
+                        if hosterRef == 0 { return nil }
+                        return [.object(hosterRef)]
+                    }
+                    if first.hasSuffix("/SEpisode;") {
+                        return [.object(episodeRef)]
+                    }
+                    return nil
+                }
+            ) {
+                return try videosJSON(direct, baseUrl: baseUrl)
             }
-            let responseRef = try DalvikPlatformSupport.executeRequest(vm, requestRef: requestValue.ref)
-            let parsed = try vm.invokeRef(
-                receiver: sourceRef,
-                method: "videoListParse",
-                signature: "(\(SourceABI.response))\(SourceABI.list)",
-                args: [.object(responseRef)]
-            )
-            return try videosJSON(parsed, baseUrl: baseUrl)
         } catch {
-            if isDalvikMissingImplementation(error),
-               let fallback = try invokeHighLevel(names: ["getVideoList", "fetchVideoList"], baseArgs: [.object(episodeRef)], runtimeClass: runtimeClass) {
-                return try videosJSON(fallback, baseUrl: baseUrl)
+            if !isDalvikMissingImplementation(error) {
+                throw error
             }
-            throw error
         }
+        let requestValue = try vm.invokeRef(
+            receiver: sourceRef,
+            method: "videoListRequest",
+            signature: "(\(SourceABI.sEpisode))\(SourceABI.request)",
+            args: [.object(episodeRef)]
+        )
+        guard requestValue.kind == DVKind.object, requestValue.ref != 0 else {
+            throw DalvikError.runtime("La source n'a pas fourni de requête pour les vidéos.")
+        }
+        let responseRef = try DalvikPlatformSupport.executeRequest(vm, requestRef: requestValue.ref)
+        let parsed = try vm.invokeRef(
+            receiver: sourceRef,
+            method: "videoListParse",
+            signature: "(\(SourceABI.response))\(SourceABI.list)",
+            args: [.object(responseRef)]
+        )
+        return try videosJSON(parsed, baseUrl: baseUrl)
+    }
+
+    private func makeHosterRef(url: String, title: String, baseUrl: String) -> UInt32 {
+        guard let vm else { return 0 }
+        let ref = vm.newObject(SourceABI.model + "/Hoster;")
+        guard ref != 0 else { return 0 }
+        let resolved = absoluteURL(url, baseUrl: baseUrl)
+        vm.setFieldString(ref, "url", resolved)
+        vm.setFieldString(ref, "hosterUrl", resolved)
+        vm.setFieldString(ref, "hosterName", title)
+        vm.setFieldString(ref, "name", title)
+        vm.setFieldBool(ref, "lazy", false)
+        return ref
     }
 
     private func videosJSON(_ value: DVValue, baseUrl: String) throws -> JSONValue {
