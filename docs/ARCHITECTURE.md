@@ -203,7 +203,7 @@ Les fichiers historiques `MPVPlayerEngine.swift` et `MPVCore.swift` sont conserv
 
 ## 7. Services
 
-### 7.1 Trackers (`Core/Services/Trackers`)
+### 7.1 Trackers (`Core/Trackers`)
 
 | Fichier | Rôle |
 | --- | --- |
@@ -220,7 +220,7 @@ Les fichiers historiques `MPVPlayerEngine.swift` et `MPVCore.swift` sont conserv
 
 Les identifiants client (ID) sont enregistrés dans `UserDefaults` (préfixe `tachianime.tracker.credentials.`), les secrets et jetons dans le trousseau. `syncEpisodeSeen` élève la progression au maximum entre la valeur locale et le numéro de l'épisode, passe le statut à « terminé » lorsque tous les épisodes sont vus et pousse la mise à jour ; les erreurs réseau sont conservées dans `lastError` sans bloquer la lecture.
 
-### 7.2 Téléchargements (`Core/Services/Downloads`)
+### 7.2 Téléchargements (`Core/Downloads`)
 
 - **Stockage** : `Application Support/Tachianime/Downloads/items/<sha256(episodeId)>/` avec le fichier vidéo, le dossier `subtitles/` et les segments HLS. La racine est exposée par `DownloadManager.storageDirectory()`.
 - **Fichiers directs** : `URLSessionConfiguration.background(withIdentifier: "app.tachianime.downloads")`, tâches de téléchargement avec reprise (`resumeData`), en-têtes personnalisés, déplacement atomique vers le dossier final.
@@ -229,7 +229,7 @@ Les identifiants client (ID) sont enregistrés dans `UserDefaults` (préfixe `ta
 - **File d'attente** : deux téléchargements simultanés au maximum, états `queued`, `downloading`, `paused`, `completed`, `failed`, `cancelled`. `NWPathMonitor` applique l'option « Wi-Fi uniquement » et met les téléchargements en attente le cas échéant.
 - **Cohérence** : chaque changement d'état est enregistré dans la table `download`, répercute le drapeau `episode.downloaded`, publie les notifications et met à jour l'interface. `BackgroundDownloadAppDelegate.swift` fournit `TachianimeAppDelegate` et `BackgroundSessionRegistry` pour les réveils système.
 
-### 7.3 Sauvegardes (`Core/Services/Backup`)
+### 7.3 Sauvegardes (`Core/Backup`)
 
 - `BackupService` assemble un `BackupPayload` (version de format 1) : instantané de la base + réglages (`AppSettings.allValues()`), daté et versionné.
 - **JSON** : `Tachianime-AAAAAMMJJ-HHmmss.tachibackup.json` (dates ISO 8601), écrit dans `tmp/TachianimeBackups`.
@@ -342,7 +342,7 @@ MassMigrationView → LibraryStore.migrationCandidates(from:to:)
 - **Limites du moteur Dalvik** : pas de ramasse-miettes, profondeur d'appel bornée, pas de lecture du manifeste binaire Android (le paquet et la version proviennent de l'index du dépôt et les sources sont découvertes dans les DEX), coroutines réellement suspendues signalées par une erreur explicite, décodage typé `kotlinx.serialization` limité aux arbres JSON. Les tests sur appareil avec des dépôts réels restent nécessaires.
 - **ATS** : `NSAllowsArbitraryLoads` est activé pour permettre aux sources de streaming en HTTP et aux WebView de fonctionner ; les dépôts devraient privilégier HTTPS.
 - **Trackers** : les jetons ne quittent jamais l'appareil et ne sont pas exportés. Les identifiants OAuth sont fournis par l'utilisateur ; Tachianime n'embarque aucun secret. Certains fournisseurs (Kitsu notamment) peuvent refuser l'autorisation des clients publics : l'erreur de l'API est remontée telle quelle.
-- **Licences des moteurs** : `KSPlayer` 2.3.4 et `FFmpegKit` (kingslay) sont publiés sous GPL v3 ; `LibTorrentSMP` ne déclare pas de fichier de licence. Toute redistribution du binaire doit respecter ces conditions (voir `docs/BUILD.md`, section 8).
+- **Licences des moteurs** : `KSPlayer` 2.3.4 et `FFmpegKit` (kingslay) sont publiés sous GPL v3 ; `LibTorrentSMP` ne déclare pas de fichier de licence ; `OpenSSL-Package` (OpenSSL 3.6.5) est sous Apache 2.0. Toute redistribution du binaire doit respecter ces conditions (voir `docs/BUILD.md`, section 8).
 - **iCloud** : l'écriture directe dans le conteneur ubiquity nécessite un entitlement iCloud et une signature avec un compte développeur. L'IPA non signé ne l'inclut pas ; l'export via la feuille de partage vers iCloud Drive reste fonctionnel.
 - **Sessions d'arrière-plan** : `TachianimeAppDelegate` est branché dans la coquille via `@UIApplicationDelegateAdaptor(TachianimeAppDelegate.self)` dans `Tachianime/TachianimeApp.swift` ; il enregistre les gestionnaires de fin d'événements de session pour que le système les transmette au réveil.
 - **Vérification** : le dépôt est compilé par le workflow GitHub Actions (`macos-15`, SDK iPhoneOS 26+, Release, sans signature). Les tests sur appareil restent nécessaires pour valider le rendu KSPlayer/AVPlayer, le streaming torrent, le PiP, AirPlay, les défis WebView et les flux OAuth réels.
@@ -350,7 +350,7 @@ MassMigrationView → LibraryStore.migrationCandidates(from:to:)
 ## 12. Reproductibilité
 
 - `project.yml` (XcodeGen) décrit la cible, l'Info.plist généré, les réglages, le bridging header C ↔ Swift (`SWIFT_OBJC_BRIDGING_HEADER`) et un schéma partagé `Tachianime` utilisé par `xcodebuild`.
-- `TachianimeKit/Package.swift` épingle les dépendances SPM (GRDB 7+, Nuke 13+, SwiftSoup 2.8+, Kanna 6+, ZIPFoundation 0.9.19+, SwiftProtobuf 1.28+, Alamofire exactement 5.10.2, CryptoSwift 1.8+, UIImageColors 2+, KeychainAccess 4.2+, KSPlayer exactement 2.3.4, LibTorrentSMP révision `563fa5cf`) et déclare la cible C11 `CDalvikVM` (en-tête public `include/CDalvikVM.h`), dépendance de `TachianimeKit`.
+- `TachianimeKit/Package.swift` épingle les dépendances SPM (GRDB 7+, Nuke 13+, SwiftSoup 2.8+, Kanna 6+, ZIPFoundation 0.9.19+, SwiftProtobuf 1.28+, Alamofire exactement 5.10.2, CryptoSwift 1.8+, UIImageColors 2+, KeychainAccess 4.2+, KSPlayer exactement 2.3.4, LibTorrentSMP révision `563fa5cf`, OpenSSL-Package exactement 3.6.5000 pour `OpenSSL.framework` embarqué avec `LibTorrent.framework`) et déclare la cible C11 `CDalvikVM` (en-tête public `include/CDalvikVM.h`), dépendance de `TachianimeKit`.
 - Aucun `.xcodeproj` n'est versionné : il est régénéré à chaque build. `Tachianime/Info.plist` est généré par XcodeGen.
 - `tools/validate_repo.py` vérifie l'identité du projet (fichiers Swift, C, docs et workflow), la validité des JSON, l'absence de marqueurs inachevés, les doublons de déclarations de types, l'équilibre des délimiteurs Swift, la présence des sources C/Dalvik et des shims, les jetons du projet, du paquet et du workflow, ainsi que l'absence de dépôt embarqué, de script JavaScript ou de moteur JavaScriptCore dans le paquet.
 - Le workflow GitHub Actions exécute les auto-tests C11 (`tools/dalvik_selftest` : `selftest.c` et `parser_selftest.c`, fixture DEX générée par `make_fixture.py`) avant la compilation Xcode.

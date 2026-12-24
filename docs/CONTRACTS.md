@@ -222,9 +222,9 @@ Behavior details:
 - **Explorer** : `BrowseScreen` (Sources, Flux, Extensions, Migration), `SourcesTabView`, `ExtensionsTabView`, `ExtensionReposView`, `ExtensionDetailsScreen`, `MigrationSourcesTabView`, `BrowseSourceScreen`, `GlobalSearchScreen`, `FeedScreen`, `BrowsePreferences` ; les enveloppes `BrowseHomeView`, `ExtensionStoreView`, `ExtensionBrowseView`, `S6FilterSheet`, `GlobalSearchView`, `FeedView` restent compatibles.
 - **Documentation** : `docs/EXTENSIONS.md` décrit le format des dépôts, le moteur, les shims, les filtres, les préférences et le dépannage.
 
-## Stream 4 — Player (`Core/Player/`, `Features/Player/`)
+## Stream 4 — Player (`Core/Player/`, `Features/PlayerUI/`)
 
-Owns: `Core/Player/AniSkipService.swift`, `Core/Player/PlayerEngine.swift` (protocol + shared types), `Core/Player/AVPlayerEngine.swift`, `Core/Player/MPVPlayerEngine.swift`, `Core/Player/PlayerViewModel.swift`, `Features/Player/PlayerScreen.swift`, `PlayerControlsView.swift`, `PlayerSettingsSheet.swift`, `PlayerGestureLayer.swift`, `PlayerTrackPickerView.swift`, `EpisodePickerView.swift`.
+Owns: `Core/Player/AniSkipService.swift`, `Core/Player/PlayerEngine.swift` (protocol + shared types), `Core/Player/AVPlayerEngine.swift`, `Core/Player/MPVPlayerEngine.swift`, `Core/Player/PlayerViewModel.swift`, `Features/PlayerUI/PlayerScreen.swift` (écran, surface vidéo et `PlayerGestureLayer`), `Features/PlayerUI/PlayerOverlayView.swift` (contrôles, HUD, AirPlay), `Features/PlayerUI/PlayerSheets.swift` (`PlayerQualitiesSheet`, `PlayerTracksSheet`, `PlayerSettingsSheet`, `PlayerEpisodesSheet`). Les fiches de contrôle historiques (`PlayerControlsView`, `PlayerSettingsSheet`, `PlayerGestureLayer`, `PlayerTrackPickerView`, `EpisodePickerView`) sont regroupées dans ces trois fichiers.
 
 Public entry point (used by Library, Details, History, Downloads):
 
@@ -373,11 +373,11 @@ struct BackupView: View { init() }
 - **BackupView**: "Exporter" section: buttons "Exporter en JSON" / "Exporter en ZIP" → generates file via `env.backup.exportBackup(format:)` and presents `ShareLink(item: url)` (or UIActivityViewController sheet wrapper; ShareLink is simpler and native — requirement mentions UIActivityViewController compatibility; use a small `ActivityView` UIViewControllerRepresentable wrapping UIActivityViewController for full compatibility) + "Enregistrer dans iCloud Drive" (`exportBackupToICloud`) when available (handle `BackupError.iCloudUnavailable` with explanation that Files/iCloud Drive export via share sheet works without entitlement). "Importer" section: button "Choisir un fichier" → `.fileImporter(allowedContentTypes: [.json, .zip])` → security-scoped access → `env.backup.importBackup(from:)` → confirmation dialog (replace vs merge? importBackup handles replace; show summary alert) and then `await env.reloadAll()`. "Sauvegardes iCloud" section: list `env.backup.iCloudBackups` (date, size) with Restore / Delete. Info footer: backups include library, categories, episodes, history, extensions, repositories, saved searches, tracker links and settings; tokens are never exported.
 - Design polish: consistent section styling, empty states, `NavigationTitle`, toolbars, alerts, sheets, confirmation dialogs, progress views, pull-to-refresh, `ContentUnavailableView` usage.
 
-## Stream 7 — Trackers, downloads, backups services (`Core/Services/Trackers/`, `Core/Services/Downloads/`, `Core/Services/Backup/`)
+## Stream 7 — Trackers, downloads, backups services (`Core/Trackers/`, `Core/Downloads/`, `Core/Backup/`)
 
 Owns those folders.
 
-### `TrackerManager` (`Core/Services/Trackers/TrackerManager.swift`, plus one client per service)
+### `TrackerManager` (`Core/Trackers/TrackerManager.swift`, plus one client per service)
 
 ```swift
 struct TrackerCredentials: Codable, Hashable, Sendable { var clientId: String; var clientSecret: String? }
@@ -429,7 +429,7 @@ final class TrackerManager: ObservableObject {
 - `updateLink`: save locally; if push && authenticated → push to remote then update `lastSyncedAt`, save again. `pull`: fetch remote list entry and merge into local link. `sync`: push local values (status, score, progress, startDate, finishDate) and set `lastSyncedAt`.
 - All network calls async with 20 s timeout, JSON tolerant decoding, explicit French `TrackerError` messages. Thread safety: `@MainActor` methods; network via URLSession async. Network calls should not block UI.
 
-### `DownloadManager` (`Core/Services/Downloads/...`)
+### `DownloadManager` (`Core/Downloads/...`)
 
 ```swift
 @MainActor
@@ -472,7 +472,7 @@ final class DownloadManager: NSObject, ObservableObject {
 - On completion/failure update `items` (sorted: active first then newest), save to DB, post `.tachianimeDownloadsDidChange`, update episode downloaded flag via DB, post `.tachianimeLibraryDidChange`. `totalStorageBytes`: sum of `totalBytes`? Better compute folder sizes (disk usage) over completed items; keep simple: sum sizes of files in storage directory.
 - `pickBestSource(from:preferredQuality:)`: filter valid URLs, prefer sources matching preferred quality (case-insensitive contains e.g. "1080"), then quality ranking 2160>1440>1080>720>480>360>unknown; "auto" picks highest ranked; avoid HLS when a direct file with equal quality exists? Actually HLS works too. Prefer direct MP4 for downloads only when quality equal? HLS downloader is implemented so either is fine; prefer direct file slightly for reliability, then HLS. Return nil on empty.
 
-### `BackupService` (`Core/Services/Backup/...`)
+### `BackupService` (`Core/Backup/...`)
 
 ```swift
 enum BackupFormat: String, CaseIterable, Identifiable, Sendable { case json, zip; var id: String { rawValue }; var title: String; var fileExtension: String }

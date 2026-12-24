@@ -134,6 +134,7 @@ Limites assumées du moteur Dalvik : pas de ramasse-miettes (les objets vivent j
 | [GRDB.swift](https://github.com/groue/GRDB.swift) | Base SQLite locale (bibliothèque, épisodes, historique, préférences et dépôts d'extensions…). | MIT |
 | [KSPlayer](https://github.com/kingslay/KSPlayer) | Moteur vidéo natif (FFmpegKit, libass, Metal, VideoToolbox) : MP4, HLS, MKV, WebM, sous-titres ASS/SSA/SRT/VTT, multi-audio, PiP et AirPlay. Version 2.3.4. | LGPL v3 (composants FFmpeg/Libass selon leurs licences) |
 | [LibTorrentSMP](https://github.com/XITRIX/LibTorrentSMP) | Moteur torrent natif SwiftyTorrent / TorrentKit pour le streaming et le téléchargement `magnet:` et `.torrent` sur l'iPhone. Produit `LibTorrentSPM`. | BSD 3-Clause |
+| [OpenSSL-Package](https://github.com/krzyzanowskim/OpenSSL-Package) | Framework dynamique `OpenSSL.framework` (OpenSSL 3.6.5) requis au lancement par `LibTorrent.framework`. Version 3.6.5000. | Apache 2.0 |
 | [Nuke](https://github.com/kean/Nuke) et NukeUI | Chargement et cache d'images, composant `LazyImage`. | MIT |
 | [SwiftSoup](https://github.com/scinfu/SwiftSoup) et [Kanna](https://github.com/tid-kijyun/Kanna) | Analyse HTML native pour le shim `org.jsoup` et l'extraction des extensions. | MIT |
 | [ZIPFoundation](https://github.com/weichsel/ZIPFoundation) | Archives de sauvegarde `.zip` et extraction des archives APK. | MIT |

@@ -9,7 +9,7 @@ Ce guide couvre la compilation locale sur macOS, la compilation automatique par 
 | macOS | 15 ou plus récent | Nécessaire pour Xcode 26 et le SDK iOS 26. |
 | Xcode | 26 ou plus récent | Requis : le SDK iOS 26 fournit les API utilisées dans les blocs `#available(iOS 26.0, *)` (Liquid Glass), et les paquets résolus (GRDB 7.12, Nuke 13, Alamofire 5.10.2) demandent Swift 6.1 ou plus récent. Le déploiement reste iOS 17.0. |
 | XcodeGen | dernière version | `brew install xcodegen`. |
-| Accès réseau | — | Résolution des paquets Swift (GRDB, Nuke + NukeUI, SwiftSoup, Kanna, ZIPFoundation, SwiftProtobuf, Alamofire, CryptoSwift, UIImageColors, KeychainAccess, KSPlayer + FFmpegKit, LibTorrentSMP) et téléchargement des binaires KSPlayer/FFmpegKit et du xcframework `LibTorrent` (`ios-arm64`). |
+| Accès réseau | — | Résolution des paquets Swift (GRDB, Nuke + NukeUI, SwiftSoup, Kanna, ZIPFoundation, SwiftProtobuf, Alamofire, CryptoSwift, UIImageColors, KeychainAccess, KSPlayer + FFmpegKit, LibTorrentSMP, OpenSSL-Package) et téléchargement des binaires KSPlayer/FFmpegKit, du xcframework `LibTorrent` (`ios-arm64`) et du xcframework `OpenSSL` (`ios-arm64`). |
 | Compte Apple | facultatif en local | Un compte développeur gratuit suffit pour installer sur son propre appareil depuis Xcode. |
 
 La cible de déploiement est **iOS 17.0**. Les familles d'appareils prises en charge sont iPhone et iPad.
@@ -30,7 +30,7 @@ xcodegen generate
 xcodebuild -project Tachianime.xcodeproj -scheme Tachianime -resolvePackageDependencies
 ```
 
-La résolution des paquets télécharge les sources de KSPlayer et de FFmpegKit ainsi que le xcframework `LibTorrent` de LibTorrentSMP (tranche `ios-arm64` uniquement) : la première résolution peut prendre plusieurs minutes.
+La résolution des paquets télécharge les sources de KSPlayer et de FFmpegKit ainsi que les xcframeworks `LibTorrent` (LibTorrentSMP) et `OpenSSL` (OpenSSL-Package 3.6.5000, tranche `ios-arm64`) : la première résolution peut prendre plusieurs minutes. `OpenSSL.framework` est requis au lancement par `LibTorrent.framework` (`@rpath/OpenSSL.framework/OpenSSL`) et doit être embarqué dans `Tachianime.app/Frameworks/` ; le workflow vérifie sa présence avant d'empaqueter l'IPA.
 
 Pour ouvrir le projet dans Xcode :
 
@@ -76,6 +76,7 @@ Vérifications utiles :
 
 ```bash
 test -x build/Build/Products/Release-iphoneos/Tachianime.app/Tachianime
+test -f build/Build/Products/Release-iphoneos/Tachianime.app/Frameworks/OpenSSL.framework/OpenSSL
 /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build/Build/Products/Release-iphoneos/Tachianime.app/Info.plist
 # → app.tachianime.ios
 unzip -l Tachianime-unsigned.ipa | head
@@ -198,7 +199,8 @@ SideStore et AltStore gèrent le renouvellement automatique pendant que l'appare
 | Symptôme | Piste |
 | --- | --- |
 | `xcodebuild: error: The project ... does not contain a scheme named "Tachianime"` | Relancer `xcodegen generate` : le schéma partagé est défini dans `project.yml`. |
-| Résolution SPM très lente ou interrompue | KSPlayer, FFmpegKit et LibTorrentSMP téléchargent des sources et des binaires volumineux. Relancer `xcodebuild -resolvePackageDependencies` ; vérifier l'espace disque (plusieurs Go pour `build/`). |
+| Résolution SPM très lente ou interrompue | KSPlayer, FFmpegKit, LibTorrentSMP et OpenSSL-Package téléchargent des sources et des binaires volumineux. Relancer `xcodebuild -resolvePackageDependencies` ; vérifier l'espace disque (plusieurs Go pour `build/`). |
+| Crash au lancement `Library not loaded: @rpath/OpenSSL.framework/OpenSSL` | `LibTorrent.framework` référence `OpenSSL.framework`, fourni par OpenSSL-Package 3.6.5000. Vérifier que `OpenSSL.framework` est présent dans `Tachianime.app/Frameworks/` (il est embarqué par Xcode via la dépendance de la cible). |
 | `package requires a newer Swift tools version` ou erreur de compilation sur `glassEffect` / `tabBarMinimizeBehavior` | Le projet demande Xcode 26 ou plus récent (SDK iOS 26 et Swift 6.1+ pour GRDB 7.12). Sélectionner le Xcode stable le plus récent (`xcode-select -s /Applications/Xcode.app/Contents/Developer` ou l'équivalent versionné) ; en local, vérifier `xcodebuild -version` et `xcrun --sdk iphoneos --show-sdk-version`. |
 | Échec de signature dans SideStore / AltStore | L'IPA est volontairement non signé ; vérifier le compte Apple, l'espace disponible (au moins 3 identifiants d'app gratuits) et la connexion au serveur de jumelage / AltServer. |
 | Téléchargements en attente | Vérifier la connexion réseau ; si « Wi-Fi uniquement » est activé, se connecter à un réseau Wi-Fi. |
@@ -217,4 +219,5 @@ Tachianime est publié sous licence MIT (voir `LICENSE`). Plusieurs dépendances
 
 - `KSPlayer` 2.3.4 (kingslay/KSPlayer) est distribué sous **GPL v3** (une licence LGPL commerciale distincte existe auprès de l'auteur) ; `FFmpegKit` (kingslay/FFmpegKit), résolu par KSPlayer, publie son dépôt sous **GPL v3** et embarque FFmpeg/libass. La combinaison d'une application MIT avec ces composants GPL v3 impose de respecter la GPL v3 pour le binaire distribué.
 - `LibTorrentSMP` (XITRIX/LibTorrentSMP, produit `LibTorrentSPM`) ne déclare pas de fichier de licence dans son dépôt ; vérifier les conditions auprès de l'auteur avant diffusion.
+- `OpenSSL-Package` (krzyzanowskim/OpenSSL-Package, produit `OpenSSL`, OpenSSL 3.6.5) est distribué sous licence **Apache 2.0**.
 - GRDB.swift, Nuke, SwiftSoup, Kanna, ZIPFoundation, Alamofire, CryptoSwift, UIImageColors et KeychainAccess sont sous licence MIT ; SwiftProtobuf est sous licence Apache 2.0.
