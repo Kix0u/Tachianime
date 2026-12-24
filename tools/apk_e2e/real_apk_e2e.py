@@ -15,6 +15,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -25,23 +26,57 @@ DEFAULT_BINARY = "/tmp/tachianime-real-apk-smoke"
 ENGINE_SOURCES = [
     "tools/apk_e2e/real_apk_smoke.c",
     "TachianimeKit/Sources/CDalvikVM/DexParser.c",
-    "TachianimeKit/Sources/CDalvikVM/DalvikVM.c",
-    "TachianimeKit/Sources/CDalvikVM/DalvikInterpreter.c",
+    "TachianimeKit/Sources/CDalvikVM/DexToClass.c",
+    "TachianimeKit/Sources/CDalvikVM/NativeStubs.c",
+    "TachianimeKit/Sources/CDalvikVM/JvmBackend.c",
 ]
-ENGINE_INCLUDE = "TachianimeKit/Sources/CDalvikVM/include"
+ENGINE_INCLUDES = [
+    "TachianimeKit/Sources/CDalvikVM",
+    "TachianimeKit/Sources/CDalvikVM/include",
+    "Vendor/bjvm/bridge",
+]
+
+
+def bjvm_link_inputs(log):
+    """Builds the vendored JVM objects when needed and returns (objects, libs)."""
+    build_dir = os.environ.get("BJVM_BUILD_DIR") or os.path.join(tempfile.gettempdir(), "tachianime-bjvm-selftest")
+    obj_dir = os.path.join(build_dir, "obj")
+    objects = []
+    if os.path.isdir(obj_dir):
+        objects = sorted(
+            os.path.join(obj_dir, name)
+            for name in os.listdir(obj_dir)
+            if name.endswith(".o") and name not in ("run_bjvm_selftest.o", "bridge_probe.o")
+        )
+    if not objects:
+        log("building vendored bjvm objects via tools/bjvm_selftest/build_and_run.sh")
+        proc = run(["bash", "tools/bjvm_selftest/build_and_run.sh"], capture=True)
+        if proc.returncode != 0:
+            print(proc.stdout or "")
+            print(proc.stderr or "", file=sys.stderr)
+            return None, None
+        objects = sorted(
+            os.path.join(obj_dir, name)
+            for name in os.listdir(obj_dir)
+            if name.endswith(".o") and name not in ("run_bjvm_selftest.o", "bridge_probe.o")
+        )
+    zlib = os.path.join(build_dir, "zlib-1.3.1", "libz.a")
+    libs = [zlib] if os.path.isfile(zlib) else ["-lz"]
+    return objects, libs
 
 
 def log(message):
     print("[e2e] %s" % message, flush=True)
 
 
-def run(command, cwd=ROOT, capture=True):
+def run(command, cwd=ROOT, capture=True, env=None):
     return subprocess.run(
         command,
         cwd=cwd,
         stdout=subprocess.PIPE if capture else None,
         stderr=subprocess.PIPE if capture else None,
         text=True,
+        env=env,
     )
 
 
@@ -89,7 +124,14 @@ def main(argv=None):
 
     binary = os.path.abspath(args.binary)
     os.makedirs(os.path.dirname(binary) or "/tmp", exist_ok=True)
-    compile_command = [CC, "-std=c11", "-O2", "-Wall", "-Wextra", "-I", ENGINE_INCLUDE] + ENGINE_SOURCES + ["-lm", "-o", binary]
+    objects, libs = bjvm_link_inputs(log)
+    if objects is None:
+        log("FAILED: vendored bjvm objects could not be built")
+        return 1
+    compile_command = [CC, "-std=c11", "-O2", "-Wall", "-Wextra"]
+    for include in ENGINE_INCLUDES:
+        compile_command += ["-I", include]
+    compile_command += ENGINE_SOURCES + objects + libs + ["-lm", "-lpthread", "-o", binary]
     log("compiling smoke harness: %s" % " ".join([CC, "-std=c11", "-O2", "-Wall", "-Wextra"]))
     proc = run(compile_command, capture=True)
     if proc.returncode != 0:
@@ -111,7 +153,9 @@ def main(argv=None):
         shas = ", ".join(source.get("sha256") or [])
         version = source.get("version") or "unknown"
         log("running %s (version %s, dex %s)" % (label, version, shas))
-        proc = run([binary, label] + dex_files, capture=True)
+        harness_env = os.environ.copy()
+        harness_env["TACHIANIME_JVM_RUNTIME_DIR"] = os.path.join(ROOT, "Resources", "JvmRuntime")
+        proc = run([binary, label] + dex_files, capture=True, env=harness_env)
         for line in (proc.stdout or "").splitlines():
             print("  " + line, flush=True)
         if proc.returncode != 0 or args.verbose:

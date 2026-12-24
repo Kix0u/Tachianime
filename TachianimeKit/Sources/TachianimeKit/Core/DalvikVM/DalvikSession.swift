@@ -200,6 +200,9 @@ final class DalvikSession: @unchecked Sendable {
         installPlatformShims(registry: registry, host: host)
         installLanguageShims(registry: registry)
         installSourceShims(registry: registry, host: host)
+        let dexImages = extracted.dexFiles.map { $0.data }
+        let cachedJar = try DexToClassConverter.ensureCachedJar(extensionId: extensionId, dexFiles: dexImages)
+        vm.setCachedJar(cachedJar.path)
         for file in extracted.dexFiles {
             let inspect = try Self.loadInspectDEX(file.data)
             inspectDexes.append((inspect.dex, inspect.buffer))

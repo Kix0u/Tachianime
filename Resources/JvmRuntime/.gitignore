@@ -1,0 +1,4 @@
+# Downloaded by scripts/fetch_jvm_runtime.sh (reproducible from manifest.json)
+*.jar
+*.tmp
+.DS_Store

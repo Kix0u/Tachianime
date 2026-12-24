@@ -397,7 +397,7 @@ static int smoke_handler(void *vctx, dv_vm *vm, const char *class_desc,
      * hand back an instance of the matching descriptor so check-cast succeeds. */
     if (strcmp(class_desc, "Luy/kohesive/injekt/InjektKt;") == 0 && strcmp(method_name, "getInjekt") == 0) {
         out->kind = DV_KIND_OBJECT;
-        out->ref = dv_new_object(vm, "Luy/kohesive/injekt/api/InjektScope;");
+        out->ref = dv_new_object(vm, "Luy/kohesive/injekt/api/InjektFactory;");
         return 0;
     }
     if (strstr(class_desc, "kohesive/injekt/api/") != NULL &&

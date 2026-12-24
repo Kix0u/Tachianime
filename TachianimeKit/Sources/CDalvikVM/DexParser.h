@@ -44,69 +44,6 @@ struct dv_dex {
     uint8_t *class_data_ready;
 };
 
-/* ---------------- Heap objects ---------------- */
-
-enum {
-    DV_OBJ_STRING = 1,
-    DV_OBJ_ARRAY = 2,
-    DV_OBJ_INSTANCE = 3
-};
-
-typedef struct dv_field {
-    char *name;
-    dv_value value;
-    struct dv_field *next;
-} dv_field;
-
-typedef struct dv_obj {
-    int kind;
-    char *class_desc;
-    char *string;
-    int32_t array_kind;
-    uint32_t array_len;
-    dv_value *elements;
-    uint8_t *bytes;
-    dv_field *fields;
-} dv_obj;
-
-typedef struct dv_native_class {
-    char *desc;
-    dv_native_handler handler;
-    void *ctx;
-} dv_native_class;
-
-typedef struct dv_static_field {
-    char *key;
-    dv_value value;
-    struct dv_static_field *next;
-} dv_static_field;
-
-typedef struct dv_clinit_state {
-    char *desc;
-    int state; /* 0 pending, 1 running, 2 done */
-    struct dv_clinit_state *next;
-} dv_clinit_state;
-
-struct dv_vm {
-    dv_native_handler default_handler;
-    void *default_ctx;
-    dv_native_class *natives;
-    int native_count;
-    int native_cap;
-    dv_dex **dexes;
-    int dex_count;
-    int dex_cap;
-    dv_obj **heap;
-    uint32_t heap_count;
-    uint32_t heap_cap;
-    int has_exception;
-    uint32_t exception_ref;
-    char *exception_message;
-    dv_static_field *statics;
-    dv_clinit_state *clinits;
-    int call_depth;
-};
-
 /* ---------------- DEX helpers (DexParser.c) ---------------- */
 
 const char *dex_string(const dv_dex *dex, uint32_t idx);
@@ -146,34 +83,5 @@ int dex_parse_encoded_array(const dv_dex *dex, uint32_t offset,
                             uint32_t *out_count);
 int dex_parse_encoded_value(const dv_dex *dex, uint32_t offset, dv_encoded_value *out);
 uint32_t dex_class_static_values_off(const dv_dex *dex, int class_index);
-
-/* ---------------- VM helpers (DalvikVM.c) ---------------- */
-
-dv_obj *vm_heap_get(dv_vm *vm, uint32_t ref);
-int vm_raise_message(dv_vm *vm, const char *fmt, ...);
-int vm_raise_ref(dv_vm *vm, uint32_t ref);
-void vm_clear_exception(dv_vm *vm);
-int vm_find_native(dv_vm *vm, const char *desc, dv_native_handler *handler, void **ctx);
-int vm_native_dispatch(dv_vm *vm, const char *class_desc, const char *name,
-                       const char *sig, uint32_t receiver, const dv_value *args,
-                       int argc, dv_value *out);
-int vm_invoke_dispatch(dv_vm *vm, const char *start_class, const char *name,
-                       const char *sig, uint32_t receiver, const dv_value *args,
-                       int argc, dv_value *out);
-int vm_ensure_class_init(dv_vm *vm, const char *class_desc);
-uint32_t vm_alloc_array(dv_vm *vm, const char *class_desc, int32_t kind, uint32_t length);
-const char *vm_find_class_desc(dv_vm *vm, const char *desc, dv_dex **out_dex, int *out_index);
-int vm_is_assignable(dv_vm *vm, const char *source, const char *target);
-int vm_static_get(dv_vm *vm, const char *class_desc, const char *name,
-                  const char *type_desc, dv_value *out);
-int vm_static_set(dv_vm *vm, const char *class_desc, const char *name,
-                  const char *type_desc, dv_value value);
-int vm_execute_method(dv_vm *vm, dv_dex *dex, const char *declaring_class,
-                      uint32_t method_idx, uint32_t access_flags, uint32_t code_off,
-                      uint32_t receiver, const dv_value *args, int argc, dv_value *out);
-uint32_t vm_new_string_object(dv_vm *vm, const char *utf8);
-int vm_obj_field_get(dv_vm *vm, uint32_t ref, const char *name, dv_value *out);
-int vm_obj_field_set(dv_vm *vm, uint32_t ref, const char *name, dv_value value);
-int vm_kind_for_type_desc(const char *type_desc);
 
 #endif /* DALVIK_INTERNAL_H */

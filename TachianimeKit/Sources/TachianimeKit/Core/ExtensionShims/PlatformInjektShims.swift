@@ -117,12 +117,12 @@ private func handleInjektCall(
     if method == "<sget>" {
         let field = signature.split(separator: ":").first.map(String.init) ?? ""
         if classDesc == platformInjektKtClass || field == "INSTANCE" || field.lowercased().contains("injekt") {
-            return .object(vm.newObject(platformInjektScopeClass))
+            return .object(vm.newObject(platformInjektFactoryClass))
         }
         throw DalvikError.methodNotFound("\(classDesc)-><sget>(\(signature))")
     }
     if classDesc == platformInjektKtClass || method == "getInjekt" {
-        return .object(vm.newObject(platformInjektScopeClass))
+        return .object(vm.newObject(platformInjektFactoryClass))
     }
     if classDesc == platformInjektFullTypeReferenceClass || classDesc == platformInjektTypeReferenceClass || method == "getType" {
         let ref = vm.newObject("Ljava/lang/reflect/Type;")

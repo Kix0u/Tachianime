@@ -1,0 +1,98 @@
+{
+  "schema": "tachianime.jvm-runtime/1",
+  "runtime": "bjvm (anematode/b-jvm)",
+  "generated_by": "scripts/fetch_jvm_runtime.sh",
+  "notes": "All artifacts are pinned by URL and SHA-256. The downloaded jars are not committed; run the script before building the iOS app.",
+  "artifacts": [
+    {
+      "filename": "kotlin-stdlib-2.5.0.jar",
+      "group": "org.jetbrains.kotlin",
+      "artifact": "kotlin-stdlib",
+      "version": "2.5.0",
+      "url": "https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.5.0/kotlin-stdlib-2.5.0.jar",
+      "sha256": "6163cdd7e635d01bf9f0329f9b4e7f67bb46454497c235e82d129fee470183a7",
+      "size": 1906666,
+      "purpose": "Official Kotlin standard library (JVM)"
+    },
+    {
+      "filename": "kotlin-stdlib-jdk8-2.5.0.jar",
+      "group": "org.jetbrains.kotlin",
+      "artifact": "kotlin-stdlib-jdk8",
+      "version": "2.5.0",
+      "url": "https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk8/2.5.0/kotlin-stdlib-jdk8-2.5.0.jar",
+      "sha256": "5888f9397d15cae80fb7b94cc7486c434a76b73beae7629b383b1cd0d1f1a30d",
+      "size": 944,
+      "purpose": "Kotlin JDK 8 compatibility artifact (empty stub since Kotlin 1.8)"
+    },
+    {
+      "filename": "kotlinx-serialization-core-1.13.0.jar",
+      "group": "org.jetbrains.kotlinx",
+      "artifact": "kotlinx-serialization-core",
+      "version": "1.13.0",
+      "url": "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-serialization-core/1.13.0/kotlinx-serialization-core-1.13.0.jar",
+      "sha256": "e4d4b24318e2dd6d6fff8bf2a92e93270237438d6ca97d13542cc1bfd1eb7a34",
+      "size": 56441,
+      "purpose": "Kotlinx serialization core (Kotlin multiplatform metadata)"
+    },
+    {
+      "filename": "kotlinx-serialization-core-jvm-1.13.0.jar",
+      "group": "org.jetbrains.kotlinx",
+      "artifact": "kotlinx-serialization-core-jvm",
+      "version": "1.13.0",
+      "url": "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-serialization-core-jvm/1.13.0/kotlinx-serialization-core-jvm-1.13.0.jar",
+      "sha256": "db2eb98f585a408970ce726af9dfbaccbdfe5df498ccd9dba9918d208974302d",
+      "size": 416403,
+      "purpose": "Kotlinx serialization core (JVM classes)"
+    },
+    {
+      "filename": "kotlinx-serialization-json-1.13.0.jar",
+      "group": "org.jetbrains.kotlinx",
+      "artifact": "kotlinx-serialization-json",
+      "version": "1.13.0",
+      "url": "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-serialization-json/1.13.0/kotlinx-serialization-json-1.13.0.jar",
+      "sha256": "b40a0d893bb5bbaebbc57f20266cd74951fce088b8ad21c1e819b41973119a7d",
+      "size": 49696,
+      "purpose": "Kotlinx serialization JSON (Kotlin multiplatform metadata)"
+    },
+    {
+      "filename": "kotlinx-serialization-json-jvm-1.13.0.jar",
+      "group": "org.jetbrains.kotlinx",
+      "artifact": "kotlinx-serialization-json-jvm",
+      "version": "1.13.0",
+      "url": "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-serialization-json-jvm/1.13.0/kotlinx-serialization-json-jvm-1.13.0.jar",
+      "sha256": "389b0dd9b4b952db889c160a2478b1cbe54680804f5315756108389dbe9df251",
+      "size": 300818,
+      "purpose": "Kotlinx serialization JSON (JVM classes)"
+    },
+    {
+      "filename": "kotlinx-coroutines-core-1.11.0.jar",
+      "group": "org.jetbrains.kotlinx",
+      "artifact": "kotlinx-coroutines-core",
+      "version": "1.11.0",
+      "url": "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core/1.11.0/kotlinx-coroutines-core-1.11.0.jar",
+      "sha256": "04e7737fb15cf5f3aed83a91141a5303a0b2acd886f5bbc35cdbe791ad63dfee",
+      "size": 145895,
+      "purpose": "Kotlinx coroutines core (Kotlin multiplatform metadata)"
+    },
+    {
+      "filename": "kotlinx-coroutines-core-jvm-1.11.0.jar",
+      "group": "org.jetbrains.kotlinx",
+      "artifact": "kotlinx-coroutines-core-jvm",
+      "version": "1.11.0",
+      "url": "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.11.0/kotlinx-coroutines-core-jvm-1.11.0.jar",
+      "sha256": "d1d75aa01dffbb4d1c520e67e4c4e7f5f6174718e7cb4632412503f2f0e604fa",
+      "size": 1577052,
+      "purpose": "Kotlinx coroutines core (JVM classes)"
+    },
+    {
+      "filename": "jdk23.jar",
+      "group": "anematode/b-jvm",
+      "artifact": "test/jdk23.jar",
+      "version": "3fd56c74656602eb32efefca46f51f074bef6bca",
+      "url": "https://raw.githubusercontent.com/anematode/b-jvm/3fd56c74656602eb32efefca46f51f074bef6bca/test/jdk23.jar",
+      "sha256": "1c6d9ec10634f3fd23019ab8d63f6e197cd0cc1fdccc5b2fb216faf6ff1424c8",
+      "size": 25761120,
+      "purpose": "Bootstrap runtime classes (java.base) for the embedded bjvm VM"
+    }
+  ]
+}

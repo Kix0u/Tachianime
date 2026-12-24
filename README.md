@@ -3,7 +3,7 @@
 **Tachianime** est une application native iOS de streaming et de gestion d'animés, écrite en Swift et SwiftUI. Tout fonctionne sur l'iPhone ou l'iPad : il n'y a aucun compte à créer, aucun serveur intermédiaire et aucun ordinateur à laisser allumé. Les sources de contenu sont des extensions exécutées localement : des archives APK dont le bytecode Dalvik (`.dex`) est interprété sur l'appareil par un moteur C11/Swift intégré couplé à des shims natifs iOS. Aucun moteur JavaScript n'est embarqué. Les données personnelles restent dans une base SQLite sur l'appareil.
 
 - Cible : **iOS 17.0 et plus**, jusqu'à iOS 26 (effets Liquid Glass natifs avec repli sur les matériaux translucides classiques).
-- Langages : Swift 6 (mode linguistique Swift 5) et SwiftUI pour l'application, C11 pour l'interpréteur Dalvik ; UIKit uniquement pour le lecteur vidéo et les ponts WebView.
+- Langages : Swift 6 (mode linguistique Swift 5) et SwiftUI pour l'application, C11 pour le traducteur DEX → JVM et le pont d'API, C (bjvm) pour la machine virtuelle JVM embarquée ; UIKit uniquement pour le lecteur vidéo et les ponts WebView.
 - Projet : [github.com/Kix0u/Tachianime](https://github.com/Kix0u/Tachianime) — licence MIT.
 
 ---
@@ -22,7 +22,7 @@
 ### Extensions, découverte et feed
 
 - **Démarrage vierge** : aucun dépôt pré-enregistré ni extension de démonstration. Vous ajoutez librement vos propres URLs de dépôts `index.min.json` (format tableau ou objet), avec cache SQLite hors ligne, installation, mise à jour et désinstallation en un geste.
-- **Moteur Dalvik embarqué (C11)** : lecture ZIP de l'APK (ZIPFoundation) et extraction des `classes.dex` / `classesN.dex`, des traductions `assets/i18n/*.properties` et de l'icône ; analyse binaire du format DEX (en-tête 035–039, chaînes MUTF-8, types, prototypes, champs, méthodes, classes, `encoded_array`, `code_item`, ULEB128/SLEB128, contrôle strict des bornes), interpréteur d'opcodes avec registres virtuels, exceptions `try`/`catch`, tables de saut, champs statiques, dispatch virtuel / interface / statique et réflexion sur les classes de source.
+- **Moteur d'extensions APK/DEX (traduction DEX → JVM + bjvm)** : lecture ZIP de l'APK (ZIPFoundation) et extraction des `classes.dex` / `classesN.dex`, des traductions `assets/i18n/*.properties` et de l'icône ; analyse binaire du format DEX (en-tête 035–039, chaînes MUTF-8, types, prototypes, champs, méthodes, classes, `encoded_array`, `code_item`, contrôle strict des bornes) ; traduction une seule fois à l'installation en classes JVM standard (`.class`) regroupées dans un JAR mis en cache dans le dossier de l'extension ; exécution par la VM **bjvm** en C pur (interpréteur, sans JIT ni pages exécutables) avec les JAR officiels `kotlin-stdlib` et `kotlinx` ; stubs natifs générés pour les classes Android/JVM externes et routés vers les shims Swift ; résolution des méthodes, exceptions, champs et réflexion sur les classes de source.
 - **Shims natifs iOS** : `okhttp3` (URLSession, en-têtes, redirections, intercepteurs, cookies partagés), `org.jsoup` (SwiftSoup + Kanna), `android.webkit.WebView` (WKWebView headless puis feuille interactive), `android.content.SharedPreferences` et `androidx.preference` (formulaires SwiftUI générés), cryptographie (CryptoSwift / CryptoKit : AES, RC4, HMAC, hachages), `okio.ByteString` / `okio.Buffer`, JSON (`org.json`, Gson, `kotlinx.serialization`), `lib-i18n`, `lib-dataimage`, `rx.Observable` / coroutines Kotlin, bibliothèques Kotlin / Java et classes de source.
 - **Cloudflare et défis navigateur** : le shim WebView tente d'abord une résolution silencieuse en arrière-plan (WKWebView headless avec le même User-Agent que le client réseau), puis bascule automatiquement vers une feuille modale WKWebView interactive (barre d'adresse, rafraîchir, « Terminé ») si un CAPTCHA ou un défi persiste. Les cookies (`cf_clearance`) et le User-Agent sont synchronisés avec `HTTPCookieStorage` et le client réseau. Le bouton WebView reste accessible manuellement.
 - **Préférences d'extension** : formulaire SwiftUI dynamique (sections, interrupteurs, listes, multi-sélection, texte, mot de passe) construit depuis l'écran de préférences natif de l'extension ; valeurs stockées dans un `UserDefaults` isolé par paquet (`app.tachianime.extension.<pkgName>`) avec miroir SQLite.
@@ -62,11 +62,11 @@
 
 ## Architecture
 
-Le code applicatif vit dans un unique module Swift Package, `TachianimeKit`, accompagné d'une cible C11 interne `CDalvikVM`. La cible Xcode générée par XcodeGen n'est qu'une coquille de quelques lignes qui héberge `TachianimeRootView` et un bridging header C ↔ Swift.
+Le code applicatif vit dans un unique module Swift Package, `TachianimeKit`, accompagné d'une cible C11 interne `CDalvikVM`. La cible Xcode générée par XcodeGen héberge `TachianimeRootView`, le bridging header C ↔ Swift, la bibliothèque statique `BjvmEngine` (sources C de `Vendor/bjvm` : interpréteur JVM pur, sans JIT) et le dossier de ressources `Resources/JvmRuntime` (JAR `jdk23.jar`, Kotlin et Kotlinx officiels).
 
 ```
 TachianimeKit/Sources/
-├── CDalvikVM/            Moteur C11 : parseur DEX, VM Dalvik, interpréteur (API publique CDalvikVM.h)
+├── CDalvikVM/            C11 : parseur DEX, traducteur DEX→.class, stubs natifs, pont d'API vers bjvm (CDalvikVM.h)
 └── TachianimeKit/
     ├── App/             TachianimeRootView, RootTabView (5 onglets)
     ├── Core/
@@ -99,13 +99,14 @@ Tachianime exécute directement les archives APK des dépôts `index.min.json` :
 ```
 URL de dépôt → index.min.json (cache SQLite + repli hors ligne)
   → téléchargement APK → extraction ZIP des classes.dex / classesN.dex, i18n et icône
-  → analyse DEX → VM Dalvik C11 → shims natifs iOS
+  → analyse DEX → traduction DEX→.class (cache JAR) → VM JVM bjvm (runtime Kotlin officiel) → stubs natifs → shims iOS
   → sources, filtres, préférences → épisodes et flux vidéo → lecteur (KSPlayer, repli AVPlayer) avec en-têtes HTTP
 ```
 
 **Moteur Dalvik (APK/DEX)**
 
-- L'archive APK est lue avec ZIPFoundation ; les fichiers `classes.dex` et `classesN.dex` (multi-dex) sont extraits et chargés dans la VM C11 (`TachianimeKit/Sources/CDalvikVM`). Les traductions `assets/i18n/*.properties` et l'icône de l'extension sont lus dans la même archive.
+- L'archive APK est lue avec ZIPFoundation ; les fichiers `classes.dex` et `classesN.dex` (multi-dex) sont extraits. Les traductions `assets/i18n/*.properties` et l'icône de l'extension sont lus dans la même archive.
+- À l'installation (validation), `DexToClass` traduit chaque DEX en classes JVM standard et écrit un JAR en cache dans le dossier de l'extension ; les ouvertures suivantes réutilisent ce JAR sans retraduire. Le backend C (`JvmBackend`) démarre la VM bjvm avec `jdk23.jar`, les JAR Kotlin/Kotlinx officiels et ce JAR, génère les stubs des classes externes (`NativeStubs`) et enregistre les méthodes natives vers les shims Swift.
 - La VM découvre la fabrique de sources (`createSources`) ou la classe concrète dérivant de la classe de base des sources, indexe les méthodes et signatures DEX, puis exécute les hooks de catalogue : populaires, derniers ajouts, recherche, fiche, liste des épisodes, liste des vidéos, filtres et écran de préférences.
 - Le calcul de l'identifiant de source (MD5 tronqué, bit de signe neutralisé) et les méthodes de haut niveau (`getPopularAnime`, `getLatestUpdates`, `getSearchAnime`, `getAnimeDetails`, `getEpisodeList`, `getVideoList`, `getUrlWithoutDomain`, `getVersionId`) sont exposés par l'hôte de source.
 - Chaque extension possède sa propre session et sa propre file série : la VM n'est jamais partagée entre threads et les appels réseau ou WebView ne bloquent jamais le thread principal.
@@ -141,8 +142,9 @@ Limites assumées du moteur Dalvik : pas de ramasse-miettes (les objets vivent j
 | [Alamofire](https://github.com/Alamofire/Alamofire) | Client HTTP (dépôts, services). | MIT |
 | [CryptoSwift](https://github.com/krzyzanowskim/CryptoSwift) | Primitives cryptographiques des shims (AES, HMAC, hachages). | MIT |
 | [SwiftProtobuf](https://github.com/apple/swift-protobuf), [UIImageColors](https://github.com/jathu/UIImageColors), [KeychainAccess](https://github.com/kishikawakatsumi/KeychainAccess) | Protobuf, palette d'image, trousseau des trackers. | MIT |
+| [bjvm](https://github.com/anematode/b-jvm) (`Vendor/bjvm`, commit `3fd56c74`) | Interpréteur JVM C pur (sans JIT) exécutant les classes traduites depuis les DEX. | MIT |
 
-Le moteur Dalvik (`TachianimeKit/Sources/CDalvikVM`) est une bibliothèque C11 interne sans dépendance externe. Outils de build : XcodeGen, Xcode, GitHub Actions.
+Le moteur d'extensions combine `TachianimeKit/Sources/CDalvikVM` (C11 interne : parseur DEX, traduction DEX→`.class`, stubs natifs, pont `dv_*`) et `Vendor/bjvm` (VM JVM C open-source, licence MIT, interpréteur pur sans JIT ni pages WX). Les JAR officiels `jdk23.jar`, `kotlin-stdlib`, `kotlin-stdlib-jdk8`, `kotlinx-serialization` et `kotlinx-coroutines` sont téléchargés par `scripts/fetch_jvm_runtime.sh` dans `Resources/JvmRuntime` puis copiés dans le bundle. Outils de build : XcodeGen, Xcode, GitHub Actions.
 
 ---
 
@@ -173,19 +175,16 @@ cp -R build/Build/Products/Release-iphoneos/Tachianime.app Payload/
 zip -qry Tachianime-unsigned.ipa Payload
 ```
 
-Le projet généré inclut automatiquement la cible C11 `CDalvikVM` (via `TachianimeKit/Package.swift`) et le bridging header `Tachianime/Tachianime-Bridging-Header.h` (via `project.yml`). Les auto-tests du moteur Dalvik peuvent être lancés seuls, sans Xcode :
+Le projet généré inclut la cible C11 `CDalvikVM` (via `TachianimeKit/Package.swift`), la bibliothèque statique `BjvmEngine` et les ressources `Resources/JvmRuntime` (via `project.yml`), ainsi que le bridging header `Tachianime/Tachianime-Bridging-Header.h`. Les JAR du runtime se téléchargent avec `bash scripts/fetch_jvm_runtime.sh` (réseau requis une fois, artefacts gitignorés). Les auto-tests du moteur peuvent être lancés seuls, sans Xcode :
 
 ```bash
-python3 tools/dalvik_selftest/make_fixture.py /tmp/tachianime-dex-fixture.dex
-cc -std=c11 -O2 -Wall -Wextra -I TachianimeKit/Sources/CDalvikVM/include \
-  tools/dalvik_selftest/selftest.c \
-  TachianimeKit/Sources/CDalvikVM/DexParser.c \
-  TachianimeKit/Sources/CDalvikVM/DalvikVM.c \
-  TachianimeKit/Sources/CDalvikVM/DalvikInterpreter.c \
-  -lm -o /tmp/tachianime-dalvik-selftest
-/tmp/tachianime-dalvik-selftest /tmp/tachianime-dex-fixture.dex
+bash scripts/fetch_jvm_runtime.sh
+bash tools/bjvm_selftest/build_and_run.sh
+bash tools/dex_to_class_selftest/run_selftest.sh
+bash tools/jvm_backend_selftest/run_selftest.sh
 
-cc -std=c11 -O2 -Wall -Wextra \
+python3 tools/dalvik_selftest/make_fixture.py /tmp/tachianime-dex-fixture.dex
+cc -std=c11 -O2 -Wall -Wextra -Werror \
   -I TachianimeKit/Sources/CDalvikVM/include \
   -I TachianimeKit/Sources/CDalvikVM \
   tools/dalvik_selftest/parser_selftest.c \
@@ -194,7 +193,7 @@ cc -std=c11 -O2 -Wall -Wextra \
 /tmp/tachianime-dex-parser-selftest /tmp/tachianime-dex-fixture.dex
 ```
 
-Le workflow GitHub Actions [`.github/workflows/build-ios.yml`](.github/workflows/build-ios.yml) exécute ces auto-tests C11, puis compile l'application sur `macos-15` à chaque `push` sur `main`, à chaque `pull_request` et sur demande (`workflow_dispatch`). Il publie l'artefact **`Tachianime-unsigned-ipa`** contenant **`Tachianime-unsigned.ipa`**, prêt à être installé avec SideStore ou AltStore. Les commandes détaillées, le téléchargement de l'artefact et les étapes d'installation sont dans [docs/BUILD.md](docs/BUILD.md).
+Le workflow GitHub Actions [`.github/workflows/build-ios.yml`](.github/workflows/build-ios.yml) télécharge le runtime, exécute ces auto-tests (bjvm, traducteur DEX→classes, backend JVM, parseur DEX) et le test de fumée sur extensions réelles, puis compile l'application sur `macos-15` à chaque `push` sur `main`, à chaque `pull_request` et sur demande (`workflow_dispatch`). Il publie l'artefact **`Tachianime-unsigned-ipa`** contenant **`Tachianime-unsigned.ipa`**, prêt à être installé avec SideStore ou AltStore. Les commandes détaillées, le téléchargement de l'artefact et les étapes d'installation sont dans [docs/BUILD.md](docs/BUILD.md).
 
 ---
 
@@ -246,15 +245,21 @@ Une fois connecté, liez un animé à un tracker depuis sa fiche (**Suivi**), pu
 ├── TachianimeKit/               Swift Package : code Swift et cible C11
 │   ├── Package.swift
 │   └── Sources/
-│       ├── CDalvikVM/           Moteur Dalvik C11 (DexParser, DalvikVM, DalvikInterpreter, include/CDalvikVM.h)
+│       ├── CDalvikVM/           C11 : DexParser, DexToClass, NativeStubs, JvmBackend, include/CDalvikVM.h
 │       └── TachianimeKit/       App, Core (DalvikVM, ExtensionShims, Extensions…), Features
+├── Vendor/bjvm/                 VM JVM C open-source (interpréteur pur, sans JIT) + pont tjvm_bridge
+├── Resources/JvmRuntime/        JAR runtime officiels (jdk23.jar, Kotlin, Kotlinx), téléchargés au build
+├── scripts/fetch_jvm_runtime.sh Téléchargement vérifié (SHA-256) des JAR runtime
 ├── docs/
-│   ├── ARCHITECTURE.md          Modules, flux, base de données, moteur Dalvik, lecteur, services
+│   ├── ARCHITECTURE.md          Modules, flux, base de données, moteur d'extensions, lecteur, services
 │   ├── BUILD.md                 Compilation locale, auto-tests C11, CI, installation
 │   ├── CONTRACTS.md             Contrats internes de conception (référence historique)
 │   └── EXTENSIONS.md            Guide des extensions APK/DEX, dépôts, filtres et préférences
 ├── tools/
-│   ├── dalvik_selftest/         Fixture DEX et auto-tests C11 (moteur + parseur, ASan/UBSan compatibles)
+│   ├── bjvm_selftest/           Compilation bjvm + exécution de classes Java/Kotlin réelles
+│   ├── dex_to_class_selftest/   Traduction DEX→classes/JAR et exécution sur bjvm
+│   ├── jvm_backend_selftest/    Auto-test complet du backend dv_* sur bjvm + shims natifs
+│   ├── dalvik_selftest/         Fixture DEX et auto-tests C11 (parseur, backend)
 │   └── validate_repo.py         Vérifications statiques du dépôt
 ├── project.yml                  Définition XcodeGen
 ├── .github/workflows/build-ios.yml

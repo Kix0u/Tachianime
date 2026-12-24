@@ -19,25 +19,37 @@ jobs:
     name: Build unsigned IPA
     runs-on: macos-15
     timeout-minutes: 45
+    env:
+      BJVM_BUILD_DIR: /tmp/tachianime-bjvm-selftest
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Verify C11 Dalvik engine
+      - name: Fetch embedded JVM runtime
         run: |
           set -euo pipefail
-          python3 tools/dalvik_selftest/make_fixture.py /tmp/tachianime-dex-fixture.dex
-          cc -std=c11 -O2 -Wall -Wextra -Werror -I TachianimeKit/Sources/CDalvikVM/include \
-            tools/dalvik_selftest/selftest.c \
-            TachianimeKit/Sources/CDalvikVM/DexParser.c \
-            TachianimeKit/Sources/CDalvikVM/DalvikVM.c \
-            TachianimeKit/Sources/CDalvikVM/DalvikInterpreter.c \
-            -lm -o /tmp/tachianime-dalvik-selftest
-          /tmp/tachianime-dalvik-selftest /tmp/tachianime-dex-fixture.dex
+          bash scripts/fetch_jvm_runtime.sh
+          bash scripts/fetch_jvm_runtime.sh --verify-only
+
+      - name: Verify bjvm interpreter engine
+        run: |
+          set -euo pipefail
+          bash tools/bjvm_selftest/build_and_run.sh
+
+      - name: Verify DEX to class translator
+        run: |
+          set -euo pipefail
+          bash tools/dex_to_class_selftest/run_selftest.sh
+
+      - name: Verify JVM backend engine
+        run: |
+          set -euo pipefail
+          bash tools/jvm_backend_selftest/run_selftest.sh
 
       - name: Verify DEX parser self-test
         run: |
           set -euo pipefail
+          python3 tools/dalvik_selftest/make_fixture.py /tmp/tachianime-dex-fixture.dex
           cc -std=c11 -O2 -Wall -Wextra -Werror \
             -I TachianimeKit/Sources/CDalvikVM/include \
             -I TachianimeKit/Sources/CDalvikVM \
@@ -224,6 +236,9 @@ jobs:
           test -d "$APP_PATH"
           test -x "$APP_PATH/Tachianime"
           test -f "$APP_PATH/Info.plist"
+          test -f "$APP_PATH/JvmRuntime/jdk23.jar"
+          ls "$APP_PATH/JvmRuntime" | grep -q '^kotlin-stdlib-.*\.jar$'
+          ls "$APP_PATH/JvmRuntime" | grep -q '^kotlinx-serialization-json-jvm-.*\.jar$'
           test -d "$APP_PATH/Frameworks/LibTorrent.framework"
           test -f "$APP_PATH/Frameworks/LibTorrent.framework/LibTorrent"
           test -f "$APP_PATH/Frameworks/OpenSSL.framework/OpenSSL"

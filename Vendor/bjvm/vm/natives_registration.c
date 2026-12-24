@@ -1,0 +1,581 @@
+#include <bjvm.h>
+
+extern native_t NATIVE_INFO_Console_istty_0;
+extern native_t NATIVE_INFO_Console_encoding_0;
+extern native_t NATIVE_INFO_FileDescriptor_initIDs_0;
+extern native_t NATIVE_INFO_FileDescriptor_set_0;
+extern native_t NATIVE_INFO_FileDescriptor_getHandle_0;
+extern native_t NATIVE_INFO_FileDescriptor_getAppend_0;
+extern native_t NATIVE_INFO_FileDescriptor_close0_0;
+extern native_t NATIVE_INFO_FileInputStream_initIDs_0;
+extern native_t NATIVE_INFO_FileInputStream_open0_0;
+extern native_t NATIVE_INFO_FileInputStream_read0_0;
+extern native_t NATIVE_INFO_FileInputStream_readBytes_0;
+extern native_t NATIVE_INFO_FileInputStream_close0_0;
+extern native_t NATIVE_INFO_FileInputStream_available0_0;
+extern native_t NATIVE_INFO_FileOutputStream_initIDs_0;
+extern native_t NATIVE_INFO_FileOutputStream_writeBytes_0;
+extern native_t NATIVE_INFO_FileOutputStream_close0_0;
+extern native_t NATIVE_INFO_ObjectStreamClass_initNative_0;
+extern native_t NATIVE_INFO_RandomAccessFile_initIDs_0;
+extern native_t NATIVE_INFO_RandomAccessFile_open0_0;
+extern native_t NATIVE_INFO_RandomAccessFile_read0_0;
+extern native_t NATIVE_INFO_RandomAccessFile_seek0_0;
+extern native_t NATIVE_INFO_RandomAccessFile_getFilePointer_0;
+extern native_t NATIVE_INFO_RandomAccessFile_close0_0;
+extern native_t NATIVE_INFO_RandomAccessFile_length0_0;
+extern native_t NATIVE_INFO_RandomAccessFile_readBytes0_0;
+extern native_t NATIVE_INFO_UnixFileSystem_initIDs_0;
+extern native_t NATIVE_INFO_UnixFileSystem_checkAccess0_0;
+extern native_t NATIVE_INFO_UnixFileSystem_getBooleanAttributes0_0;
+extern native_t NATIVE_INFO_UnixFileSystem_canonicalize0_0;
+extern native_t NATIVE_INFO_UnixFileSystem_getLastModifiedTime_0;
+extern native_t NATIVE_INFO_Class_registerNatives_0;
+extern native_t NATIVE_INFO_Class_getPrimitiveClass_0;
+extern native_t NATIVE_INFO_Class_getEnclosingMethod0_0;
+extern native_t NATIVE_INFO_Class_getDeclaringClass0_0;
+extern native_t NATIVE_INFO_Class_getComponentType_0;
+extern native_t NATIVE_INFO_Class_getModifiers_0;
+extern native_t NATIVE_INFO_Class_getSuperclass_0;
+extern native_t NATIVE_INFO_Class_getClassLoader_0;
+extern native_t NATIVE_INFO_Class_getPermittedSubclasses0_0;
+extern native_t NATIVE_INFO_Class_initClassName_0;
+extern native_t NATIVE_INFO_Class_forName0_0;
+extern native_t NATIVE_INFO_Class_desiredAssertionStatus0_0;
+extern native_t NATIVE_INFO_Class_getDeclaredFields0_0;
+extern native_t NATIVE_INFO_Class_getDeclaredConstructors0_0;
+extern native_t NATIVE_INFO_Class_getDeclaredMethods0_0;
+extern native_t NATIVE_INFO_Class_getDeclaredClasses0_0;
+extern native_t NATIVE_INFO_Class_isPrimitive_0;
+extern native_t NATIVE_INFO_Class_isInterface_0;
+extern native_t NATIVE_INFO_Class_isAssignableFrom_0;
+extern native_t NATIVE_INFO_Class_isInstance_0;
+extern native_t NATIVE_INFO_Class_isArray_0;
+extern native_t NATIVE_INFO_Class_isHidden_0;
+extern native_t NATIVE_INFO_Class_getNestHost0_0;
+extern native_t NATIVE_INFO_Class_getConstantPool_0;
+extern native_t NATIVE_INFO_Class_getRawAnnotations_0;
+extern native_t NATIVE_INFO_Class_getRawTypeAnnotations_0;
+extern native_t NATIVE_INFO_Class_getInterfaces0_0;
+extern native_t NATIVE_INFO_Class_getGenericSignature0_0;
+extern native_t NATIVE_INFO_Class_getProtectionDomain0_0;
+extern native_t NATIVE_INFO_ClassLoader_registerNatives_0;
+extern native_t NATIVE_INFO_ClassLoader_findLoadedClass0_0;
+extern native_t NATIVE_INFO_ClassLoader_findBootstrapClass_0;
+extern native_t NATIVE_INFO_ClassLoader_findBuiltinLib_0;
+extern native_t NATIVE_INFO_ClassLoader_defineClass2_0;
+extern native_t NATIVE_INFO_ClassLoader_defineClass1_0;
+extern native_t NATIVE_INFO_ClassLoader_defineClass0_0;
+extern native_t NATIVE_INFO_Double_doubleToRawLongBits_0;
+extern native_t NATIVE_INFO_Double_longBitsToDouble_0;
+extern native_t NATIVE_INFO_Float_floatToRawIntBits_0;
+extern native_t NATIVE_INFO_Float_intBitsToFloat_0;
+extern native_t NATIVE_INFO_Module_defineModule0_0;
+extern native_t NATIVE_INFO_Module_addReads0_0;
+extern native_t NATIVE_INFO_Module_addExportsToAll0_0;
+extern native_t NATIVE_INFO_Module_addExports0_0;
+extern native_t NATIVE_INFO_NullPointerException_getExtendedNPEMessage_0;
+extern native_t NATIVE_INFO_Object_hashCode_0;
+extern native_t NATIVE_INFO_Object_clone_0;
+extern native_t NATIVE_INFO_Object_getClass_0;
+extern native_t NATIVE_INFO_Object_notifyAll_0;
+extern native_t NATIVE_INFO_Object_notify_0;
+extern native_t NATIVE_INFO_Object_wait0_0;
+extern native_t NATIVE_INFO_ProcessEnvironment_environ_0;
+extern native_t NATIVE_INFO_ProcessImpl_init_0;
+extern native_t NATIVE_INFO_ProcessImpl_forkAndExec_0;
+extern native_t NATIVE_INFO_ProcessHandleImpl_initNative_0;
+extern native_t NATIVE_INFO_ProcessHandleImpl_getCurrentPid0_0;
+extern native_t NATIVE_INFO_ProcessHandleImpl_isAlive0_0;
+extern native_t NATIVE_INFO_ProcessHandleImpl_destroy0_0;
+extern native_t NATIVE_INFO_ProcessHandleImpl_waitForProcessExit0_0;
+extern native_t NATIVE_INFO_Runtime_availableProcessors_0;
+extern native_t NATIVE_INFO_Runtime_maxMemory_0;
+extern native_t NATIVE_INFO_Runtime_gc_0;
+extern native_t NATIVE_INFO_Shutdown_beforeHalt_0;
+extern native_t NATIVE_INFO_Shutdown_halt0_0;
+extern native_t NATIVE_INFO_String_intern_0;
+extern native_t NATIVE_INFO_StringUTF16_isBigEndian_0;
+extern native_t NATIVE_INFO_System_mapLibraryName_0;
+extern native_t NATIVE_INFO_System_arraycopy_0;
+extern native_t NATIVE_INFO_System_registerNatives_0;
+extern native_t NATIVE_INFO_System_setOut0_0;
+extern native_t NATIVE_INFO_System_setIn0_0;
+extern native_t NATIVE_INFO_System_setErr0_0;
+extern native_t NATIVE_INFO_System_identityHashCode_0;
+extern native_t NATIVE_INFO_System_currentTimeMillis_0;
+extern native_t NATIVE_INFO_System_nanoTime_0;
+extern native_t NATIVE_INFO_Thread_registerNatives_0;
+extern native_t NATIVE_INFO_Thread_currentThread_0;
+extern native_t NATIVE_INFO_Thread_setPriority0_0;
+extern native_t NATIVE_INFO_Thread_holdsLock_0;
+extern native_t NATIVE_INFO_Thread_start0_0;
+extern native_t NATIVE_INFO_Thread_ensureMaterializedForStackWalk_0;
+extern native_t NATIVE_INFO_Thread_getNextThreadIdOffset_0;
+extern native_t NATIVE_INFO_Thread_currentCarrierThread_0;
+extern native_t NATIVE_INFO_Thread_interrupt0_0;
+extern native_t NATIVE_INFO_Thread_sleepNanos0_0;
+extern native_t NATIVE_INFO_Thread_clearInterruptEvent_0;
+extern native_t NATIVE_INFO_Thread_setNativeName_0;
+extern native_t NATIVE_INFO_Thread_yield0_0;
+extern native_t NATIVE_INFO_Throwable_fillInStackTrace_0;
+extern native_t NATIVE_INFO_Throwable_getStackTraceDepth_0;
+extern native_t NATIVE_INFO_Throwable_getStackTraceElement_0;
+extern native_t NATIVE_INFO_StackTraceElement_initStackTraceElements_0;
+extern native_t NATIVE_INFO_MethodHandle_linkToVirtual_0;
+extern native_t NATIVE_INFO_MethodHandle_linkToInterface_0;
+extern native_t NATIVE_INFO_MethodHandle_linkToSpecial_0;
+extern native_t NATIVE_INFO_MethodHandle_linkToStatic_0;
+extern native_t NATIVE_INFO_MethodHandleNatives_registerNatives_0;
+extern native_t NATIVE_INFO_MethodHandleNatives_getConstant_0;
+extern native_t NATIVE_INFO_MethodHandleNatives_getNamedCon_0;
+extern native_t NATIVE_INFO_MethodHandleNatives_resolve_0;
+extern native_t NATIVE_INFO_MethodHandleNatives_getMemberVMInfo_0;
+extern native_t NATIVE_INFO_MethodHandleNatives_init_0;
+extern native_t NATIVE_INFO_MethodHandleNatives_objectFieldOffset_0;
+extern native_t NATIVE_INFO_MethodHandleNatives_staticFieldBase_0;
+extern native_t NATIVE_INFO_MethodHandleNatives_staticFieldOffset_0;
+extern native_t NATIVE_INFO_MethodHandleNatives_getMembers_0;
+extern native_t NATIVE_INFO_MethodHandleNatives_clearCallSiteContext_0;
+extern native_t NATIVE_INFO_Finalizer_isFinalizationEnabled_0;
+extern native_t NATIVE_INFO_Reference_refersTo0_0;
+extern native_t NATIVE_INFO_Reference_clear0_0;
+extern native_t NATIVE_INFO_Reference_waitForReferencePendingList_0;
+extern native_t NATIVE_INFO_Reference_getAndClearReferencePendingList_0;
+extern native_t NATIVE_INFO_Array_newArray_0;
+extern native_t NATIVE_INFO_Array_getLength_0;
+extern native_t NATIVE_INFO_Array_get_0;
+extern native_t NATIVE_INFO_Executable_getParameters0_0;
+extern native_t NATIVE_INFO_Proxy_defineClass0_0;
+extern native_t NATIVE_INFO_AccessController_doPrivileged_0;
+extern native_t NATIVE_INFO_AccessController_doPrivileged_1;
+extern native_t NATIVE_INFO_AccessController_getStackAccessControlContext_0;
+extern native_t NATIVE_INFO_AccessController_doPrivileged_2;
+extern native_t NATIVE_INFO_AccessController_ensureMaterializedForStackWalk_0;
+extern native_t NATIVE_INFO_AccessController_doPrivileged_3;
+extern native_t NATIVE_INFO_AccessController_getProtectionDomain_0;
+extern native_t NATIVE_INFO_TimeZone_getSystemTimeZoneID_0;
+extern native_t NATIVE_INFO_AtomicLong_VMSupportsCS8_0;
+extern native_t NATIVE_INFO_Inflater_initIDs_0;
+extern native_t NATIVE_INFO_Inflater_init_0;
+extern native_t NATIVE_INFO_Inflater_inflateBytesBytes_0;
+extern native_t NATIVE_INFO_Inflater_reset_0;
+extern native_t NATIVE_INFO_Inflater_end_0;
+extern native_t NATIVE_INFO_CRC32_updateBytes0_0;
+extern native_t NATIVE_INFO_NativeImageBuffer_getNativeMap_0;
+extern native_t NATIVE_INFO_BootLoader_setBootLoaderUnnamedModule0_0;
+extern native_t NATIVE_INFO_BootLoader_getSystemPackageLocation_0;
+extern native_t NATIVE_INFO_NativeLibraries_findBuiltinLib_0;
+extern native_t NATIVE_INFO_NativeLibraries_load_0;
+extern native_t NATIVE_INFO_CDS_isDumpingClassList0_0;
+extern native_t NATIVE_INFO_CDS_isDumpingArchive0_0;
+extern native_t NATIVE_INFO_CDS_isSharingEnabled0_0;
+extern native_t NATIVE_INFO_CDS_getRandomSeedForDumping_0;
+extern native_t NATIVE_INFO_CDS_getCDSConfigStatus_0;
+extern native_t NATIVE_INFO_CDS_initializeFromArchive_0;
+extern native_t NATIVE_INFO_ScopedMemoryAccess_registerNatives_0;
+extern native_t NATIVE_INFO_Signal_findSignal0_0;
+extern native_t NATIVE_INFO_Signal_handle0_0;
+extern native_t NATIVE_INFO_Unsafe_registerNatives_0;
+extern native_t NATIVE_INFO_Unsafe_arrayBaseOffset0_0;
+extern native_t NATIVE_INFO_Unsafe_shouldBeInitialized0_0;
+extern native_t NATIVE_INFO_Unsafe_ensureClassInitialized0_0;
+extern native_t NATIVE_INFO_Unsafe_objectFieldOffset0_0;
+extern native_t NATIVE_INFO_Unsafe_objectFieldOffset1_0;
+extern native_t NATIVE_INFO_Unsafe_staticFieldOffset0_0;
+extern native_t NATIVE_INFO_Unsafe_staticFieldBase0_0;
+extern native_t NATIVE_INFO_Unsafe_arrayIndexScale0_0;
+extern native_t NATIVE_INFO_Unsafe_getIntVolatile_0;
+extern native_t NATIVE_INFO_Unsafe_getLongVolatile_0;
+extern native_t NATIVE_INFO_Unsafe_putReferenceVolatile_0;
+extern native_t NATIVE_INFO_Unsafe_putOrderedReference_0;
+extern native_t NATIVE_INFO_Unsafe_putOrderedLong_0;
+extern native_t NATIVE_INFO_Unsafe_putReference_0;
+extern native_t NATIVE_INFO_Unsafe_compareAndSetInt_0;
+extern native_t NATIVE_INFO_Unsafe_compareAndSetLong_0;
+extern native_t NATIVE_INFO_Unsafe_compareAndSetReference_0;
+extern native_t NATIVE_INFO_Unsafe_compareAndExchangeReference_0;
+extern native_t NATIVE_INFO_Unsafe_addressSize_0;
+extern native_t NATIVE_INFO_Unsafe_allocateMemory0_0;
+extern native_t NATIVE_INFO_Unsafe_allocateInstance_0;
+extern native_t NATIVE_INFO_Unsafe_freeMemory0_0;
+extern native_t NATIVE_INFO_Unsafe_putLong_1;
+extern native_t NATIVE_INFO_Unsafe_putLong_2;
+extern native_t NATIVE_INFO_Unsafe_putLongVolatile_1;
+extern native_t NATIVE_INFO_Unsafe_park_0;
+extern native_t NATIVE_INFO_Unsafe_unpark_0;
+extern native_t NATIVE_INFO_Unsafe_putLongVolatile_2;
+extern native_t NATIVE_INFO_Unsafe_putInt_0;
+extern native_t NATIVE_INFO_Unsafe_putIntVolatile_0;
+extern native_t NATIVE_INFO_Unsafe_putShort_1;
+extern native_t NATIVE_INFO_Unsafe_putShort_2;
+extern native_t NATIVE_INFO_Unsafe_putDouble_1;
+extern native_t NATIVE_INFO_Unsafe_putDouble_2;
+extern native_t NATIVE_INFO_Unsafe_getDouble_1;
+extern native_t NATIVE_INFO_Unsafe_putByte_0;
+extern native_t NATIVE_INFO_Unsafe_putBoolean_0;
+extern native_t NATIVE_INFO_Unsafe_getReference_0;
+extern native_t NATIVE_INFO_Unsafe_getInt_0;
+extern native_t NATIVE_INFO_Unsafe_getShort_0;
+extern native_t NATIVE_INFO_Unsafe_getByte_0;
+extern native_t NATIVE_INFO_Unsafe_getBoolean_0;
+extern native_t NATIVE_INFO_Unsafe_getLong_0;
+extern native_t NATIVE_INFO_Unsafe_getByte_1;
+extern native_t NATIVE_INFO_Unsafe_getReferenceVolatile_0;
+extern native_t NATIVE_INFO_Unsafe_defineClass_0;
+extern native_t NATIVE_INFO_Unsafe_storeFence_0;
+extern native_t NATIVE_INFO_Unsafe_fullFence_0;
+extern native_t NATIVE_INFO_Unsafe_copyMemory0_0;
+extern native_t NATIVE_INFO_Unsafe_setMemory0_0;
+extern native_t NATIVE_INFO_VM_initialize_0;
+extern native_t NATIVE_INFO_PreviewFeatures_isPreviewEnabled_0;
+extern native_t NATIVE_INFO_Perf_registerNatives_0;
+extern native_t NATIVE_INFO_Perf_createLong_0;
+extern native_t NATIVE_INFO_ConstantPool_getUTF8At0_0;
+extern native_t NATIVE_INFO_ConstantPool_getIntAt0_0;
+extern native_t NATIVE_INFO_ConstantPool_getDoubleAt0_0;
+extern native_t NATIVE_INFO_ConstantPool_getFloatAt0_0;
+extern native_t NATIVE_INFO_ConstantPool_getLongAt0_0;
+extern native_t NATIVE_INFO_Reflection_getCallerClass_0;
+extern native_t NATIVE_INFO_Reflection_getClassAccessFlags_0;
+extern native_t NATIVE_INFO_Reflection_areNestMates_0;
+extern native_t NATIVE_INFO_SystemProps_Raw_platformProperties_0;
+extern native_t NATIVE_INFO_SystemProps_Raw_vmProperties_0;
+extern native_t NATIVE_INFO_URLClassPath_getLookupCacheURLs_0;
+extern native_t NATIVE_INFO_VM_initialize_1;
+extern native_t NATIVE_INFO_VM_getNanoTimeAdjustment_0;
+extern native_t NATIVE_INFO_IOUtil_initIDs_0;
+extern native_t NATIVE_INFO_IOUtil_iovMax_0;
+extern native_t NATIVE_INFO_IOUtil_writevMax_0;
+extern native_t NATIVE_INFO_NativeThread_init_0;
+extern native_t NATIVE_INFO_NativeThread_current0_0;
+extern native_t NATIVE_INFO_UnixNativeDispatcher_init_0;
+extern native_t NATIVE_INFO_UnixNativeDispatcher_getcwd_0;
+extern native_t NATIVE_INFO_UnixNativeDispatcher_stat0_0;
+extern native_t NATIVE_INFO_UnixNativeDispatcher_lstat0_0;
+extern native_t NATIVE_INFO_UnixNativeDispatcher_opendir0_0;
+extern native_t NATIVE_INFO_UnixNativeDispatcher_readdir0_0;
+extern native_t NATIVE_INFO_UnixNativeDispatcher_closedir_0;
+extern native_t NATIVE_INFO_UnixNativeDispatcher_open0_0;
+extern native_t NATIVE_INFO_UnixNativeDispatcher_access0_0;
+extern native_t NATIVE_INFO_UnixFileDispatcherImpl_size0_0;
+extern native_t NATIVE_INFO_UnixFileDispatcherImpl_allocationGranularity0_0;
+extern native_t NATIVE_INFO_UnixFileDispatcherImpl_map0_0;
+extern native_t NATIVE_INFO_UnixFileDispatcherImpl_unmap0_0;
+extern native_t NATIVE_INFO_UnixNativeDispatcher_strerror_0;
+extern native_t NATIVE_INFO_FileDispatcherImpl_init0_0;
+
+const native_t *bjvm_natives[] = {
+	&NATIVE_INFO_Console_istty_0,
+	&NATIVE_INFO_Console_encoding_0,
+
+	&NATIVE_INFO_FileDescriptor_initIDs_0,
+	&NATIVE_INFO_FileDescriptor_set_0,
+	&NATIVE_INFO_FileDescriptor_getHandle_0,
+	&NATIVE_INFO_FileDescriptor_getAppend_0,
+	&NATIVE_INFO_FileDescriptor_close0_0,
+
+	&NATIVE_INFO_FileInputStream_initIDs_0,
+	&NATIVE_INFO_FileInputStream_open0_0,
+	&NATIVE_INFO_FileInputStream_read0_0,
+	&NATIVE_INFO_FileInputStream_readBytes_0,
+	&NATIVE_INFO_FileInputStream_close0_0,
+	&NATIVE_INFO_FileInputStream_available0_0,
+
+	&NATIVE_INFO_FileOutputStream_initIDs_0,
+	&NATIVE_INFO_FileOutputStream_writeBytes_0,
+	&NATIVE_INFO_FileOutputStream_close0_0,
+
+	&NATIVE_INFO_ObjectStreamClass_initNative_0,
+
+	&NATIVE_INFO_RandomAccessFile_initIDs_0,
+	&NATIVE_INFO_RandomAccessFile_open0_0,
+	&NATIVE_INFO_RandomAccessFile_read0_0,
+	&NATIVE_INFO_RandomAccessFile_seek0_0,
+	&NATIVE_INFO_RandomAccessFile_getFilePointer_0,
+	&NATIVE_INFO_RandomAccessFile_close0_0,
+	&NATIVE_INFO_RandomAccessFile_length0_0,
+	&NATIVE_INFO_RandomAccessFile_readBytes0_0,
+
+	&NATIVE_INFO_UnixFileSystem_initIDs_0,
+	&NATIVE_INFO_UnixFileSystem_checkAccess0_0,
+	&NATIVE_INFO_UnixFileSystem_getBooleanAttributes0_0,
+	&NATIVE_INFO_UnixFileSystem_canonicalize0_0,
+	&NATIVE_INFO_UnixFileSystem_getLastModifiedTime_0,
+
+	&NATIVE_INFO_Class_registerNatives_0,
+	&NATIVE_INFO_Class_getPrimitiveClass_0,
+	&NATIVE_INFO_Class_getEnclosingMethod0_0,
+	&NATIVE_INFO_Class_getDeclaringClass0_0,
+	&NATIVE_INFO_Class_getComponentType_0,
+	&NATIVE_INFO_Class_getModifiers_0,
+	&NATIVE_INFO_Class_getSuperclass_0,
+	&NATIVE_INFO_Class_getClassLoader_0,
+	&NATIVE_INFO_Class_getPermittedSubclasses0_0,
+	&NATIVE_INFO_Class_initClassName_0,
+	&NATIVE_INFO_Class_forName0_0,
+	&NATIVE_INFO_Class_desiredAssertionStatus0_0,
+	&NATIVE_INFO_Class_getDeclaredFields0_0,
+	&NATIVE_INFO_Class_getDeclaredConstructors0_0,
+	&NATIVE_INFO_Class_getDeclaredMethods0_0,
+	&NATIVE_INFO_Class_getDeclaredClasses0_0,
+	&NATIVE_INFO_Class_isPrimitive_0,
+	&NATIVE_INFO_Class_isInterface_0,
+	&NATIVE_INFO_Class_isAssignableFrom_0,
+	&NATIVE_INFO_Class_isInstance_0,
+	&NATIVE_INFO_Class_isArray_0,
+	&NATIVE_INFO_Class_isHidden_0,
+	&NATIVE_INFO_Class_getNestHost0_0,
+	&NATIVE_INFO_Class_getConstantPool_0,
+	&NATIVE_INFO_Class_getRawAnnotations_0,
+	&NATIVE_INFO_Class_getRawTypeAnnotations_0,
+	&NATIVE_INFO_Class_getInterfaces0_0,
+	&NATIVE_INFO_Class_getGenericSignature0_0,
+	&NATIVE_INFO_Class_getProtectionDomain0_0,
+
+	&NATIVE_INFO_ClassLoader_registerNatives_0,
+	&NATIVE_INFO_ClassLoader_findLoadedClass0_0,
+	&NATIVE_INFO_ClassLoader_findBootstrapClass_0,
+	&NATIVE_INFO_ClassLoader_findBuiltinLib_0,
+	&NATIVE_INFO_ClassLoader_defineClass2_0,
+	&NATIVE_INFO_ClassLoader_defineClass1_0,
+	&NATIVE_INFO_ClassLoader_defineClass0_0,
+
+	&NATIVE_INFO_Double_doubleToRawLongBits_0,
+	&NATIVE_INFO_Double_longBitsToDouble_0,
+
+	&NATIVE_INFO_Float_floatToRawIntBits_0,
+	&NATIVE_INFO_Float_intBitsToFloat_0,
+
+	&NATIVE_INFO_Module_defineModule0_0,
+	&NATIVE_INFO_Module_addReads0_0,
+	&NATIVE_INFO_Module_addExportsToAll0_0,
+	&NATIVE_INFO_Module_addExports0_0,
+
+	&NATIVE_INFO_NullPointerException_getExtendedNPEMessage_0,
+
+	&NATIVE_INFO_Object_hashCode_0,
+	&NATIVE_INFO_Object_clone_0,
+	&NATIVE_INFO_Object_getClass_0,
+	&NATIVE_INFO_Object_notifyAll_0,
+	&NATIVE_INFO_Object_notify_0,
+	&NATIVE_INFO_Object_wait0_0,
+
+	&NATIVE_INFO_ProcessEnvironment_environ_0,
+	&NATIVE_INFO_ProcessImpl_init_0,
+	&NATIVE_INFO_ProcessImpl_forkAndExec_0,
+	&NATIVE_INFO_ProcessHandleImpl_initNative_0,
+	&NATIVE_INFO_ProcessHandleImpl_getCurrentPid0_0,
+	&NATIVE_INFO_ProcessHandleImpl_isAlive0_0,
+	&NATIVE_INFO_ProcessHandleImpl_destroy0_0,
+	&NATIVE_INFO_ProcessHandleImpl_waitForProcessExit0_0,
+
+	&NATIVE_INFO_Runtime_availableProcessors_0,
+	&NATIVE_INFO_Runtime_maxMemory_0,
+	&NATIVE_INFO_Runtime_gc_0,
+	&NATIVE_INFO_Shutdown_beforeHalt_0,
+	&NATIVE_INFO_Shutdown_halt0_0,
+
+	&NATIVE_INFO_String_intern_0,
+
+	&NATIVE_INFO_StringUTF16_isBigEndian_0,
+
+	&NATIVE_INFO_System_mapLibraryName_0,
+	&NATIVE_INFO_System_arraycopy_0,
+	&NATIVE_INFO_System_registerNatives_0,
+	&NATIVE_INFO_System_setOut0_0,
+	&NATIVE_INFO_System_setIn0_0,
+	&NATIVE_INFO_System_setErr0_0,
+	&NATIVE_INFO_System_identityHashCode_0,
+	&NATIVE_INFO_System_currentTimeMillis_0,
+	&NATIVE_INFO_System_nanoTime_0,
+
+	&NATIVE_INFO_Thread_registerNatives_0,
+	&NATIVE_INFO_Thread_currentThread_0,
+	&NATIVE_INFO_Thread_setPriority0_0,
+	&NATIVE_INFO_Thread_holdsLock_0,
+	&NATIVE_INFO_Thread_start0_0,
+	&NATIVE_INFO_Thread_ensureMaterializedForStackWalk_0,
+	&NATIVE_INFO_Thread_getNextThreadIdOffset_0,
+	&NATIVE_INFO_Thread_currentCarrierThread_0,
+	&NATIVE_INFO_Thread_interrupt0_0,
+	&NATIVE_INFO_Thread_sleepNanos0_0,
+	&NATIVE_INFO_Thread_clearInterruptEvent_0,
+	&NATIVE_INFO_Thread_setNativeName_0,
+	&NATIVE_INFO_Thread_yield0_0,
+
+	&NATIVE_INFO_Throwable_fillInStackTrace_0,
+	&NATIVE_INFO_Throwable_getStackTraceDepth_0,
+	&NATIVE_INFO_Throwable_getStackTraceElement_0,
+	&NATIVE_INFO_StackTraceElement_initStackTraceElements_0,
+
+	&NATIVE_INFO_MethodHandle_linkToVirtual_0,
+	&NATIVE_INFO_MethodHandle_linkToInterface_0,
+	&NATIVE_INFO_MethodHandle_linkToSpecial_0,
+	&NATIVE_INFO_MethodHandle_linkToStatic_0,
+
+	&NATIVE_INFO_MethodHandleNatives_registerNatives_0,
+	&NATIVE_INFO_MethodHandleNatives_getConstant_0,
+	&NATIVE_INFO_MethodHandleNatives_getNamedCon_0,
+	&NATIVE_INFO_MethodHandleNatives_resolve_0,
+	&NATIVE_INFO_MethodHandleNatives_getMemberVMInfo_0,
+	&NATIVE_INFO_MethodHandleNatives_init_0,
+	&NATIVE_INFO_MethodHandleNatives_objectFieldOffset_0,
+	&NATIVE_INFO_MethodHandleNatives_staticFieldBase_0,
+	&NATIVE_INFO_MethodHandleNatives_staticFieldOffset_0,
+	&NATIVE_INFO_MethodHandleNatives_getMembers_0,
+	&NATIVE_INFO_MethodHandleNatives_clearCallSiteContext_0,
+
+	&NATIVE_INFO_Finalizer_isFinalizationEnabled_0,
+	&NATIVE_INFO_Reference_refersTo0_0,
+	&NATIVE_INFO_Reference_clear0_0,
+	&NATIVE_INFO_Reference_waitForReferencePendingList_0,
+	&NATIVE_INFO_Reference_getAndClearReferencePendingList_0,
+
+	&NATIVE_INFO_Array_newArray_0,
+	&NATIVE_INFO_Array_getLength_0,
+	&NATIVE_INFO_Array_get_0,
+
+	&NATIVE_INFO_Executable_getParameters0_0,
+
+	&NATIVE_INFO_Proxy_defineClass0_0,
+
+	&NATIVE_INFO_AccessController_doPrivileged_0,
+	&NATIVE_INFO_AccessController_doPrivileged_1,
+	&NATIVE_INFO_AccessController_getStackAccessControlContext_0,
+	&NATIVE_INFO_AccessController_doPrivileged_2,
+	&NATIVE_INFO_AccessController_ensureMaterializedForStackWalk_0,
+	&NATIVE_INFO_AccessController_doPrivileged_3,
+	&NATIVE_INFO_AccessController_getProtectionDomain_0,
+
+	&NATIVE_INFO_TimeZone_getSystemTimeZoneID_0,
+
+	&NATIVE_INFO_AtomicLong_VMSupportsCS8_0,
+
+	&NATIVE_INFO_Inflater_initIDs_0,
+	&NATIVE_INFO_Inflater_init_0,
+	&NATIVE_INFO_Inflater_inflateBytesBytes_0,
+	&NATIVE_INFO_Inflater_reset_0,
+	&NATIVE_INFO_Inflater_end_0,
+	&NATIVE_INFO_CRC32_updateBytes0_0,
+
+	&NATIVE_INFO_NativeImageBuffer_getNativeMap_0,
+
+	&NATIVE_INFO_BootLoader_setBootLoaderUnnamedModule0_0,
+	&NATIVE_INFO_BootLoader_getSystemPackageLocation_0,
+
+	&NATIVE_INFO_NativeLibraries_findBuiltinLib_0,
+	&NATIVE_INFO_NativeLibraries_load_0,
+
+	&NATIVE_INFO_CDS_isDumpingClassList0_0,
+	&NATIVE_INFO_CDS_isDumpingArchive0_0,
+	&NATIVE_INFO_CDS_isSharingEnabled0_0,
+	&NATIVE_INFO_CDS_getRandomSeedForDumping_0,
+	&NATIVE_INFO_CDS_getCDSConfigStatus_0,
+	&NATIVE_INFO_CDS_initializeFromArchive_0,
+
+	&NATIVE_INFO_ScopedMemoryAccess_registerNatives_0,
+
+	&NATIVE_INFO_Signal_findSignal0_0,
+	&NATIVE_INFO_Signal_handle0_0,
+
+	&NATIVE_INFO_Unsafe_registerNatives_0,
+	&NATIVE_INFO_Unsafe_arrayBaseOffset0_0,
+	&NATIVE_INFO_Unsafe_shouldBeInitialized0_0,
+	&NATIVE_INFO_Unsafe_ensureClassInitialized0_0,
+	&NATIVE_INFO_Unsafe_objectFieldOffset0_0,
+	&NATIVE_INFO_Unsafe_objectFieldOffset1_0,
+	&NATIVE_INFO_Unsafe_staticFieldOffset0_0,
+	&NATIVE_INFO_Unsafe_staticFieldBase0_0,
+	&NATIVE_INFO_Unsafe_arrayIndexScale0_0,
+	&NATIVE_INFO_Unsafe_getIntVolatile_0,
+	&NATIVE_INFO_Unsafe_getLongVolatile_0,
+	&NATIVE_INFO_Unsafe_putReferenceVolatile_0,
+	&NATIVE_INFO_Unsafe_putOrderedReference_0,
+	&NATIVE_INFO_Unsafe_putOrderedLong_0,
+	&NATIVE_INFO_Unsafe_putReference_0,
+	&NATIVE_INFO_Unsafe_compareAndSetInt_0,
+	&NATIVE_INFO_Unsafe_compareAndSetLong_0,
+	&NATIVE_INFO_Unsafe_compareAndSetReference_0,
+	&NATIVE_INFO_Unsafe_compareAndExchangeReference_0,
+	&NATIVE_INFO_Unsafe_addressSize_0,
+	&NATIVE_INFO_Unsafe_allocateMemory0_0,
+	&NATIVE_INFO_Unsafe_allocateInstance_0,
+	&NATIVE_INFO_Unsafe_freeMemory0_0,
+	&NATIVE_INFO_Unsafe_putLong_1,
+	&NATIVE_INFO_Unsafe_putLong_2,
+	&NATIVE_INFO_Unsafe_putLongVolatile_1,
+	&NATIVE_INFO_Unsafe_park_0,
+	&NATIVE_INFO_Unsafe_unpark_0,
+	&NATIVE_INFO_Unsafe_putLongVolatile_2,
+	&NATIVE_INFO_Unsafe_putInt_0,
+	&NATIVE_INFO_Unsafe_putIntVolatile_0,
+	&NATIVE_INFO_Unsafe_putShort_1,
+	&NATIVE_INFO_Unsafe_putShort_2,
+	&NATIVE_INFO_Unsafe_putDouble_1,
+	&NATIVE_INFO_Unsafe_putDouble_2,
+	&NATIVE_INFO_Unsafe_getDouble_1,
+	&NATIVE_INFO_Unsafe_putByte_0,
+	&NATIVE_INFO_Unsafe_putBoolean_0,
+	&NATIVE_INFO_Unsafe_getReference_0,
+	&NATIVE_INFO_Unsafe_getInt_0,
+	&NATIVE_INFO_Unsafe_getShort_0,
+	&NATIVE_INFO_Unsafe_getByte_0,
+	&NATIVE_INFO_Unsafe_getBoolean_0,
+	&NATIVE_INFO_Unsafe_getLong_0,
+	&NATIVE_INFO_Unsafe_getByte_1,
+	&NATIVE_INFO_Unsafe_getReferenceVolatile_0,
+	&NATIVE_INFO_Unsafe_defineClass_0,
+	&NATIVE_INFO_Unsafe_storeFence_0,
+	&NATIVE_INFO_Unsafe_fullFence_0,
+	&NATIVE_INFO_Unsafe_copyMemory0_0,
+	&NATIVE_INFO_Unsafe_setMemory0_0,
+
+	&NATIVE_INFO_VM_initialize_0,
+	&NATIVE_INFO_PreviewFeatures_isPreviewEnabled_0,
+
+	&NATIVE_INFO_Perf_registerNatives_0,
+	&NATIVE_INFO_Perf_createLong_0,
+
+	&NATIVE_INFO_ConstantPool_getUTF8At0_0,
+	&NATIVE_INFO_ConstantPool_getIntAt0_0,
+	&NATIVE_INFO_ConstantPool_getDoubleAt0_0,
+	&NATIVE_INFO_ConstantPool_getFloatAt0_0,
+	&NATIVE_INFO_ConstantPool_getLongAt0_0,
+
+	&NATIVE_INFO_Reflection_getCallerClass_0,
+	&NATIVE_INFO_Reflection_getClassAccessFlags_0,
+	&NATIVE_INFO_Reflection_areNestMates_0,
+
+	&NATIVE_INFO_SystemProps_Raw_platformProperties_0,
+	&NATIVE_INFO_SystemProps_Raw_vmProperties_0,
+
+	&NATIVE_INFO_URLClassPath_getLookupCacheURLs_0,
+
+	&NATIVE_INFO_VM_initialize_1,
+	&NATIVE_INFO_VM_getNanoTimeAdjustment_0,
+
+	&NATIVE_INFO_IOUtil_initIDs_0,
+	&NATIVE_INFO_IOUtil_iovMax_0,
+	&NATIVE_INFO_IOUtil_writevMax_0,
+
+	&NATIVE_INFO_NativeThread_init_0,
+	&NATIVE_INFO_NativeThread_current0_0,
+
+	&NATIVE_INFO_UnixNativeDispatcher_init_0,
+	&NATIVE_INFO_UnixNativeDispatcher_getcwd_0,
+	&NATIVE_INFO_UnixNativeDispatcher_stat0_0,
+	&NATIVE_INFO_UnixNativeDispatcher_lstat0_0,
+	&NATIVE_INFO_UnixNativeDispatcher_opendir0_0,
+	&NATIVE_INFO_UnixNativeDispatcher_readdir0_0,
+	&NATIVE_INFO_UnixNativeDispatcher_closedir_0,
+	&NATIVE_INFO_UnixNativeDispatcher_open0_0,
+	&NATIVE_INFO_UnixNativeDispatcher_access0_0,
+	&NATIVE_INFO_UnixFileDispatcherImpl_size0_0,
+	&NATIVE_INFO_UnixFileDispatcherImpl_allocationGranularity0_0,
+	&NATIVE_INFO_UnixFileDispatcherImpl_map0_0,
+	&NATIVE_INFO_UnixFileDispatcherImpl_unmap0_0,
+	&NATIVE_INFO_UnixNativeDispatcher_strerror_0,
+	&NATIVE_INFO_FileDispatcherImpl_init0_0,
+};
+const size_t bjvm_natives_count = sizeof(bjvm_natives)/sizeof(*bjvm_natives);
