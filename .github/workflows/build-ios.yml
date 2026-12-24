@@ -36,6 +36,11 @@ jobs:
           set -euo pipefail
           bash tools/bjvm_selftest/build_and_run.sh
 
+      - name: Audit bjvm iOS arm64 JIT and W^X safety
+        run: |
+          set -euo pipefail
+          python3 tools/ios_arm64_audit.py
+
       - name: Verify DEX to class translator
         run: |
           set -euo pipefail
