@@ -2,7 +2,18 @@
   "schema": "tachianime.jvm-runtime/1",
   "runtime": "bjvm (anematode/b-jvm)",
   "generated_by": "scripts/fetch_jvm_runtime.sh",
-  "notes": "All artifacts are pinned by URL and SHA-256. The downloaded jars are not committed; run the script before building the iOS app.",
+  "notes": "All artifacts are pinned by URL and SHA-256. The downloaded jars are not committed; run the script before building the iOS app. The whole directory is copied verbatim to Tachianime.app/JvmRuntime by the Xcode resources build phase and loaded by bjvm from Bundle.main.",
+  "bundle": {
+    "app_path": "Tachianime.app/JvmRuntime",
+    "project_source": "Resources/JvmRuntime",
+    "build_phase": "resources",
+    "required_at_runtime": [
+      "jdk23.jar",
+      "kotlin-stdlib-*.jar",
+      "kotlinx-serialization-json-jvm-*.jar",
+      "kotlinx-coroutines-core-jvm-*.jar"
+    ]
+  },
   "artifacts": [
     {
       "filename": "kotlin-stdlib-2.5.0.jar",

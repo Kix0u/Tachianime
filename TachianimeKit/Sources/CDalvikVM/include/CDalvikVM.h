@@ -223,6 +223,10 @@ DV_API int dv_dex_to_jar_cache(const uint8_t *const *dex_images, const size_t *d
                                size_t dex_count, const char *jar_path, char *err,
                                size_t err_len);
 
+/* Allocates an instance without running its constructor and reports the real error. */
+DV_API int dv_vm_new_object_checked(dv_vm *vm, const char *class_desc, uint32_t *out_ref,
+                                    char *err, size_t err_len);
+
 /* Instantiates a class and runs its no-argument constructor when one exists. */
 DV_API int dv_vm_new_instance(dv_vm *vm, const char *class_desc, uint32_t *out_ref,
                               char *err, size_t err_len);

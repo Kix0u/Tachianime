@@ -48,15 +48,16 @@ struct ExtensionMetadata: Codable, Hashable, Sendable {
 
 // MARK: - Runtime
 
-/// Facade over the embedded Dalvik VM that runs every installed APK/DEX extension.
+/// Facade over the embedded bjvm JVM runtime that runs every installed APK/DEX extension.
 ///
 /// Each extension runs in its own `DalvikSession` on a dedicated serial background queue.
-/// Native Android/JVM calls made by the bytecode are served by the iOS shims.
+/// Native Android/JVM calls made by the translated bytecode are served by the iOS shims.
+/// Every operation goes through `JvmExtensionRuntime`; no legacy interpreter path remains.
 final class ExtensionRuntime: @unchecked Sendable {
-    private let dalvik: DalvikRuntime
+    private let jvm: JvmExtensionRuntime
 
     init(database: AppDatabase) {
-        self.dalvik = DalvikRuntime(database: database)
+        self.jvm = JvmExtensionRuntime(database: database)
     }
 
     /// Calls an exported source operation (`popular`, `latest`, `search`, `details`, `episodes`, `videos`).
@@ -64,7 +65,7 @@ final class ExtensionRuntime: @unchecked Sendable {
         guard ext.kind == .dalvikAPK else {
             throw ExtensionError.runtime("Seules les extensions au format APK sont prises en charge.")
         }
-        return try await dalvik.call(extension: ext, method: method, arguments: arguments)
+        return try await jvm.call(extension: ext, method: method, arguments: arguments)
     }
 
     /// Loads the extension (if needed) and returns its declared metadata and filters.
@@ -72,30 +73,30 @@ final class ExtensionRuntime: @unchecked Sendable {
         guard ext.kind == .dalvikAPK else {
             throw ExtensionError.runtime("Seules les extensions au format APK sont prises en charge.")
         }
-        return try await dalvik.metadata(for: ext)
+        return try await jvm.metadata(for: ext)
     }
 
     /// Validates a freshly downloaded APK before installation. Nothing is cached.
     func validate(apkData: Data, expectedId: String?) async throws -> DalvikValidation {
-        try await dalvik.validate(apkData: apkData, expectedId: expectedId)
+        try await jvm.validate(apkData: apkData, expectedId: expectedId)
     }
 
     /// Returns the dynamic preference fields declared by `setupPreferenceScreen`.
     func preferenceFields(extensionId: String) async throws -> [ExtensionPreferenceField] {
-        try await dalvik.preferenceFields(extensionId: extensionId)
+        try await jvm.preferenceFields(extensionId: extensionId)
     }
 
     // MARK: Cache control
 
     func invalidate(extensionId: String) {
-        dalvik.invalidate(extensionId: extensionId)
+        jvm.invalidate(extensionId: extensionId)
     }
 
     func prune(keeping extensionIds: Set<String>) {
-        dalvik.prune(keeping: extensionIds)
+        jvm.prune(keeping: extensionIds)
     }
 
     func invalidateAll() {
-        dalvik.invalidateAll()
+        jvm.invalidateAll()
     }
 }

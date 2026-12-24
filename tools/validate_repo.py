@@ -160,7 +160,7 @@ REQUIRED_PATHS = [
     "Resources/JvmRuntime/.gitignore",
     "TachianimeKit/Sources/TachianimeKit/Core/DalvikVM/ApkExtractor.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/DalvikVM/DalvikExtensionStorage.swift",
-    "TachianimeKit/Sources/TachianimeKit/Core/DalvikVM/DalvikRuntime.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/Extensions/JvmExtensionRuntime.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/DalvikVM/DalvikSession.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/DalvikVM/DalvikTypes.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/DalvikVM/DalvikVM.swift",
@@ -204,7 +204,10 @@ REQUIRED_PATHS = [
 
 WORKFLOW_TOKENS = [
     "macos-26-intel",
+    "ubuntu-latest",
+    "timeout-minutes: 20",
     "timeout-minutes: 45",
+    "Verify engine",
     "actions/cache@v4",
     "-clonedSourcePackagesDirPath .build/SourcePackages",
     "workflow_dispatch",
@@ -240,6 +243,10 @@ WORKFLOW_TOKENS = [
     "DexParser.c",
     "Real APK extension smoke test",
     "tools/apk_e2e/real_apk_e2e.py",
+    "JvmRuntime/jdk23.jar",
+    "kotlin-stdlib-",
+    "kotlinx-serialization-json-jvm-",
+    "kotlinx-coroutines-core-jvm-",
 ]
 
 PROJECT_TOKENS = [
@@ -264,6 +271,7 @@ PROJECT_TOKENS = [
     "Vendor/bjvm/vm",
     "GCC_C_LANGUAGE_STANDARD: gnu2x",
     "Resources/JvmRuntime",
+    "buildPhase: resources",
     "libz.tbd",
 ]
 
@@ -680,6 +688,29 @@ def main():
     legacy_dalvik = os.path.join(sources_dir, "TachianimeKit", "Core", "Extensions", "Dalvik")
     if os.path.exists(legacy_dalvik):
         fail("extensions", "anciens fichiers Dalvik encore présents : Core/Extensions/Dalvik")
+    legacy_runtime = os.path.join(sources_dir, "TachianimeKit", "Core", "DalvikVM", "DalvikRuntime.swift")
+    if os.path.exists(legacy_runtime):
+        fail("extensions", "ancien chemin DalvikRuntime encore présent : Core/DalvikVM/DalvikRuntime.swift")
+    legacy_interpreter = os.path.join(sources_dir, "CDalvikVM", "DalvikInterpreter.c")
+    if os.path.exists(legacy_interpreter):
+        fail("extensions", "ancien interpréteur DalvikInterpreter encore présent : CDalvikVM/DalvikInterpreter.c")
+    extension_runtime_path = os.path.join(sources_dir, "TachianimeKit", "Core", "Extensions", "ExtensionRuntime.swift")
+    if os.path.isfile(extension_runtime_path):
+        extension_runtime_text = read_text(extension_runtime_path) or ""
+        if "JvmExtensionRuntime" not in extension_runtime_text:
+            fail("extensions", "ExtensionRuntime.swift : JvmExtensionRuntime n'est pas utilisé")
+        if "DalvikRuntime" in extension_runtime_text:
+            fail("extensions", "ExtensionRuntime.swift : référence résiduelle à DalvikRuntime")
+    converter_path = os.path.join(sources_dir, "TachianimeKit", "Core", "DalvikVM", "DexToClassConverter.swift")
+    if os.path.isfile(converter_path):
+        converter_text = read_text(converter_path) or ""
+        for token in ("verifyTranslatedJar", "classes-translated.classes.txt", "dextoclass-2"):
+            if token not in converter_text:
+                fail("extensions", "DexToClassConverter.swift : jeton attendu absent « %s »" % token)
+    dex_to_class_c_path = os.path.join(sources_dir, "CDalvikVM", "DexToClass.c")
+    if os.path.isfile(dex_to_class_c_path):
+        if "dex_to_jar_convert_multi" not in (read_text(dex_to_class_c_path) or ""):
+            fail("extensions", "DexToClass.c : fusion multi-DEX absente (dex_to_jar_convert_multi)")
     packaged_js = [p for p in rel_files if p.startswith("TachianimeKit/Sources/") and p.lower().endswith(".js")]
     for rel_js in packaged_js:
         fail("extensions", "script JavaScript embarqué dans le paquet : %s" % rel_js)
@@ -725,8 +756,14 @@ def main():
         if rel_path.startswith("tools/") and lowered.endswith((".dex", ".jar", ".apk")):
             fail("extensions", "binaire d'extension versionné dans tools/ : %s" % rel_path)
     if os.path.isfile(workflow_path):
-        if "python3 tools/apk_e2e/real_apk_e2e.py" not in (read_text(workflow_path) or ""):
+        workflow_text = read_text(workflow_path) or ""
+        if "python3 tools/apk_e2e/real_apk_e2e.py" not in workflow_text:
             fail("ci", "workflow : le test de fumée sur extensions réelles n'est pas exécuté")
+        if "ubuntu-latest" not in workflow_text or "macos-26-intel" not in workflow_text:
+            fail("ci", "workflow : séparation Ubuntu (verify) / macOS (build) absente")
+        for jar_token in ("JvmRuntime/jdk23.jar", "kotlin-stdlib-", "kotlinx-serialization-json-jvm-", "kotlinx-coroutines-core-jvm-"):
+            if jar_token not in workflow_text:
+                fail("ci", "workflow : vérification du JAR runtime absente « %s »" % jar_token)
     root_view_path = os.path.join(sources_dir, "TachianimeKit", "App", "TachianimeRootView.swift")
     if os.path.isfile(root_view_path):
         if ".presentsExtensionWebView()" not in (read_text(root_view_path) or ""):

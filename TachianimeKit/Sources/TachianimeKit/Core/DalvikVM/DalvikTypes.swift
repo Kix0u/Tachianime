@@ -20,8 +20,8 @@ enum DalvikError: LocalizedError, Sendable {
         case let .invalidDEX(reason): return "Fichier DEX illisible : \(reason)"
         case let .classNotFound(name): return "Classe d'extension introuvable : \(name)"
         case let .methodNotFound(signature): return "Méthode native non prise en charge : \(signature)"
-        case let .runtime(reason): return "Erreur d'exécution du moteur Dalvik : \(reason)"
-        case let .unsupported(reason): return "Fonction non prise en charge par le moteur Dalvik : \(reason)"
+        case let .runtime(reason): return "Erreur d'exécution du moteur JVM : \(reason)"
+        case let .unsupported(reason): return "Fonction non prise en charge par le moteur JVM : \(reason)"
         case .cancelled: return "Opération annulée"
         }
     }

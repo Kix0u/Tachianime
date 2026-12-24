@@ -229,7 +229,7 @@ private func handlePreferenceCall(
                 state.children.append(childRef)
             }
         }
-        return .void
+        return .bool(true)
     case "removeAll":
         state.children.removeAll()
         return .void
@@ -345,7 +345,7 @@ private func handlePreferenceCall(
         return .void
     case "isVisible":
         return prefBoolResult(state.visible)
-    case "setSelectable", "setSelectableOnClickListener", "setIconSpaceReserved", "setSingleLineTitle", "setAllowDividerAbove", "setAllowDividerBelow", "setCopyingEnabled", "setDialogMessage", "setNegativeButtonText", "setPositiveButtonText", "setDialogLayoutResource", "setLayoutResource", "setWidgetLayoutResource", "setIcon", "setIconTint", "setFragment", "setShouldDisableView", "setViewId", "setDependency", "setOnPreferenceButtonClickListener", "setOnPreferenceClickListener", "setOnPreferenceChangeListener", "setOnBindEditTextListener", "setSummaryFormatter", "setTitleFormatter", "setIconStart", "setIconEnd":
+    case "setSelectable", "setSelectableOnClickListener", "setIconSpaceReserved", "setSingleLineTitle", "setAllowDividerAbove", "setAllowDividerBelow", "setCopyingEnabled", "setDialogTitle", "setDialogMessage", "setDialogIcon", "setDialogIconResource", "setNegativeButtonText", "setPositiveButtonText", "setDialogLayoutResource", "setLayoutResource", "setWidgetLayoutResource", "setIcon", "setIconTint", "setFragment", "setShouldDisableView", "setViewId", "setDependency", "setOnPreferenceButtonClickListener", "setOnPreferenceClickListener", "setOnPreferenceChangeListener", "setOnBindEditTextListener", "setSummaryFormatter", "setTitleFormatter", "setIconStart", "setIconEnd":
         if method == "setOnPreferenceChangeListener" { state.changeListenerRef = prefRef(args, 0) }
         if method == "setOnPreferenceClickListener" { state.clickListenerRef = prefRef(args, 0) }
         return .void
@@ -381,7 +381,35 @@ private func handlePreferenceCall(
     case "getClass":
         return .nullObject
     default:
+        // Preference subclasses expose many optional setters/getters; ignore unknown
+        // setters and return a typed neutral value for getters so setupPreferenceScreen
+        // never aborts because of an unused preference option.
+        if method.hasPrefix("set") || method.hasPrefix("add") || method.hasPrefix("remove") || method.hasPrefix("notify") || method.hasPrefix("call") {
+            return .void
+        }
+        if method.hasPrefix("get") || method.hasPrefix("is") || method.hasPrefix("has") {
+            return prefNeutralValue(vm, signature: signature)
+        }
         throw DalvikError.methodNotFound("\(classDesc)->\(method)\(signature)")
+    }
+}
+
+private func prefNeutralValue(_ vm: DalvikVM, signature: String) -> DVValue {
+    guard let close = signature.firstIndex(of: ")") else { return .void }
+    let ret = String(signature[signature.index(after: close)...])
+    guard let first = ret.first else { return .void }
+    switch first {
+    case "V": return .void
+    case "Z": return .bool(false)
+    case "I", "B", "S", "C": return .int32(0)
+    case "J": return .long(0)
+    case "F": return .float(0)
+    case "D": return .double(0)
+    default:
+        if ret == "Ljava/lang/String;" || ret == "Ljava/lang/CharSequence;" {
+            return .object(vm.newString(""))
+        }
+        return .nullObject
     }
 }
 

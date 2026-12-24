@@ -898,7 +898,7 @@ enum ExtensionError: LocalizedError, Sendable {
         case let .notFound(name): return "Extension introuvable : \(name)"
         case let .invalidScript(reason): return "Script d'extension invalide : \(reason)"
         case let .runtime(reason): return "Erreur d'exécution de l'extension : \(reason)"
-        case let .dalvik(reason): return "Erreur du moteur Dalvik : \(reason)"
+        case let .dalvik(reason): return "Erreur du moteur JVM : \(reason)"
         case let .network(reason): return "Erreur réseau : \(reason)"
         case let .decoding(reason): return "Réponse illisible : \(reason)"
         case .cancelled: return "Opération annulée"

@@ -1,6 +1,6 @@
 # Tachianime
 
-**Tachianime** est une application native iOS de streaming et de gestion d'animés, écrite en Swift et SwiftUI. Tout fonctionne sur l'iPhone ou l'iPad : il n'y a aucun compte à créer, aucun serveur intermédiaire et aucun ordinateur à laisser allumé. Les sources de contenu sont des extensions exécutées localement : des archives APK dont le bytecode Dalvik (`.dex`) est interprété sur l'appareil par un moteur C11/Swift intégré couplé à des shims natifs iOS. Aucun moteur JavaScript n'est embarqué. Les données personnelles restent dans une base SQLite sur l'appareil.
+**Tachianime** est une application native iOS de streaming et de gestion d'animés, écrite en Swift et SwiftUI. Tout fonctionne sur l'iPhone ou l'iPad : il n'y a aucun compte à créer, aucun serveur intermédiaire et aucun ordinateur à laisser allumé. Les sources de contenu sont des extensions exécutées localement : des archives APK dont le bytecode Dalvik (`.dex`) est traduit en classes JVM puis exécuté sur l'appareil par le moteur bjvm (C11/Swift) couplé à des shims natifs iOS. Aucun moteur JavaScript n'est embarqué. Les données personnelles restent dans une base SQLite sur l'appareil.
 
 - Cible : **iOS 17.0 et plus**, jusqu'à iOS 26 (effets Liquid Glass natifs avec repli sur les matériaux translucides classiques).
 - Langages : Swift 6 (mode linguistique Swift 5) et SwiftUI pour l'application, C11 pour le traducteur DEX → JVM et le pont d'API, C (bjvm) pour la machine virtuelle JVM embarquée ; UIKit uniquement pour le lecteur vidéo et les ponts WebView.
@@ -75,7 +75,7 @@ TachianimeKit/Sources/
     │   ├── Settings/    AppSettings (UserDefaults, clés typées, export)
     │   ├── Database/    AppDatabase (GRDB / SQLite), migrations, conformances
     │   ├── Stores/      LibraryStore (bibliothèque, historique, statistiques, fusion, migration)
-    │   ├── Extensions/  ExtensionManager, façade Dalvik, service de dépôts, WKWebView headless
+    │   ├── Extensions/  ExtensionManager, façade JVM (bjvm), service de dépôts, WKWebView headless
     │   ├── DalvikVM/    Extracteur APK, wrapper VM, session, runtime, stockage, hôtes de source
     │   ├── ExtensionShims/ Shims natifs iOS (okhttp3, jsoup, androidx.preference, crypto, WebView…)
     │   ├── Player/      PlayerViewModel, VideoPlayerEngine (KSPlayer), TorrentStreamService, PlaybackProgressCoordinator, AniSkipService, AVPlayerEngine (repli)
@@ -103,7 +103,7 @@ URL de dépôt → index.min.json (cache SQLite + repli hors ligne)
   → sources, filtres, préférences → épisodes et flux vidéo → lecteur (KSPlayer, repli AVPlayer) avec en-têtes HTTP
 ```
 
-**Moteur Dalvik (APK/DEX)**
+**Moteur JVM bjvm (APK/DEX)**
 
 - L'archive APK est lue avec ZIPFoundation ; les fichiers `classes.dex` et `classesN.dex` (multi-dex) sont extraits. Les traductions `assets/i18n/*.properties` et l'icône de l'extension sont lus dans la même archive.
 - À l'installation (validation), `DexToClass` traduit chaque DEX en classes JVM standard et écrit un JAR en cache dans le dossier de l'extension ; les ouvertures suivantes réutilisent ce JAR sans retraduire. Le backend C (`JvmBackend`) démarre la VM bjvm avec `jdk23.jar`, les JAR Kotlin/Kotlinx officiels et ce JAR, génère les stubs des classes externes (`NativeStubs`) et enregistre les méthodes natives vers les shims Swift.
@@ -122,9 +122,9 @@ URL de dépôt → index.min.json (cache SQLite + repli hors ligne)
 | `org.json`, Gson, `kotlinx.serialization` (arbres JSON) | `JSONSerialization` / `Codable`. |
 | `okio.ByteString`, `okio.Buffer`, `lib-i18n`, `lib-dataimage` | Objets Swift natifs, ressources `assets/i18n` extraites de l'APK, décodage des images `data:`. |
 | `java.*`, `kotlin.*`, collections, `java.util.*`, `java.text.*`, `rx.Observable`, `kotlinx.coroutines` | Bibliothèques Swift natives (chaînes, nombres, dates, listes, ensembles, cartes, flux, coroutines synchrones). |
-| Classes de source (`AnimeSource`, `AnimeHttpSource`, `ParsedAnimeHttpSource`, `ConfigurableAnimeSource`) | Hôte Dalvik : requêtes par défaut, filtres, préférences, extraction HTML et vidéos. |
+| Classes de source (`AnimeSource`, `AnimeHttpSource`, `ParsedAnimeHttpSource`, `ConfigurableAnimeSource`) | Hôte JVM : requêtes par défaut, filtres, préférences, extraction HTML et vidéos. |
 
-Limites assumées du moteur Dalvik : pas de ramasse-miettes (les objets vivent jusqu'à la destruction de la session), profondeur d'appel bornée, sources suspendant réellement une coroutine haut niveau signalées par une erreur explicite, décodage générique typé `kotlinx.serialization` non pris en charge (les arbres JSON le sont), manifeste binaire Android non analysé (le paquet et la version proviennent de l'index du dépôt et les sources sont découvertes dans les DEX). Les formats, filtres et préférences sont documentés dans [docs/EXTENSIONS.md](docs/EXTENSIONS.md).
+Limites assumées du moteur d'extensions : les classes Android/JVM absentes des JAR runtime et des shims natifs sont remplacées par des stubs neutres ; les sources qui suspendent réellement une coroutine de haut niveau ou attendent un rappel asynchrone non pris en charge renvoient une erreur explicite ; le décodage générique typé `kotlinx.serialization` n'est pas pris en charge (les arbres JSON le sont). Les formats, filtres et préférences sont documentés dans [docs/EXTENSIONS.md](docs/EXTENSIONS.md).
 
 ---
 
@@ -193,7 +193,7 @@ cc -std=c11 -O2 -Wall -Wextra -Werror \
 /tmp/tachianime-dex-parser-selftest /tmp/tachianime-dex-fixture.dex
 ```
 
-Le workflow GitHub Actions [`.github/workflows/build-ios.yml`](.github/workflows/build-ios.yml) télécharge le runtime, exécute ces auto-tests (bjvm, traducteur DEX→classes, backend JVM, parseur DEX) et le test de fumée sur extensions réelles, puis compile l'application sur `macos-26-intel` à chaque `push` sur `main`, à chaque `pull_request` et sur demande (`workflow_dispatch`). Il publie l'artefact **`Tachianime-unsigned-ipa`** contenant **`Tachianime-unsigned.ipa`**, prêt à être installé avec SideStore ou AltStore. Les commandes détaillées, le téléchargement de l'artefact et les étapes d'installation sont dans [docs/BUILD.md](docs/BUILD.md).
+Le workflow GitHub Actions [`.github/workflows/build-ios.yml`](.github/workflows/build-ios.yml) télécharge le runtime, exécute ces auto-tests (bjvm, traducteur DEX→classes, backend JVM, parseur DEX) et le test de fumée sur extensions réelles dans le job `verify` (`ubuntu-latest`), puis compile l'application et vérifie la présence des JAR runtime dans `Tachianime.app/JvmRuntime` dans le job `build` (`macos-26-intel`), à chaque `push` sur `main`, à chaque `pull_request` et sur demande (`workflow_dispatch`). Il publie l'artefact **`Tachianime-unsigned-ipa`** contenant **`Tachianime-unsigned.ipa`**, prêt à être installé avec SideStore ou AltStore. Les commandes détaillées, le téléchargement de l'artefact et les étapes d'installation sont dans [docs/BUILD.md](docs/BUILD.md).
 
 ---
 

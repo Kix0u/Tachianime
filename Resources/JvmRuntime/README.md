@@ -48,3 +48,33 @@ All Maven artifacts come from Maven Central (`https://repo1.maven.org/maven2/`).
 The iOS CI workflow (`.github/workflows/build-ios.yml`) runs this script before
 building the app, and the C self-test of `bjvm` uses `jdk23.jar` and
 `kotlin-stdlib-2.5.0.jar` from this directory.
+
+## iOS application bundle
+
+`project.yml` adds `Resources/JvmRuntime` to the `Tachianime` application target
+as a folder reference (`type: folder`, `buildPhase: resources`). Xcode therefore
+copies the whole directory verbatim into the built product:
+
+```
+Tachianime.app/JvmRuntime/
+  jdk23.jar
+  kotlin-stdlib-2.5.0.jar
+  kotlin-stdlib-jdk8-2.5.0.jar
+  kotlinx-serialization-core-jvm-1.13.0.jar
+  kotlinx-serialization-json-jvm-1.13.0.jar
+  kotlinx-coroutines-core-jvm-1.11.0.jar
+  ...
+```
+
+`DalvikVM` resolves this directory through `DexToClassConverter.runtimeDirectory()`
+(`Bundle.main/JvmRuntime`) and passes it to `dv_vm_set_runtime_dir`. The C runtime
+builds the bjvm classpath from every `.jar` in that directory (except `jdk23.jar`,
+which is handed to bjvm as the bootstrap runtime) and appends the translated
+extension JAR cached in `Application Support/Tachianime/Extensions/<id>/`.
+
+Because the JARs are gitignored, run `bash scripts/fetch_jvm_runtime.sh` before
+`xcodegen generate` and before any Xcode build. After building the app, verify the
+bundle with `bash scripts/verify_jvm_runtime_bundle.sh <path/to/Tachianime.app>`.
+A missing `kotlin-stdlib-*.jar` (or `kotlinx-*-jvm-*.jar`) in the bundle makes
+classes such as `ExtensionGenerated` fail during class initialization with a
+generic `Allocation impossible` error from the JVM.

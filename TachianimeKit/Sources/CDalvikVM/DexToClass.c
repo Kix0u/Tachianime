@@ -4108,19 +4108,27 @@ int dex_to_jar_convert_multi(const uint8_t *const *dex_images, const size_t *dex
 
     size_t capacity = 1;
     for (size_t d = 0; d < dex_count; d++) {
-        if (dex_sizes[d] > 0 && !dex_images[d]) {
-            if (err && err_len) snprintf(err, err_len, "missing DEX image");
+        if (!dex_images[d]) {
+            if (err && err_len) snprintf(err, err_len, "DEX #%zu : image manquante", d + 1);
+            goto cleanup;
+        }
+        if (dex_sizes[d] == 0) {
+            if (err && err_len) snprintf(err, err_len, "DEX #%zu : image vide", d + 1);
             goto cleanup;
         }
         if (dex_to_class_convert(dex_images[d], dex_sizes[d], &convs[d]) != 0) {
             if (err && err_len) {
-                snprintf(err, err_len, "%s",
+                snprintf(err, err_len, "DEX #%zu : %s", d + 1,
                          convs[d] && convs[d]->error[0] ? convs[d]->error : "DEX conversion failed");
             }
             goto cleanup;
         }
+        if (!convs[d]) {
+            if (err && err_len) snprintf(err, err_len, "DEX #%zu : conversion vide", d + 1);
+            goto cleanup;
+        }
         if (convs[d]->count > 65535u || capacity + convs[d]->count > 65535u) {
-            if (err && err_len) snprintf(err, err_len, "too many classes for a JAR");
+            if (err && err_len) snprintf(err, err_len, "DEX #%zu : trop de classes pour un JAR", d + 1);
             goto cleanup;
         }
         capacity += convs[d]->count;

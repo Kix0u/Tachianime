@@ -204,6 +204,17 @@ for entry in "${ARTIFACTS[@]}"; do
   FETCHED=$((FETCHED + 1))
 done
 
+# The bundle loader (DalvikVM / DexToClassConverter) requires jdk23.jar, the Kotlin
+# standard library and the JVM kotlinx serialization/coroutines artifacts. Fail if any
+# of them is absent even when the per-artifact loop did not flag it.
+for entry in "${ARTIFACTS[@]}"; do
+  IFS='|' read -r name url sha size purpose <<< "$entry"
+  if [ ! -f "${OUTPUT_DIR}/${name}" ]; then
+    echo "error: required runtime artifact missing after fetch: ${name}" >&2
+    FAILED=$((FAILED + 1))
+  fi
+done
+
 echo
 echo "Runtime directory: ${OUTPUT_DIR}"
 if [ "$VERIFY_ONLY" -eq 1 ]; then
@@ -211,6 +222,7 @@ if [ "$VERIFY_ONLY" -eq 1 ]; then
 else
   echo "Fetched: ${FETCHED}, skipped: ${SKIPPED}, failed: ${FAILED}"
 fi
+echo "Bundle resources: Tachianime.app/JvmRuntime/{jdk23.jar,kotlin-stdlib-*.jar,kotlinx-*-jvm-*.jar}"
 
 if [ "$FAILED" -ne 0 ]; then
   exit 1

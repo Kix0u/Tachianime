@@ -106,7 +106,7 @@ let dalvikNativeTrampoline: @convention(c) (
     guard let context, let vmPointer else { return -1 }
     let registry = Unmanaged<DalvikShimRegistry>.fromOpaque(context).takeUnretainedValue()
     guard let vm = registry.vm, vm.handle == vmPointer else {
-        dv_vm_raise_message(vmPointer, "Session Dalvik inactive.")
+        dv_vm_raise_message(vmPointer, "Session JVM inactive.")
         return -1
     }
     let classDesc = dalvikCString(classPointer)
@@ -151,7 +151,7 @@ final class DalvikVM: @unchecked Sendable {
 
     init(registry: DalvikShimRegistry = DalvikShimRegistry()) throws {
         guard let runtimeDirectory = DexToClassConverter.runtimeDirectory() else {
-            throw DalvikError.runtime("Runtime JVM embarqué introuvable (jdk23.jar).")
+            throw DalvikError.runtime(Self.missingRuntimeMessage())
         }
         self.registry = registry
         var config = dv_vm_config(
@@ -187,7 +187,52 @@ final class DalvikVM: @unchecked Sendable {
             guard let base = pointer.baseAddress else { return "" }
             return String(cString: base)
         }
-        return text.isEmpty ? "Erreur Dalvik inconnue." : text
+        return text.isEmpty ? "Erreur JVM inconnue." : text
+    }
+
+    /// Candidate locations of the bundled `JvmRuntime` folder inside `Tachianime.app`.
+    static func bundledRuntimeCandidates() -> [URL] {
+        var candidates: [URL] = []
+        if let bundled = Bundle.main.url(forResource: "JvmRuntime", withExtension: nil) {
+            candidates.append(bundled)
+        }
+        if let resources = Bundle.main.resourceURL {
+            let url = resources.appendingPathComponent("JvmRuntime", isDirectory: true)
+            if !candidates.contains(url) { candidates.append(url) }
+        }
+        let root = Bundle.main.bundleURL.appendingPathComponent("JvmRuntime", isDirectory: true)
+        if !candidates.contains(root) { candidates.append(root) }
+        return candidates
+    }
+
+    /// Error shown when the app bundle does not embed the JVM runtime JARs fetched by
+    /// `scripts/fetch_jvm_runtime.sh` (jdk23.jar, kotlin-stdlib, kotlinx-serialization and
+    /// kotlinx-coroutines). A missing `kotlin-stdlib` makes extension class initialization
+    /// fail with a generic allocation error, so the cause is reported explicitly here.
+    static func missingRuntimeMessage() -> String {
+        let candidates = bundledRuntimeCandidates()
+        var bestMissing: [String] = [
+            "jdk23.jar",
+            "kotlin-stdlib-*.jar",
+            "kotlinx-serialization-json-jvm-*.jar",
+            "kotlinx-coroutines-core-jvm-*.jar"
+        ]
+        var location = candidates.first?.path ?? "Bundle.main/JvmRuntime"
+        for candidate in candidates {
+            let missing = DexToClassConverter.missingRuntimeArtifacts(in: candidate)
+            if missing.count < bestMissing.count {
+                bestMissing = missing
+                location = candidate.path
+            }
+            if missing.isEmpty {
+                break
+            }
+        }
+        let listing = bestMissing.isEmpty
+            ? "jdk23.jar, kotlin-stdlib-*.jar, kotlinx-serialization-json-jvm-*.jar, kotlinx-coroutines-core-jvm-*.jar"
+            : bestMissing.joined(separator: ", ")
+        return "Runtime JVM embarqué incomplet dans \(location) : \(listing). "
+            + "Exécutez scripts/fetch_jvm_runtime.sh avant de générer le projet Xcode."
     }
 
     func registerNativeDescriptor(_ descriptor: String) {
@@ -398,6 +443,23 @@ final class DalvikVM: @unchecked Sendable {
         return ref
     }
 
+    /// Allocates an instance and reports the detailed failure reason (class declared in
+    /// the DEX but absent from the translated JAR, missing Kotlin runtime, exception in
+    /// `<clinit>`, ...). Unlike `newObject`, this preserves the C error message.
+    func newObjectChecked(_ classDesc: String) throws -> UInt32 {
+        var ref: UInt32 = 0
+        var errorBuffer = [CChar](repeating: 0, count: 1024)
+        let status = errorBuffer.withUnsafeMutableBufferPointer { buffer -> Int32 in
+            classDesc.withCString { classPtr in
+                dv_vm_new_object_checked(handle, classPtr, &ref, buffer.baseAddress, buffer.count)
+            }
+        }
+        guard status == 0, ref != 0 else {
+            throw DalvikError.runtime(Self.errorMessage(errorBuffer))
+        }
+        return ref
+    }
+
     /// Allocates an instance and runs a constructor on it.
     func construct(
         _ classDesc: String,
@@ -405,9 +467,9 @@ final class DalvikVM: @unchecked Sendable {
         args: [DVValue] = [],
         native: AnyObject? = nil
     ) throws -> UInt32 {
-        let ref = newObject(classDesc, native: native)
-        guard ref != 0 else {
-            throw DalvikError.runtime("Allocation impossible pour \(classDesc).")
+        let ref = try newObjectChecked(classDesc)
+        if let native {
+            setNativeObject(native, for: ref)
         }
         _ = try invoke(classDesc: classDesc, method: "<init>", signature: signature, receiver: ref, args: args)
         return ref

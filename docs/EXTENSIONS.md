@@ -1,6 +1,6 @@
 # Guide des extensions APK/DEX de Tachianime
 
-Ce document décrit le format des dépôts d'extensions, l'installation, le moteur Dalvik embarqué (C11 + Swift), les shims natifs iOS, la gestion des défis navigateur, les filtres et les préférences dynamiques.
+Ce document décrit le format des dépôts d'extensions, l'installation, le moteur JVM bjvm embarqué (C11 + Swift), les shims natifs iOS, la gestion des défis navigateur, les filtres et les préférences dynamiques.
 
 ## 1. Principe
 
@@ -70,7 +70,7 @@ Un index au format **objet** est également accepté : `{ "name": String, "versi
 ## 3. Installation, mise à jour et désinstallation
 
 1. Ajouter l'URL de l'index dans **Explorer → Extensions → Dépôts** (feuille `ExtensionReposView`).
-2. Installer une extension depuis l'onglet Extensions : l'archive APK est téléchargée (taille contrôlée), son empreinte SHA-256 est vérifiée si l'index en fournit une, puis ses fichiers `classes.dex` / `classesN.dex` sont extraits et validés dans une session Dalvik temporaire ; la source est découverte et ses métadonnées lues.
+2. Installer une extension depuis l'onglet Extensions : l'archive APK est téléchargée (taille contrôlée), son empreinte SHA-256 est vérifiée si l'index en fournit une, puis tous ses fichiers `classes*.dex` sont extraits, fusionnés dans un JAR vérifié et exécutés dans une session JVM temporaire (`JvmExtensionRuntime`) ; la source est découverte et ses métadonnées lues.
 3. L'APK est enregistré sous `Application Support/Tachianime/Extensions/<id>/<version>.apk` ; le record SQLite complet est créé (paquet, version, code de version, langue, NSFW, icône, traduction, sources, chemin de l'APK, dépôt d'origine).
 4. En cas d'échec (APK illisible, aucun DEX, aucune source instanciable, empreinte incorrecte), aucun fichier ni record n'est conservé.
 5. La section « Mises à jour disponibles » liste les versions plus récentes des dépôts (`availableUpdates`) ; « Tout mettre à jour » (`updateAllExtensions()`) les installe à la suite. La mise à jour remplace l'APK et invalide la session en conservant les préférences.
@@ -80,7 +80,7 @@ Les sauvegardes `.zip` incluent les APK (`extensions/apk/<id>.apk`) ; une sauveg
 
 ---
 
-## 4. Architecture du moteur Dalvik (C11 + Swift)
+## 4. Architecture du moteur JVM bjvm (C11 + Swift)
 
 Le moteur vit dans `TachianimeKit/Sources/CDalvikVM` (C11) et `TachianimeKit/Sources/TachianimeKit/Core/DalvikVM` (Swift) :
 
@@ -90,9 +90,9 @@ Le moteur vit dans `TachianimeKit/Sources/CDalvikVM` (C11) et `TachianimeKit/Sou
 | Analyse DEX | `CDalvikVM/DexParser.h`, `CDalvikVM/DexParser.c` | En-tête `dex\n035`–`039`, contrôle d'intégrité, tables strings (MUTF-8) / types / protos / fields / methods / class_defs, `encoded_array` (valeurs statiques), `code_item` (registres, instructions, `tries`, `handlers`), décodage ULEB128 / SLEB128 / ULEB128p1, **contrôle strict des bornes** sur chaque lecture. |
 | Traduction DEX → JVM | `CDalvikVM/DexToClass.c`, `CDalvikVM/NativeStubs.c` | Traduction complète des classes DEX en classfiles standard (champs, méthodes, constructeurs, `<clinit>`, tables de saut, gestionnaires d'exceptions, constant pool), écriture d'un JAR en cache dans le dossier de l'extension une seule fois à l'installation, et génération de stubs pour les classes externes (méthodes `native` routées vers les shims, interfaces abstraites, champs statiques via `<clinit>`/`<sget>`). |
 | Backend JVM | `CDalvikVM/JvmBackend.c`, `Vendor/bjvm/` | Implémentation de l'API `dv_*` au-dessus de bjvm : résolution des méthodes (hiérarchie DEX, ponts covariants, interfaces, natifs), heap/tableaux/chaînes, champs réels et dynamiques, exceptions, enregistrement des méthodes natives avant chargement des classes, exécution des classfiles traduits sur une VM JVM C pure interpréteur (sans JIT ni pages WX). |
-| Runtime & cache | `Core/DalvikVM/DexToClassConverter.swift`, `Resources/JvmRuntime/` | Localise le runtime embarqué (`jdk23.jar`, JAR Kotlin/Kotlinx officiels téléchargés par `scripts/fetch_jvm_runtime.sh`), calcule l'empreinte des DEX, traduit une seule fois par version en `classes-translated.jar` dans `Application Support/Tachianime/Extensions/<id>/` et le fournit au VM via `dv_vm_set_cached_jar`. |
+| Runtime & cache | `Core/DalvikVM/DexToClassConverter.swift`, `Resources/JvmRuntime/` | Localise le runtime embarqué (`jdk23.jar`, JAR Kotlin/Kotlinx officiels téléchargés par `scripts/fetch_jvm_runtime.sh` depuis le bundle `Bundle.main/JvmRuntime`), calcule l'empreinte de tous les DEX, fusionne `classes*.dex` en un seul `classes-translated.jar` dans `Application Support/Tachianime/Extensions/<id>/`, vérifie que toutes les classes déclarées, la classe principale (`ExtensionGenerated` / `SourceFactory`) et ses superclasses sont présentes, écrit la liste `classes-translated.classes.txt` et fournit le JAR au VM via `dv_vm_set_cached_jar`. |
 | Pont Swift | `Core/DalvikVM/DalvikVM.swift`, `DalvikTypes.swift` | Wrapper `DalvikVM`, `DVValue`, registre de shims `DalvikShimRegistry` (handlers exacts, préfixes, solutions de repli), conversions C ↔ Swift, `DalvikShimHost` (`preferences`, `i18n`, `iconData`, `extensionId`). |
-| Session | `Core/DalvikVM/DalvikSession.swift`, `DalvikRuntime.swift` | Découverte des sources, index des classes et méthodes, invocation des hooks, SDK de source, conversion des réponses en DTO, file série par extension. |
+| Runtime | `Core/Extensions/JvmExtensionRuntime.swift`, `Core/DalvikVM/DalvikSession.swift` | Facade unique `JvmExtensionRuntime` : sessions bjvm paresseuses par extension (file série dédiée), découverte des sources, index des classes et méthodes, invocation des hooks, SDK de source, conversion des réponses en DTO. Aucun chemin d'exécution hérité n'est conservé. |
 | Stockage | `Core/DalvikVM/DalvikExtensionStorage.swift` | Chemins des APK, lecture/écriture/suppression atomiques. |
 | Hôte de source | `Core/DalvikVM/ExtensionSourceShims.swift` | Shims des classes de source : modèles, filtres, requêtes HTTP par défaut, extraction HTML, `setupPreferenceScreen`. |
 
@@ -238,7 +238,7 @@ Une même extension peut déclarer plusieurs sources (`sources[]` dans l'index o
 
 ---
 
-## 11. Limites connues du moteur Dalvik
+## 11. Limites connues du moteur JVM bjvm
 
 - **Coroutines réellement suspendues** : une méthode qui renvoie `COROUTINE_SUSPENDED` (suspension haut niveau) produit une erreur explicite ; les chaînes d'appels synchrones, `runBlocking`, `launch`/`async` et les callbacks Kotlin usuels fonctionnent.
 - **Sérialisation typée** : les arbres JSON `kotlinx.serialization` (`JsonObject`, `JsonArray`, `JsonElement`) et Gson (mapping vers les DTO du DEX) sont pris en charge ; le décodage générique `decodeFromString` vers une classe générée n'est pas émulé.
@@ -261,7 +261,7 @@ Une même extension peut déclarer plusieurs sources (`sources[]` dans l'index o
 | Liste vide sans erreur | La source a renvoyé une page vide ou une exception a été interceptée par son propre `try`/`catch`. |
 | Absence de filtres | La source n'implémente pas `getFilterList` ; les filtres restent indisponibles mais le catalogue fonctionne. |
 | Défi navigateur (Cloudflare) | Le shim WebView charge d'abord la page dans une WKWebView invisible et attend la résolution ; si le défi persiste, la feuille interactive s'ouvre automatiquement. Après validation et « Terminé », les cookies (`cf_clearance`) et le User-Agent sont partagés avec `OkHttpClient`. Le bouton WebView des écrans Source et Détails permet aussi d'ouvrir la page manuellement. |
-| « Moteur Dalvik : source suspendue » | La source utilise une coroutine réellement suspendue au niveau supérieur ; utiliser `runBlocking` ou des appels synchrones dans l'extension. |
+| « Moteur JVM : source suspendue » | La source utilise une coroutine réellement suspendue au niveau supérieur ; utiliser `runBlocking` ou des appels synchrones dans l'extension. |
 | Échec de l'auto-test C11 | Relancer les commandes de [BUILD.md](BUILD.md) (§3.5) et vérifier que `python3` et `cc` sont disponibles. |
 
 ---

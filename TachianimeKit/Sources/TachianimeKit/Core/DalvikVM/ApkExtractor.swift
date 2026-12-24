@@ -16,6 +16,9 @@ struct ExtractedAPK: Sendable {
     var versionName: String?
     var versionCode: Int?
     var label: String?
+
+    /// Entry names of every extracted DEX image, in load order (`classes.dex`, `classes2.dex`, ...).
+    var dexNames: [String] { dexFiles.map { $0.name } }
 }
 
 /// Extracts the Dalvik bytecode (`classes.dex`, `classes2.dex`, ...), the bundled
@@ -41,23 +44,33 @@ enum ApkExtractor {
             throw DalvikError.invalidAPK("archive ZIP illisible (\(error.localizedDescription)).")
         }
 
-        var found: [(number: Int, entry: Entry)] = []
+        // Every root `classes.dex` / `classesN.dex` entry is collected: recent extensions split
+        // their classes across several DEX images (multi-DEX), and the generated entry point
+        // (`ExtensionGenerated`) may live in any of them.
+        var found: [(number: Int, name: String, entry: Entry)] = []
+        var seenNumbers: [Int: String] = [:]
         for entry in archive where entry.type == .file {
-            if let number = dexNumber(entry.path) {
-                found.append((number, entry))
+            let name = normalizedEntryPath(entry.path)
+            guard let number = dexNumber(name) else { continue }
+            if let previous = seenNumbers[number] {
+                throw DalvikError.invalidAPK("entrée DEX dupliquée pour le numéro \(number) : \(previous) et \(name).")
             }
+            seenNumbers[number] = name
+            found.append((number, name, entry))
         }
         guard !found.isEmpty else {
             throw DalvikError.missingDEX("classes.dex est absent de l'archive.")
         }
-        found.sort { $0.number < $1.number }
+        found.sort { lhs, rhs in
+            lhs.number != rhs.number ? lhs.number < rhs.number : lhs.name < rhs.name
+        }
 
         var results: [ExtractedDEX] = []
         var total = 0
         for item in found {
             let declaredSize = item.entry.uncompressedSize
             guard declaredSize <= UInt64(maximumDEXSize) else {
-                throw DalvikError.invalidAPK("\(item.entry.path) dépasse la taille maximale autorisée.")
+                throw DalvikError.invalidAPK("\(item.name) dépasse la taille maximale autorisée.")
             }
             let size = Int(declaredSize)
             guard total + size <= maximumTotalSize else {
@@ -70,19 +83,38 @@ enum ApkExtractor {
                     data.append(chunk)
                 }
             } catch {
-                throw DalvikError.invalidAPK("lecture de \(item.entry.path) impossible (\(error.localizedDescription)).")
+                throw DalvikError.invalidAPK("lecture de \(item.name) impossible (\(error.localizedDescription)).")
             }
             guard !data.isEmpty else { continue }
             guard data.count <= maximumDEXSize else {
-                throw DalvikError.invalidAPK("\(item.entry.path) dépasse la taille maximale autorisée.")
+                throw DalvikError.invalidAPK("\(item.name) dépasse la taille maximale autorisée.")
+            }
+            guard hasValidDEXMagic(data) else {
+                throw DalvikError.invalidDEX("\(item.name) n'est pas une image DEX valide (en-tête dex\\n035 à dex\\n041 attendu).")
             }
             total += data.count
-            results.append(ExtractedDEX(name: item.entry.path, data: data))
+            results.append(ExtractedDEX(name: item.name, data: data))
         }
         guard !results.isEmpty else {
             throw DalvikError.missingDEX("les fichiers DEX de l'archive sont vides.")
         }
         return results
+    }
+
+    /// Validates the 8-byte DEX header: `dex\n` followed by a 3-digit version in 035...041 and a NUL byte.
+    static func hasValidDEXMagic(_ data: Data) -> Bool {
+        guard data.count >= 8 else { return false }
+        let header = [UInt8](data.prefix(8))
+        guard header[0] == 0x64, header[1] == 0x65, header[2] == 0x78, header[3] == 0x0A, header[7] == 0 else {
+            return false
+        }
+        guard header[4] >= 0x30, header[4] <= 0x39,
+              header[5] >= 0x30, header[5] <= 0x39,
+              header[6] >= 0x30, header[6] <= 0x39 else {
+            return false
+        }
+        let version = Int(header[4] - 0x30) * 100 + Int(header[5] - 0x30) * 10 + Int(header[6] - 0x30)
+        return version >= 35 && version <= 41
     }
 
     // MARK: - Full APK extraction
@@ -209,11 +241,11 @@ enum ApkExtractor {
 
     private static func dexNumber(_ path: String) -> Int? {
         let normalized = normalizedEntryPath(path)
-        guard !normalized.contains("/") else { return nil }
+        guard !normalized.contains("/"), !normalized.contains("\\") else { return nil }
         guard normalized.hasPrefix("classes"), normalized.hasSuffix(".dex") else { return nil }
         let middle = normalized.dropFirst("classes".count).dropLast(".dex".count)
         if middle.isEmpty { return 1 }
-        guard middle.allSatisfy({ $0.isNumber }), let number = Int(middle), number >= 2 else { return nil }
+        guard middle.allSatisfy({ $0.isASCII && $0.isNumber }), let number = Int(middle), number >= 2 else { return nil }
         return number
     }
 

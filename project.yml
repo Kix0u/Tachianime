@@ -147,6 +147,10 @@ targets:
     platform: iOS
     sources:
       - path: Tachianime
+      # Folder reference copied verbatim into Tachianime.app/JvmRuntime so the app bundle
+      # contains jdk23.jar, kotlin-stdlib-*.jar and the kotlinx-*-jvm jars loaded by bjvm
+      # from Bundle.main. scripts/fetch_jvm_runtime.sh must run before `xcodegen generate`
+      # (the jars are gitignored and fetched on demand).
       - path: Resources/JvmRuntime
         type: folder
         buildPhase: resources

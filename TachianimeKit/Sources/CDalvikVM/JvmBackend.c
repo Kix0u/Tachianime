@@ -772,6 +772,15 @@ static int ensure_prepared(dv_vm *vm, char *err, size_t err_len) {
     vm->jvm = jvm;
     vm->temp_jar = temp_jar;
 
+    /* Kotlin extensions need the bundled standard library on the classpath. Fail
+     * with an actionable message instead of a later opaque allocation error. */
+    if (vm->dex_count > 0 && !tjvm_class_exists_quiet(vm->jvm, "kotlin/jvm/internal/Intrinsics")) {
+        set_err(err, err_len,
+                "Runtime Kotlin introuvable : kotlin-stdlib manquant dans JvmRuntime (Bundle.main/JvmRuntime).");
+        drop_prepared_state(vm);
+        return DV_ERR_EXCEPTION;
+    }
+
     stub_plan *plan = NULL;
     char stub_err[512] = {0};
     int plan_rc = native_stubs_build(vm->dexes, vm->dex_count, class_exists_cb, vm, &plan, stub_err,
@@ -1442,8 +1451,9 @@ DV_API int dv_vm_new_instance(dv_vm *vm, const char *class_desc, uint32_t *out_r
     if (err && err_len) err[0] = 0;
     if (out_ref) *out_ref = 0;
     if (!vm || !class_desc || !out_ref) return DV_ERR_INVALID_ARGUMENT;
-    uint32_t ref = dv_new_object(vm, class_desc);
-    if (ref == 0) {
+    uint32_t ref = 0;
+    int alloc_rc = dv_vm_new_object_checked(vm, class_desc, &ref, err, err_len);
+    if (alloc_rc != DV_OK || ref == 0) {
         if (!err || !err[0]) set_err(err, err_len, "Allocation impossible : %s", class_desc);
         return DV_ERR_EXCEPTION;
     }
@@ -1513,32 +1523,82 @@ DV_API const char *dv_ref_class(dv_vm *vm, uint32_t ref) {
     return entry ? entry->descriptor : NULL;
 }
 
-DV_API uint32_t dv_new_object(dv_vm *vm, const char *class_desc) {
-    if (!vm || !class_desc) return 0;
-    char err[512];
-    if (ensure_prepared(vm, err, sizeof(err)) != DV_OK) return 0;
+/* Allocates an instance and reports the real cause of a failure (missing runtime,
+ * DEX class absent from the translated JAR, Java exception during <clinit>, ...). */
+static uint32_t dv_new_object_ex(dv_vm *vm, const char *class_desc, char *err, size_t err_len) {
+    if (err && err_len) err[0] = 0;
+    if (!vm || !class_desc) {
+        set_err(err, err_len, "Classe invalide.");
+        return 0;
+    }
+    if (ensure_prepared(vm, err, err_len) != DV_OK) {
+        if (!err || !err[0]) set_err(err, err_len, "Initialisation du moteur JVM impossible.");
+        return 0;
+    }
     char internal[512];
     const char *host_proxy = host_proxy_internal_for_desc(class_desc);
     if (host_proxy) snprintf(internal, sizeof(internal), "%s", host_proxy);
     else internal_of_desc(class_desc, internal, sizeof(internal));
     if (!tjvm_class_exists_quiet(vm->jvm, internal)) {
-        if (!ds_contains(&vm->known_classes, class_desc)) {
-            uint8_t *bytes = NULL;
-            size_t size = 0;
-            if (native_stub_make_empty(class_desc, &bytes, &size) != DV_OK) return 0;
-            char derr[512] = {0};
-            int rc = tjvm_define_class(vm->jvm, internal, bytes, size, derr, sizeof(derr));
-            free(bytes);
-            if (rc != TJVM_OK) return 0;
-            ds_add(&vm->known_classes, class_desc);
+        if (ds_contains(&vm->known_classes, class_desc)) {
+            set_err(err, err_len,
+                    "Classe declaree dans le DEX mais absente du JAR traduit : %s (multi-DEX incomplet ou JAR corrompu).",
+                    class_desc);
+            return 0;
         }
+        uint8_t *bytes = NULL;
+        size_t size = 0;
+        if (native_stub_make_empty(class_desc, &bytes, &size) != DV_OK) {
+            set_err(err, err_len, "Generation de la classe hote impossible : %s", class_desc);
+            return 0;
+        }
+        char derr[512] = {0};
+        int rc = tjvm_define_class(vm->jvm, internal, bytes, size, derr, sizeof(derr));
+        free(bytes);
+        if (rc != TJVM_OK) {
+            set_err(err, err_len, "Definition de la classe hote impossible (%s) : %s", class_desc,
+                    derr[0] ? derr : "erreur");
+            return 0;
+        }
+        ds_add(&vm->known_classes, class_desc);
     }
     char jerr[512] = {0};
     tjvm_object *obj = tjvm_new_object(vm->jvm, internal, jerr, sizeof(jerr));
-    if (!obj) return 0;
+    if (!obj) {
+        if (jerr[0]) {
+            set_err(err, err_len, "Instanciation de %s impossible : %s", class_desc, jerr);
+        } else {
+            set_err(err, err_len,
+                    "Instanciation de %s impossible : allocation ou initialisation refusee par bjvm.",
+                    class_desc);
+        }
+        return 0;
+    }
     uint32_t ref = ref_intern(vm, obj, class_desc, 0);
-    if (ref) vm->refs[ref].is_native = 1;
+    if (!ref) {
+        set_err(err, err_len, "Reference JVM introuvable pour %s.", class_desc);
+        return 0;
+    }
+    vm->refs[ref].is_native = 1;
     return ref;
+}
+
+DV_API int dv_vm_new_object_checked(dv_vm *vm, const char *class_desc, uint32_t *out_ref, char *err,
+                                    size_t err_len) {
+    if (err && err_len) err[0] = 0;
+    if (out_ref) *out_ref = 0;
+    if (!vm || !class_desc || !out_ref) return DV_ERR_INVALID_ARGUMENT;
+    uint32_t ref = dv_new_object_ex(vm, class_desc, err, err_len);
+    if (ref == 0) {
+        if (!err || !err[0]) set_err(err, err_len, "Allocation impossible : %s", class_desc);
+        return DV_ERR_EXCEPTION;
+    }
+    *out_ref = ref;
+    return DV_OK;
+}
+
+DV_API uint32_t dv_new_object(dv_vm *vm, const char *class_desc) {
+    return dv_new_object_ex(vm, class_desc, NULL, 0);
 }
 
 static char array_element_letter(int32_t kind) {

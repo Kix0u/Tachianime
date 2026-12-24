@@ -65,7 +65,7 @@ private enum DalvikPageKind {
     case search
 }
 
-/// One isolated Dalvik VM session bound to one installed APK extension. All work runs on `queue`.
+/// One isolated bjvm VM session bound to one installed APK extension. All work runs on `queue`.
 final class DalvikSession: @unchecked Sendable {
     let extensionId: String
     let signature: String
@@ -158,14 +158,14 @@ final class DalvikSession: @unchecked Sendable {
 
     private func requireVM() throws -> DalvikVM {
         guard let vm else {
-            throw DalvikError.runtime("Moteur Dalvik non initialisé.")
+            throw DalvikError.runtime("Moteur JVM bjvm non initialisé.")
         }
         return vm
     }
 
     private func requireHost() throws -> DalvikShimHost {
         guard let host else {
-            throw DalvikError.runtime("Hôte Dalvik non initialisé.")
+            throw DalvikError.runtime("Hôte JVM non initialisé.")
         }
         return host
     }
@@ -201,14 +201,42 @@ final class DalvikSession: @unchecked Sendable {
         installLanguageShims(registry: registry)
         installSourceShims(registry: registry, host: host)
         let dexImages = extracted.dexFiles.map { $0.data }
-        let cachedJar = try DexToClassConverter.ensureCachedJar(extensionId: extensionId, dexFiles: dexImages)
-        vm.setCachedJar(cachedJar.path)
+        // Inspect every classes*.dex image before translating so the main extension class
+        // (ExtensionGenerated / SourceFactory) can be verified in the unified JAR.
         for file in extracted.dexFiles {
             let inspect = try Self.loadInspectDEX(file.data)
             inspectDexes.append((inspect.dex, inspect.buffer))
-            try vm.addDEX(file.data)
         }
         indexClasses()
+        var mainDescriptors: [String] = []
+        for descriptor in [findFactoryClass(), findSourceClass()].compactMap({ $0 }) where !mainDescriptors.contains(descriptor) {
+            mainDescriptors.append(descriptor)
+        }
+        let cachedJar = try DexToClassConverter.ensureCachedJar(
+            extensionId: extensionId,
+            dexFiles: dexImages,
+            requiredDescriptors: mainDescriptors
+        )
+        vm.setCachedJar(cachedJar.path)
+        for file in extracted.dexFiles {
+            try vm.addDEX(file.data)
+        }
+        let report = try DexToClassConverter.verifyTranslatedJar(
+            jarURL: cachedJar,
+            dexFiles: dexImages,
+            requiredDescriptors: mainDescriptors
+        )
+        print("[Tachianime][jvm] \(extensionId) : \(report.classNames.count) classes, principale=\(report.resolvedMainClass ?? "?")")
+        if !report.missingDeclaredClasses.isEmpty {
+            throw DalvikError.invalidDEX(
+                "classes DEX absentes du JAR traduit : \(report.missingDeclaredClasses.joined(separator: ", "))"
+            )
+        }
+        if !report.missingSuperChain.isEmpty {
+            throw DalvikError.invalidDEX(
+                "superclasses DEX absentes du JAR traduit : \(report.missingSuperChain.joined(separator: ", "))"
+            )
+        }
         try prepareSource()
     }
 
@@ -425,16 +453,31 @@ final class DalvikSession: @unchecked Sendable {
                     }
                 }
             } catch {
-                // Fall through to direct source discovery.
+                // Fall through to direct source discovery when a concrete source exists.
+                if findSourceClass() == nil {
+                    throw DalvikError.runtime("instanciation de \(factoryDescriptor) impossible (\(Self.reason(of: error)))")
+                }
             }
         }
         if let sourceDescriptor = findSourceClass() {
-            let ref = try vm.newInstance(sourceDescriptor)
-            sourceRefs = [ref]
-            sourceRef = ref
-            return
+            do {
+                let ref = try vm.newInstance(sourceDescriptor)
+                sourceRefs = [ref]
+                sourceRef = ref
+                return
+            } catch {
+                throw DalvikError.runtime("instanciation de \(sourceDescriptor) impossible (\(Self.reason(of: error)))")
+            }
         }
         throw DalvikError.classNotFound("aucune source d'animés instanciable dans le bytecode")
+    }
+
+    /// Human-readable cause of an engine error, without adding a second error prefix.
+    private static func reason(of error: Error) -> String {
+        if let localized = error as? LocalizedError, let description = localized.errorDescription, !description.isEmpty {
+            return description
+        }
+        return error.localizedDescription
     }
 
     // MARK: Source metadata

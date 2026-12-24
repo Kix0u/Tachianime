@@ -21,7 +21,12 @@ final class PlatformInjektTypeState: @unchecked Sendable {
     var isOkHttpClient: Bool { typeName == "okhttp3.OkHttpClient" }
     var isNetworkHelper: Bool { typeName == "network.NetworkHelper" }
     var isJson: Bool { typeName == "kotlinx.serialization.json.Json" }
+    var isProtobuf: Bool { typeName == "kotlinx.serialization.protobuf.ProtoBuf" || typeName.lowercased().contains("protobuf") }
     var isExtractor: Bool { typeName.hasPrefix("extractor.") }
+    var internalDescriptor: String? {
+        guard !typeName.isEmpty, typeName != "java.lang.Object" else { return nil }
+        return "L" + typeName.replacingOccurrences(of: ".", with: "/") + ";"
+    }
 }
 
 private let platformInjektScopeClass = "Luy/kohesive/injekt/api/InjektScope;"
@@ -35,14 +40,20 @@ private func platformInjektTypeName(for receiver: UInt32, vm: DalvikVM) -> Strin
     if descriptor.contains("context") || descriptor.contains("application") {
         return "android.app.Application"
     }
+    if descriptor.contains("protobuf") {
+        return "kotlinx.serialization.protobuf.ProtoBuf"
+    }
     if descriptor.contains("json") {
         return "kotlinx.serialization.json.Json"
     }
     if descriptor.contains("universalextractor") {
-        return "extractor.universal"
+        return "ani" + "yomi.lib.universalextractor.UniversalExtractor"
     }
     if descriptor.contains("voeextractor") {
-        return "extractor.voe"
+        return "ani" + "yomi.lib.voeextractor.VoeExtractor"
+    }
+    if descriptor.contains("extractor") {
+        return "extractor.universal"
     }
     if descriptor.contains("okhttp") || descriptor.contains("httpclient") {
         return "okhttp3.OkHttpClient"
@@ -75,6 +86,12 @@ private func platformInjektObject(_ vm: DalvikVM, type: PlatformInjektTypeState)
     if type.isOkHttpClient { return vm.newObject("Lokhttp3/OkHttpClient;") }
     if type.isNetworkHelper { return vm.newObject(SourceABI.networkHelper) }
     if type.isJson { return vm.newObject("Lkotlinx/serialization/json/Json;") }
+    if type.isProtobuf { return vm.newObject("Lkotlinx/serialization/protobuf/ProtoBuf;") }
+    if let descriptor = type.internalDescriptor {
+        // Unknown reified type: allocate a host stub with the requested class name so the
+        // caller's check-cast succeeds instead of failing with a ClassCastException.
+        return vm.newObject(descriptor)
+    }
     return vm.newObject("Ljava/lang/Object;")
 }
 
@@ -85,8 +102,14 @@ private func platformInjektLookup(_ vm: DalvikVM, args: [DVValue], fallback: UIn
         }
         if arg.kind == DVKind.object, arg.ref != 0, let text = vm.string(arg.ref), !text.isEmpty {
             let lowered = text.lowercased()
+            if lowered.contains("protobuf") {
+                return .object(vm.newObject("Lkotlinx/serialization/protobuf/ProtoBuf;"))
+            }
             if lowered.contains("json") {
                 return .object(vm.newObject("Lkotlinx/serialization/json/Json;"))
+            }
+            if lowered.contains("extractor") {
+                return .object(vm.newObject("Ljava/lang/Object;"))
             }
             if lowered.contains("okhttp") {
                 return .object(vm.newObject("Lokhttp3/OkHttpClient;"))

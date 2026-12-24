@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Download two real, public APK extensions and extract their DEX files.
+"""Download two real, public APK extensions and extract all their DEX files.
 
 The repository index is a public JSON list. Entries are selected by the last
 component of their package name (``...animesama`` / ``...samehadaku``); the
 APK URL is always built from the ``apk`` field of the index entry, below the
 ``apk/`` directory that sits next to ``index.min.json``.
 
+Every root ``classes*.dex`` member of the archive (``classes.dex``,
+``classes2.dex``, ``classes3.dex``, ...) is extracted, sorted in APK order.
+
 Output layout::
 
     <out-dir>/dex/<slug>/classes.dex   (plus classes2.dex, ... when present)
-    <out-dir>/manifest.json            (source labels, versions, DEX paths)
+    <out-dir>/manifest.json            (source labels, versions, APK path, DEX paths)
 
 ``--dex-dir`` reuses already extracted DEX trees (``<dex-dir>/<slug>/classes.dex``)
 without any network access. ``--offline`` reuses cached archives in
@@ -20,6 +23,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import urllib.request
@@ -36,10 +40,20 @@ SOURCES = [
 MAX_ARCHIVE_BYTES = 40 * 1024 * 1024
 MAX_DEX_BYTES = 32 * 1024 * 1024
 USER_AGENT = "Tachianime-E2E/1.0"
+DEX_NAME_RE = re.compile(r"^classes(\d*)\.dex$")
 
 
 def log(message):
     print("[fetch] %s" % message, flush=True)
+
+
+def dex_sort_key(name):
+    """Sorts classes.dex, classes2.dex, ..., classes10.dex in natural order."""
+    match = DEX_NAME_RE.match(name)
+    if not match:
+        return (10 ** 9, name)
+    number = match.group(1)
+    return (1 if not number else int(number), name)
 
 
 def http_get(url, timeout=45):
@@ -74,10 +88,10 @@ def apk_url_for(index_url, apk_name):
 
 
 def extract_dex(apk_path, slug_dir):
-    """Extracts classes.dex, classes2.dex, ... into slug_dir, returns paths."""
+    """Extracts every root classes*.dex into slug_dir in natural order."""
     if os.path.isdir(slug_dir):
         for name in os.listdir(slug_dir):
-            if name.endswith(".dex"):
+            if DEX_NAME_RE.match(name):
                 os.remove(os.path.join(slug_dir, name))
     os.makedirs(slug_dir, exist_ok=True)
     extracted = []
@@ -85,11 +99,11 @@ def extract_dex(apk_path, slug_dir):
         members = [
             (name, archive.getinfo(name).file_size)
             for name in archive.namelist()
-            if name.startswith("classes") and name.endswith(".dex") and "/" not in name
+            if "/" not in name and DEX_NAME_RE.match(name)
         ]
         if not members:
             raise RuntimeError("no classes*.dex entry in %s" % apk_path)
-        members.sort(key=lambda item: (len(item[0]), item[0]))
+        members.sort(key=lambda item: dex_sort_key(item[0]))
         for name, size in members:
             if size <= 0 or size > MAX_DEX_BYTES:
                 raise RuntimeError("invalid DEX size for %s: %d" % (name, size))
@@ -105,7 +119,7 @@ def extract_dex(apk_path, slug_dir):
 def has_magic(path):
     try:
         with open(path, "rb") as handle:
-            return handle.read(4) in (b"dex\n",)
+            return handle.read(4) == b"dex\n"
     except OSError:
         return False
 
@@ -118,7 +132,7 @@ def sha256_of(path):
     return digest.hexdigest()[:16]
 
 
-def manifest_entry(key, slug, label, entry, dex_paths):
+def manifest_entry(key, slug, label, entry, dex_paths, apk_path=None):
     return {
         "key": key,
         "slug": slug,
@@ -126,9 +140,11 @@ def manifest_entry(key, slug, label, entry, dex_paths):
         "name": entry.get("name") if entry else label,
         "version": entry.get("version") if entry else None,
         "pkg": entry.get("pkg") if entry else None,
+        "apk": os.path.abspath(apk_path) if apk_path else None,
         "dex": [os.path.abspath(path) for path in dex_paths],
-        "sha256": [sha256_of(path) for path in dex_paths],
-        "bytes": [os.path.getsize(path) for path in dex_paths],
+        "dex_names": [os.path.basename(path) for path in sorted(dex_paths, key=lambda p: dex_sort_key(os.path.basename(p)))],
+        "sha256": [sha256_of(path) for path in sorted(dex_paths, key=lambda p: dex_sort_key(os.path.basename(p)))],
+        "bytes": [os.path.getsize(path) for path in sorted(dex_paths, key=lambda p: dex_sort_key(os.path.basename(p)))],
     }
 
 
@@ -137,12 +153,15 @@ def copy_existing_dex(dex_dir, slug, target_dir):
     if not os.path.isdir(source_dir):
         return None
     candidates = sorted(
-        name for name in os.listdir(source_dir)
-        if name.startswith("classes") and name.endswith(".dex") and "/" not in name
+        (name for name in os.listdir(source_dir) if DEX_NAME_RE.match(name)),
+        key=dex_sort_key,
     )
     if not candidates:
         return None
     os.makedirs(target_dir, exist_ok=True)
+    for name in os.listdir(target_dir):
+        if DEX_NAME_RE.match(name) and name not in candidates:
+            os.remove(os.path.join(target_dir, name))
     copied = []
     for name in candidates:
         source = os.path.join(source_dir, name)
@@ -262,8 +281,9 @@ def main(argv=None):
             log("INVALID DEX magic for %s" % label)
             status = 1
             continue
-        manifest["sources"].append(manifest_entry(key, slug, label, entry, dex_paths))
-        log("%s v%s -> %s" % (label, entry.get("version"), ", ".join(dex_paths)))
+        manifest["sources"].append(manifest_entry(key, slug, label, entry, dex_paths, apk_path))
+        log("%s v%s -> %s" % (label, entry.get("version"),
+                              ", ".join("%s (%d bytes)" % (os.path.basename(p), os.path.getsize(p)) for p in dex_paths)))
 
     manifest_path = os.path.join(out_dir, "manifest.json")
     with open(manifest_path, "w", encoding="utf-8") as handle:

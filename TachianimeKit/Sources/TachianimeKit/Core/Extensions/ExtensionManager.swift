@@ -18,7 +18,7 @@ private struct FeedJob: Sendable {
     let filters: [String: String]
 }
 
-/// Owns installed extensions, user-added repositories, the Dalvik runtime and every browse operation.
+/// Owns installed extensions, user-added repositories, the JVM runtime and every browse operation.
 @MainActor
 final class ExtensionManager: ObservableObject {
     @Published private(set) var installed: [InstalledExtension] = []
@@ -278,7 +278,7 @@ final class ExtensionManager: ObservableObject {
         return try await installAPK(extension: ext, repositoryURL: repositoryURL)
     }
 
-    /// Downloads, validates and installs a Dalvik APK extension. The archive is stored on disk
+    /// Downloads, validates and installs an APK extension. The archive is stored on disk
     /// and its identifier, package name, version, sources and relative APK path are saved in SQLite.
     private func installAPK(extension ext: RepositoryExtension, repositoryURL: String) async throws -> InstalledExtension {
         let id = ext.id.trimmingCharacters(in: .whitespacesAndNewlines)
