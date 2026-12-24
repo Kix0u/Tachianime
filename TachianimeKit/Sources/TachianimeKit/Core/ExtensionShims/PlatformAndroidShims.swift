@@ -298,6 +298,76 @@ private func handleAndroidCall(
         }
     }
 
+    if classDesc.contains("Activity;") {
+        switch method {
+        case "<init>":
+            return .void
+        case "finish", "onCreate", "onStart", "onResume", "onPause", "onStop", "onDestroy", "setContentView", "runOnUiThread":
+            return .void
+        case "getIntent":
+            return .object(vm.newObject("Landroid/content/Intent;"))
+        default:
+            break
+        }
+    }
+
+    if classDesc.contains("Toast;") {
+        switch method {
+        case "makeText":
+            return .object(vm.newObject("Landroid/widget/Toast;"))
+        case "show", "cancel", "setGravity", "setMargin", "setView", "setDuration", "<init>":
+            return .void
+        case "getView":
+            return .object(vm.newObject("Landroid/view/View;"))
+        default:
+            return .void
+        }
+    }
+
+    if classDesc.contains("android/view/View;") || classDesc.contains("android/widget/TextView;") {
+        switch method {
+        case "<init>":
+            return .void
+        case "findViewById", "getRootView":
+            return receiver != 0 ? .object(receiver) : .nullObject
+        case "getError":
+            return vm.fieldString(receiver, "error").map { .object(vm.newString($0)) } ?? .nullObject
+        case "setError":
+            vm.setFieldString(receiver, "error", DVLSupport.stringArg(vm, args, 0))
+            return .void
+        case "setEnabled", "setText", "setHint", "setInputType", "setVisibility", "setBackgroundColor", "setPadding", "setTextSize", "setSingleLine", "addTextChangedListener", "setOnClickListener", "setOnFocusChangeListener", "setImeOptions", "setMaxLines", "setGravity", "requestFocus", "setTextColor":
+            return .void
+        case "getText":
+            return vm.fieldString(receiver, "text").map { .object(vm.newString($0)) } ?? .object(vm.newString(""))
+        case "getVisibility":
+            return .int32(0)
+        case "isEnabled":
+            return .bool(true)
+        default:
+            return .void
+        }
+    }
+
+    if classDesc.contains("BitmapFactory") {
+        if method == "decodeStream" || method == "decodeByteArray" || method == "decodeFile" || method == "decodeResource" {
+            return .nullObject
+        }
+        return .nullObject
+    }
+
+    if classDesc.contains("MediaMetadataRetriever") {
+        switch method {
+        case "<init>":
+            return .void
+        case "extractMetadata":
+            return .nullObject
+        case "release", "setDataSource":
+            return .void
+        default:
+            return .nullObject
+        }
+    }
+
     if classDesc.contains("Context;") || classDesc.contains("ContextWrapper;") || classDesc.contains("Application;") {
         switch method {
         case "<init>":
@@ -402,6 +472,13 @@ private func handleAndroidCall(
             let raw = DVLSupport.stringArg(vm, args, 0) ?? ""
             let ref = vm.newObject("Landroid/net/Uri;")
             vm.setNativeObject(PlatformUriState(value: raw), for: ref)
+            return .object(ref)
+        }
+        if method == "fromFile" {
+            let fileRef = DVLSupport.ref(args, 0)
+            let path = vm.nativeObject(for: fileRef, as: PlatformFileState.self)?.path ?? ""
+            let ref = vm.newObject("Landroid/net/Uri;")
+            vm.setNativeObject(PlatformUriState(value: path.isEmpty ? "" : "file://" + path), for: ref)
             return .object(ref)
         }
         if method == "withAppendedPath" {
@@ -839,6 +916,36 @@ private func handleAndroidCall(
             } catch {
                 return .bool(false)
             }
+        case "createTempFile":
+            let prefix = DVLSupport.stringArg(vm, args, 0) ?? "tachianime"
+            let suffix = DVLSupport.stringArg(vm, args, 1) ?? ".tmp"
+            let directory = FileManager.default.temporaryDirectory
+            let url = directory.appendingPathComponent(prefix + UUID().uuidString + suffix)
+            FileManager.default.createFile(atPath: url.path, contents: Data())
+            let ref = vm.newObject("Ljava/io/File;")
+            vm.setNativeObject(PlatformFileState(path: url.path), for: ref)
+            return .object(ref)
+        case "createTempFile2":
+            return .object(receiver)
+        case "deleteOnExit":
+            return .void
+        case "isAbsolute":
+            return .bool(state.path.hasPrefix("/"))
+        case "getCanonicalPath", "getAbsoluteFile":
+            if method == "getAbsoluteFile" { return .object(receiver) }
+            return .object(vm.newString(state.path))
+        case "canRead", "canWrite":
+            return .bool(manager.fileExists(atPath: state.path))
+        case "setLastModified", "setReadable", "setWritable", "setExecutable":
+            return .bool(true)
+        case "toURI", "toURL":
+            return .object(vm.newString("file://" + state.path))
+        case "hashCode":
+            return .int32(DVLSupport.javaStringHash(state.path))
+        case "equals":
+            let other = DVLSupport.asRef(args.first ?? .nullObject)
+            let otherPath = other == 0 ? "" : (vm.nativeObject(for: other, as: PlatformFileState.self)?.path ?? "")
+            return .bool(!otherPath.isEmpty && otherPath == state.path)
         default:
             throw DalvikError.methodNotFound("\(classDesc)->\(method)\(signature)")
         }

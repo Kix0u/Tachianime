@@ -98,7 +98,8 @@ Le moteur vit dans `TachianimeKit/Sources/CDalvikVM` (C11) et `TachianimeKit/Sou
 Caractéristiques principales :
 
 - **Registres et valeurs** : chaque frame possède ses registres virtuels ; les valeurs manipulées par le pont sont des `dv_value` (entier, flottant, double, référence d'objet ou nul).
-- **Classes et dispatch** : les méthodes natives (shims) sont résolues avant le bytecode ; le dispatch virtuel remonte la hiérarchie des classes, les méthodes `abstract`/`native` sans shim déclenchent une erreur explicite.
+- **Classes et dispatch** : la résolution (`resolve_method` dans `DalvikVM.c`) parcourt la classe et ses superclasses, tient compte des méthodes pont (covariance des types de retour), des interfaces implémentées et ne consulte les shims natifs qu'en dernier recours ; les méthodes `abstract`/`native` sans shim déclenchent une erreur explicite. `dv_vm_resolve_signature` expose cette résolution au pont Swift (`DalvikVM.resolveMethodSignature`) : `DVLInvoke.callMethod` choisit la signature réelle avant un appel unique et propage l'erreur d'origine au lieu de la masquer par une dernière tentative. Les lambdas et références de méthode (`Object->invoke`) sont résolues vers `kotlin.jvm.functions.FunctionN` et les objets fonction du DEX.
+- **Assignabilité des types natifs** : `check-cast` et `instance-of` reconnaissent les hiérarchies des types émulés (OkHttp `Response` → `Closeable`, Okio, Jsoup, collections Java/Kotlin, Android, JSON) via une table d'assignabilité native (`dv_native_assignable`) en complément des classes du DEX.
 - **Constructeurs et champs statiques** : `<clinit>` est exécuté au premier accès ; les champs statiques hors DEX passent par des handlers natifs (`<sget>`/`<sput>` conventionnels).
 - **Exceptions** : `throw`, conversions et erreurs d'exécution sont représentés comme exceptions Dalvik ; les blocs `try`/`catch` du bytecode sont pris en charge et une exception non interceptée devient une `ExtensionError.dalvik` lisible.
 - **SDK de source exposé** : `getPopularAnime(page)`, `getLatestUpdates(page)`, `getSearchAnime(page, query, filters)`, `getAnimeDetails(anime)`, `getEpisodeList(anime)`, `getVideoList(episode)`, `getUrlWithoutDomain`, `getVersionId`, `supportsLatest`, `SourceFactory.createSources()` et calcul déterministe de l'identifiant de source (`generatedSourceId(name:lang:versionId:)` : MD5 tronqué, bit de signe neutralisé).
@@ -135,7 +136,8 @@ Les shims sont enregistrés par `installPlatformShims(registry:host:)` (qui appe
 | `rx.Observable`, `rx.Single`, `kotlinx.coroutines.*` | `PlatformCoroutineShims.swift` | `Observable`/`Single`/`Completable` (`fromCallable`, `just`, `create`, `map`, `filter`, `flatMap`, `subscribe`, `blocking*`, `await*`), `Dispatchers`, `GlobalScope`, `runBlocking`, `launch`, `async`/`await`, `withContext`, `delay`, `Job`/`Deferred`/`Mutex` — exécution synchrone sur la file de la session. |
 | `android.net.*`, `android.util.*`, `android.os.*`, `android.content.*`, `java.net.*`, `java.io.*` | `PlatformAndroidShims.swift`, `LangMiscJavaShims.swift` | `Uri`, `Log`, `Toast`, `Base64`, `Html`, `TextUtils`, `Pair`, `Intent` minimal, `URL`/encodage, flux d'octets en mémoire, `Pattern`, `SimpleDateFormat`/`DateFormat`/`Calendar`/`TimeZone`, `URLEncoder`/`URLDecoder`. |
 | `java.lang.*`, `java.util.*`, `java.text.*`, `java.math.*` | `LangCoreShims.swift`, `LangMiscJavaShims.swift`, `LangCollectionShims.swift` | Chaînes, nombres, `StringBuilder`, `Math`, `System`, `ClassLoader`, dates, collections (`ArrayList`, `HashMap`, `HashSet`, `LinkedHashMap`, listes/ensembles immuables, `Arrays`, `Collections`, `Objects`, `Set<String>`), `BigInteger`/`BigDecimal`, `String.format`. |
-| `kotlin.*`, `kotlin.collections.*`, `kotlin.text.*`, `kotlin.ranges.*`, `kotlin.jvm.*` | `LangKotlinShims.swift`, `LangKotlinExtraShims.swift`, `LangCollectionShims.swift` | `Unit`, `Pair`, `Triple`, `Result`, séquences, `IntRange`/`LongRange`, `Regex`, fonctions d'extension `String`/`Collection`/`List` (`isNullOrBlank`, `trim`, `split`, `toIntOrNull`, `filter`, `map`, `firstOrNull`, `joinToString`, `plus`, `getOrElse`…), `Lazy`, types fonction `Function0`…`Function2`. |
+| `kotlin.*`, `kotlin.collections.*`, `kotlin.text.*`, `kotlin.ranges.*`, `kotlin.jvm.*` | `LangKotlinShims.swift`, `LangKotlinExtraShims.swift`, `LangCollectionShims.swift`, `KotlinStdlibShims.swift` | `Unit`, `Pair`, `Triple`, `Result`/`ResultKt`, séquences, `IntRange`/`LongRange`, `Regex`, fonctions d'extension `String`/`Collection`/`List` (`isNullOrBlank`, `trim`, `split`, `toIntOrNull`, `filter`, `map`, `firstOrNull`, `joinToString`, `plus`, `getOrElse`…), `IntrinsicsKt`, `Lazy` (`lazy` 1 et 2 arguments, `InitializedLazyImpl`), `Function0`…`Function22`, `FunctionN`, lambdas et références de méthode (`Lambda`, `invoke`), `ArrayDeque`, `ComparisonsKt`/`RangesKt` (coercitions), `EnumEntriesKt`, `MathKt`, `DurationKt`, `CloseableKt`, `FilesKt`, coroutines de base (`runBlocking`, `launch`, `async`/`await`, `withContext`, `delay`, `Mutex`, `Dispatchers`, `GlobalScope`). |
+| Ponts d'extension complémentaires | `PlatformExtraShims.swift`, `PlatformInjektShims.swift`, `PlatformNetworkShims.swift` | Modèles et compléments des classes de source étendues (`Hoster`, `FetchType`, `AnimeFilterList`, `Video` complet, `SAnimeEpisodeUpdate`, `AnimeRelation`, `StringTokenizer`, `Base64`, `MessageDigest`…), injection de dépendances (`Injekt`, `addSingleton`, `addFactory`, `get`, `createInstance`), types réseau et texte (`Headers`, `HttpUrl`, `MediaType`, `Cookie`, `FormBody`, `MultipartBody`, `ResponseBody` bout en bout, `XML`, `Html`, `Uri`, `URLUtil`, `Pattern`…). Enregistrés via `installPlatformShims` (`installNetworkExtensionShims`, `installInjektShims`, `installPlatformExtraShims`). |
 | Classes de source | `ExtensionSourceShims.swift` | `AnimeSource`, `AnimeHttpSource`, `ParsedAnimeHttpSource`, `ConfigurableAnimeSource`, `AnimeSourceFactory`, modèles de filtres, `AnimeFilterList`, `AnimesPage`, requêtes par défaut et hooks de recherche. |
 
 Les URL et en-têtes (Référent, User-Agent, cookies) issus des requêtes d'extension sont conservés dans les `VideoSource` renvoyés à l'interface et transmis au lecteur AVPlayer/MPV.
@@ -244,6 +246,7 @@ Une même extension peut déclarer plusieurs sources (`sources[]` dans l'index o
 - **Pas de ramasse-miettes** et profondeur d'appel limitée à 128 niveaux : les extensions doivent éviter les allocations massives en boucle.
 - **Manifeste** : le paquet et la version proviennent de l'index du dépôt (et des propriétés de l'APK extraites par `ApkExtractor`) ; le manifeste binaire Android n'est pas analysé et les sources sont découvertes directement dans les DEX.
 - **Couverture des shims** : les classes Android/Java hors du périmètre listé au §5 (services, UI Android, NDK, bibliothèques natives `.so`) ne sont pas émulées ; les tests sur appareil avec des dépôts réels restent nécessaires.
+- **Placeholders hérités** : certaines extensions modernes conservent une méthode `popularAnimeRequest(Int)` qui lève `UnsupportedOperationException` ; la requête populaire réelle passe par la méthode suspendue `getPopularAnime(Int, Continuation)`.
 
 ---
 
@@ -259,3 +262,30 @@ Une même extension peut déclarer plusieurs sources (`sources[]` dans l'index o
 | Défi navigateur (Cloudflare) | Le shim WebView charge d'abord la page dans une WKWebView invisible et attend la résolution ; si le défi persiste, la feuille interactive s'ouvre automatiquement. Après validation et « Terminé », les cookies (`cf_clearance`) et le User-Agent sont partagés avec `OkHttpClient`. Le bouton WebView des écrans Source et Détails permet aussi d'ouvrir la page manuellement. |
 | « Moteur Dalvik : source suspendue » | La source utilise une coroutine réellement suspendue au niveau supérieur ; utiliser `runBlocking` ou des appels synchrones dans l'extension. |
 | Échec de l'auto-test C11 | Relancer les commandes de [BUILD.md](BUILD.md) (§3.5) et vérifier que `python3` et `cc` sont disponibles. |
+
+---
+
+## 13. Test de fumée sur extensions réelles
+
+`tools/apk_e2e` valide le moteur C11 sur de véritables archives APK, sans Xcode :
+
+| Fichier | Rôle |
+| --- | --- |
+| `tools/apk_e2e/fetch_real_apks.py` | Télécharge l'index public d'un dépôt d'extensions, sélectionne deux extensions (langue française et indonésienne), télécharge leurs APK dans un cache local et extrait `classes*.dex`. |
+| `tools/apk_e2e/real_apk_smoke.c` | Harnais C11 lié à `DexParser.c`, `DalvikVM.c` et `DalvikInterpreter.c` : charge les DEX, découvre la classe de source, l'instancie, lit `getName`/`getLang`/`getBaseUrl`, construit `getFilterList()` puis exécute la requête populaire. |
+| `tools/apk_e2e/real_apk_e2e.py` | Orchestre le téléchargement, la compilation du harnais (`cc`), l'exécution et le rapport ; code de sortie non nul en cas d'échec. Options : `--work-dir`, `--dex-dir`, `--offline`, `--skip-fetch`, `--binary`, `--verbose`. |
+
+Le harnais vérifie, pour chaque APK :
+
+1. chargement de tous les DEX et découverte de la source (`SourceFactory` ou classe concrète dérivant de la source de base) ;
+2. instanciation réelle (constructeur `<init>` du bytecode) et lecture des métadonnées ;
+3. `getFilterList()` : liste de filtres construite dans le tas de la VM ;
+4. requête populaire : si `popularAnimeRequest(Int)` est un placeholder qui lève `UnsupportedOperationException`, le harnais l'indique (`SKIP`) et exécute la méthode suspendue `getPopularAnime(Int, Continuation)` ; la page renvoyée doit être une instance de page de résultats.
+
+Le workflow GitHub Actions exécute `python3 tools/apk_e2e/real_apk_e2e.py` après les auto-tests C11 ; les archives téléchargées restent dans un dossier temporaire et ne sont jamais versionnées. En local :
+
+```bash
+python3 tools/apk_e2e/real_apk_e2e.py
+```
+
+Le test nécessite un accès réseau à l'index public et un compilateur C11 (`cc`).

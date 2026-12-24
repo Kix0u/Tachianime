@@ -6,6 +6,10 @@
 #include <string.h>
 
 static int failures = 0;
+static int object_native_calls = 0;
+static int native_iface_calls = 0;
+static int fallback_interface_calls = 0;
+static char fallback_interface_desc[128];
 
 #define CHECK(cond, label)                                                       \
     do {                                                                         \
@@ -32,6 +36,66 @@ static int native_twice(void *ctx, dv_vm *vm, const char *class_desc,
         return 0;
     }
     dv_vm_raise_message(vm, "Methode native inconnue.");
+    return -1;
+}
+
+static int native_object_guard(void *ctx, dv_vm *vm, const char *class_desc,
+                               const char *method_name, const char *method_sig,
+                               uint32_t receiver, const dv_value *args, int argc,
+                               dv_value *out) {
+    (void)ctx;
+    (void)class_desc;
+    (void)receiver;
+    (void)args;
+    (void)argc;
+    (void)out;
+    object_native_calls++;
+    char message[256];
+    snprintf(message, sizeof(message), "Object guard: %s%s", method_name, method_sig);
+    dv_vm_raise_message(vm, message);
+    return -1;
+}
+
+static int native_iface_handler(void *ctx, dv_vm *vm, const char *class_desc,
+                                const char *method_name, const char *method_sig,
+                                uint32_t receiver, const dv_value *args, int argc,
+                                dv_value *out) {
+    (void)ctx;
+    (void)method_sig;
+    (void)receiver;
+    (void)args;
+    (void)argc;
+    if (strcmp(class_desc, "LNativeIface;") == 0 && strcmp(method_name, "ping") == 0) {
+        native_iface_calls++;
+        out->kind = DV_KIND_INT;
+        out->i = 77;
+        out->j = 77;
+        return 0;
+    }
+    dv_vm_raise_message(vm, "Methode native d'interface inconnue.");
+    return -1;
+}
+
+static int native_fallback_handler(void *ctx, dv_vm *vm, const char *class_desc,
+                                   const char *method_name, const char *method_sig,
+                                   uint32_t receiver, const dv_value *args, int argc,
+                                   dv_value *out) {
+    (void)ctx;
+    (void)method_sig;
+    (void)receiver;
+    (void)args;
+    (void)argc;
+    if (strcmp(class_desc, "LCustomIface;") == 0 && strcmp(method_name, "custom") == 0) {
+        fallback_interface_calls++;
+        snprintf(fallback_interface_desc, sizeof(fallback_interface_desc), "%s", class_desc);
+        out->kind = DV_KIND_INT;
+        out->i = 55;
+        out->j = 55;
+        return 0;
+    }
+    char message[256];
+    snprintf(message, sizeof(message), "Methode native inconnue : %s->%s", class_desc, method_name);
+    dv_vm_raise_message(vm, message);
     return -1;
 }
 
@@ -81,10 +145,12 @@ int main(int argc, char **argv) {
     }
 
     printf("Inspection:\n");
-    CHECK(dv_dex_class_count(dex) == 4, "four classes");
+    CHECK(dv_dex_class_count(dex) == 12, "twelve classes");
     CHECK(strcmp(dv_dex_class_descriptor(dex, 0), "LTest;") == 0, "class descriptor");
     CHECK(strcmp(dv_dex_class_super(dex, 0), "Ljava/lang/Object;") == 0, "superclass");
-    CHECK(dv_dex_class_method_count(dex, 0) == 22, "22 methods");
+    CHECK(dv_dex_class_method_count(dex, 0) == 23, "23 methods");
+    CHECK(dv_dex_find_class(dex, "LLambda;") > 0, "find LLambda");
+    CHECK(dv_dex_find_class(dex, "LFunctional;") > 0, "find LFunctional");
     CHECK(dv_dex_find_class(dex, "LTest;") == 0, "find class");
     CHECK(dv_dex_find_class(dex, "LMissing;") == -1, "missing class");
     CHECK(dv_dex_find_class(dex, "LBase;") == 1, "find LBase");
@@ -108,6 +174,10 @@ int main(int argc, char **argv) {
     }
     rc = dv_vm_add_dex(vm, dex, err, sizeof(err));
     CHECK(rc == 0, "add dex to VM");
+    CHECK(dv_vm_register_native_class(vm, "Ljava/lang/Object;", native_object_guard, NULL) == DV_OK,
+          "register native Object guard");
+    CHECK(dv_vm_register_native_class(vm, "LNativeIface;", native_iface_handler, NULL) == DV_OK,
+          "register native interface handler");
 
     printf("Interpreter:\n");
     int value = 0;
@@ -249,12 +319,150 @@ int main(int argc, char **argv) {
         CHECK(rc == 0 && out.i == 5, "LBase.value=5");
     }
 
+    printf("Lambda, interface and bridge dispatch:\n");
+    {
+        uint32_t lambda = 0;
+        rc = dv_vm_new_instance(vm, "LLambda;", &lambda, err, sizeof(err));
+        CHECK(rc == 0 && lambda != 0, "new_instance LLambda");
+        dv_value out;
+        memset(&out, 0, sizeof(out));
+        rc = dv_vm_invoke_ref(vm, lambda, "invoke", "()Ljava/lang/Object;", NULL, 0, &out, err, sizeof(err));
+        const char *lambda_text = (rc == 0 && out.kind == DV_KIND_OBJECT) ? dv_string_cstr(vm, out.ref) : NULL;
+        CHECK(lambda_text != NULL && strcmp(lambda_text, "lambda") == 0,
+              "lambda invoke()Object runs DEX body (not Object)");
+
+        memset(&out, 0, sizeof(out));
+        rc = dv_vm_invoke_ref(vm, lambda, "invoke", "()D", NULL, 0, &out, err, sizeof(err));
+        lambda_text = (rc == 0 && out.kind == DV_KIND_OBJECT) ? dv_string_cstr(vm, out.ref) : NULL;
+        CHECK(rc == 0 && lambda_text != NULL && strcmp(lambda_text, "lambda") == 0,
+              "covariant invoke()D resolves to the lambda method");
+        CHECK(object_native_calls == 0, "Object native handler not used for lambda invoke");
+
+        dv_value call_out;
+        memset(&call_out, 0, sizeof(call_out));
+        rc = dv_vm_static_invoke(vm, "LTest;", "lambdaCall", "()Ljava/lang/String;", NULL, 0,
+                                 &call_out, err, sizeof(err));
+        const char *call_text = (rc == 0 && call_out.kind == DV_KIND_OBJECT) ? dv_string_cstr(vm, call_out.ref) : NULL;
+        CHECK(call_text != NULL && strcmp(call_text, "lambda") == 0,
+              "invoke-interface on lambda runs DEX body");
+        CHECK(object_native_calls == 0, "Object native handler not used for invoke-interface");
+
+        char sig[128];
+        memset(sig, 0, sizeof(sig));
+        rc = dv_vm_resolve_signature(vm, lambda, "invoke", 0, sig, sizeof(sig));
+        CHECK(rc == DV_OK && strcmp(sig, "()Ljava/lang/Object;") == 0,
+              "resolve_signature lambda invoke()Object");
+
+        memset(&out, 0, sizeof(out));
+        rc = dv_vm_invoke_ref(vm, lambda, "doesNotExist", "()V", NULL, 0, &out, err, sizeof(err));
+        CHECK(rc != 0, "missing method on lambda reports an error");
+        memset(&out, 0, sizeof(out));
+        rc = dv_vm_invoke_ref(vm, lambda, "invoke", "()Ljava/lang/Object;", NULL, 0, &out, err, sizeof(err));
+        lambda_text = (rc == 0 && out.kind == DV_KIND_OBJECT) ? dv_string_cstr(vm, out.ref) : NULL;
+        CHECK(rc == 0 && lambda_text != NULL && strcmp(lambda_text, "lambda") == 0,
+              "invoke works after a failed call");
+    }
+
+    {
+        int object_calls_before = object_native_calls;
+        uint32_t impl = 0;
+        rc = dv_vm_new_instance(vm, "LDefaultImpl;", &impl, err, sizeof(err));
+        dv_value out;
+        memset(&out, 0, sizeof(out));
+        if (rc == 0) rc = dv_vm_invoke_ref(vm, impl, "defaultValue", "()I", NULL, 0, &out, err, sizeof(err));
+        CHECK(rc == 0 && out.i == 11, "DEX interface default method found before Object");
+        CHECK(object_native_calls == object_calls_before, "Object native handler not used for interface default");
+        char sig[128];
+        memset(sig, 0, sizeof(sig));
+        rc = dv_vm_resolve_signature(vm, impl, "defaultValue", 0, sig, sizeof(sig));
+        CHECK(rc == DV_OK && strcmp(sig, "()I") == 0, "resolve_signature finds an interface default method");
+    }
+
+    {
+        uint32_t bridge = 0;
+        rc = dv_vm_new_instance(vm, "LBridge;", &bridge, err, sizeof(err));
+        dv_value out;
+        memset(&out, 0, sizeof(out));
+        if (rc == 0) rc = dv_vm_invoke_ref(vm, bridge, "get", "()Ljava/lang/Object;", NULL, 0, &out, err, sizeof(err));
+        const char *bridge_text = (rc == 0 && out.kind == DV_KIND_OBJECT) ? dv_string_cstr(vm, out.ref) : NULL;
+        CHECK(rc == 0 && bridge_text != NULL && strcmp(bridge_text, "bridge") == 0,
+              "covariant get()Object resolves get()String");
+        char sig[128];
+        memset(sig, 0, sizeof(sig));
+        rc = dv_vm_resolve_signature(vm, bridge, "get", 0, sig, sizeof(sig));
+        CHECK(rc == DV_OK && strcmp(sig, "()Ljava/lang/String;") == 0,
+              "resolve_signature returns the covariant String signature");
+    }
+
+    {
+        uint32_t native_lambda = 0;
+        rc = dv_vm_new_instance(vm, "LLambdaNative;", &native_lambda, err, sizeof(err));
+        dv_value out;
+        memset(&out, 0, sizeof(out));
+        if (rc == 0) rc = dv_vm_invoke_ref(vm, native_lambda, "ping", "()I", NULL, 0, &out, err, sizeof(err));
+        CHECK(rc == 0 && out.i == 77 && native_iface_calls == 1,
+              "native interface handler chosen before Object");
+    }
+
+    {
+        char sig[128];
+        memset(sig, 0, sizeof(sig));
+        rc = dv_vm_resolve_signature(vm, 0, "setX", 1, sig, sizeof(sig));
+        CHECK(rc != DV_OK, "resolve_signature rejects an invalid receiver");
+
+        uint32_t test_instance = 0;
+        rc = dv_vm_new_instance(vm, "LTest;", &test_instance, err, sizeof(err));
+        memset(sig, 0, sizeof(sig));
+        rc = dv_vm_resolve_signature(vm, test_instance, "setX", 1, sig, sizeof(sig));
+        CHECK(rc == DV_OK && strcmp(sig, "(I)V") == 0, "resolve_signature LTest.setX/1");
+        memset(sig, 0, sizeof(sig));
+        rc = dv_vm_resolve_signature(vm, test_instance, "setX", 0, sig, sizeof(sig));
+        CHECK(rc == DV_ERR_NOT_FOUND, "resolve_signature wrong arity is not found");
+        memset(sig, 0, sizeof(sig));
+        rc = dv_vm_resolve_signature(vm, test_instance, "getX", 0, sig, sizeof(sig));
+        CHECK(rc == DV_OK && strcmp(sig, "()I") == 0, "resolve_signature LTest.getX/0");
+        memset(sig, 0, sizeof(sig));
+        rc = dv_vm_resolve_signature(vm, test_instance, "missing", 0, sig, sizeof(sig));
+        CHECK(rc == DV_ERR_NOT_FOUND, "resolve_signature missing method is not found");
+    }
+
+    {
+        /* Without a registered Object handler, the default handler receives the unregistered
+         * interface descriptor rather than java.lang.Object. */
+        dv_vm_config config2;
+        memset(&config2, 0, sizeof(config2));
+        config2.handler = native_fallback_handler;
+        dv_vm *vm2 = NULL;
+        rc = dv_vm_create(&config2, &vm2, err, sizeof(err));
+        if (rc == 0 && vm2) {
+            dv_vm_add_dex(vm2, dex, err, sizeof(err));
+            uint32_t custom = 0;
+            rc = dv_vm_new_instance(vm2, "LCustomImpl;", &custom, err, sizeof(err));
+            dv_value out;
+            memset(&out, 0, sizeof(out));
+            if (rc == 0) rc = dv_vm_invoke_ref(vm2, custom, "custom", "()I", NULL, 0, &out, err, sizeof(err));
+            CHECK(rc == 0 && out.i == 55 && fallback_interface_calls == 1 &&
+                      strcmp(fallback_interface_desc, "LCustomIface;") == 0,
+                  "default handler receives the owning interface, not Object");
+            dv_vm_destroy(vm2);
+        } else {
+            CHECK(0, "second VM for fallback test");
+        }
+    }
+
     {
         dv_value out;
         char local_err[512];
         rc = dv_vm_static_invoke(vm, "LTest;", "doesNotExist", "()V", NULL, 0, &out,
                                  local_err, sizeof(local_err));
         CHECK(rc != 0, "unknown method reports an error");
+        int value_after = 0;
+        dv_value add_args[2];
+        memset(add_args, 0, sizeof(add_args));
+        add_args[0].kind = DV_KIND_INT; add_args[0].i = 20; add_args[0].j = 20;
+        add_args[1].kind = DV_KIND_INT; add_args[1].i = 22; add_args[1].j = 22;
+        CHECK(invoke_int(vm, "add", "(II)I", add_args, 2, &value_after) && value_after == 42,
+              "call after a failed static invoke still works");
     }
 
     dv_vm_destroy(vm);

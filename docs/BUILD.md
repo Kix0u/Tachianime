@@ -112,6 +112,16 @@ cc -std=c11 -O2 -Wall -Wextra \
 
 Le premier programme vérifie l'analyse du DEX et l'exécution d'opcodes (arithmétique, récursion, callback natif, tableaux, `try`/`catch`, chaînes, champs, instanciation, méthode inconnue) puis affiche `PASS`. Le second (`parser_selftest.c`) vérifie le parseur binaire : en-tête, tables, `encoded_array`, `code_item`, ULEB128/SLEB128 et rejet des buffers tronqués. Ils peuvent être compilés avec `-fsanitize=address,undefined` pour un contrôle mémoire renforcé.
 
+### 3.6 Test de fumée sur extensions réelles
+
+Le moteur C11 peut être exercé sur de vrais APK d'extensions (accès réseau et compilateur C11 requis) :
+
+```bash
+python3 tools/apk_e2e/real_apk_e2e.py
+```
+
+Le script télécharge deux extensions depuis un index public dans un dossier de travail temporaire, extrait leurs `classes*.dex`, compile `tools/apk_e2e/real_apk_smoke.c` puis charge, instancie et interroge chaque source (métadonnées, `getFilterList()`, requête populaire `getPopularAnime(Int, Continuation)`). Les options `--work-dir`, `--dex-dir`, `--offline`, `--skip-fetch` et `--verbose` permettent de réutiliser un cache local. Les APK ne sont jamais versionnés.
+
 ## 4. Compilation automatique : GitHub Actions
 
 Le workflow `.github/workflows/build-ios.yml` s'exécute :
@@ -124,14 +134,15 @@ Le workflow `.github/workflows/build-ios.yml` s'exécute :
 
 1. `actions/checkout@v5`.
 2. Auto-tests C11 : génération de la fixture DEX (`tools/dalvik_selftest/make_fixture.py`), compilation et exécution de `selftest.c` (moteur : `DexParser.c`, `DalvikVM.c`, `DalvikInterpreter.c`) puis de `parser_selftest.c` (parseur DEX seul). Un échec arrête le job avant la compilation Xcode.
-3. Affichage des versions (`xcodebuild -version`, `swift --version`, SDK disponibles).
-4. `brew install xcodegen`.
-5. `xcodegen generate` puis `xcodebuild -list` (vérifie la présence du schéma `Tachianime`).
-6. `xcodebuild -project Tachianime.xcodeproj -scheme Tachianime -resolvePackageDependencies`.
-7. Compilation `Release`, SDK `iphoneos`, destination `generic/platform=iOS`, avec `CODE_SIGN_IDENTITY=""`, `CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, `-derivedDataPath build`.
-8. En cas d'échec : publication des diagnostics du compilateur sous forme d'annotations (`::error`) et de l'extrait de journal dans le résumé du job, puis envoi des journaux `build.log` / `resolve.log` dans l'artefact `build-logs` (conservé 7 jours).
-9. Empaquetage : `Payload/Tachianime.app` → `Tachianime-unsigned.ipa`, avec contrôle du binaire et de l'`Info.plist`.
-10. Publication de l'artefact **`Tachianime-unsigned-ipa`** (fichier `Tachianime-unsigned.ipa`, conservé 30 jours).
+3. Test de fumée sur extensions réelles : `python3 tools/apk_e2e/real_apk_e2e.py` (téléchargement de deux APK depuis l'index public, chargement des DEX, constructeur de source, `getFilterList()` et requête populaire). Un échec arrête le job.
+4. Affichage des versions (`xcodebuild -version`, `swift --version`, SDK disponibles).
+5. `brew install xcodegen`.
+6. `xcodegen generate` puis `xcodebuild -list` (vérifie la présence du schéma `Tachianime`).
+7. `xcodebuild -project Tachianime.xcodeproj -scheme Tachianime -resolvePackageDependencies`.
+8. Compilation `Release`, SDK `iphoneos`, destination `generic/platform=iOS`, avec `CODE_SIGN_IDENTITY=""`, `CODE_SIGNING_ALLOWED=NO`, `CODE_SIGNING_REQUIRED=NO`, `-derivedDataPath build`.
+9. En cas d'échec : publication des diagnostics du compilateur sous forme d'annotations (`::error`) et de l'extrait de journal dans le résumé du job, puis envoi des journaux `build.log` / `resolve.log` dans l'artefact `build-logs` (conservé 7 jours).
+10. Empaquetage : `Payload/Tachianime.app` → `Tachianime-unsigned.ipa`, avec contrôle du binaire et de l'`Info.plist`.
+11. Publication de l'artefact **`Tachianime-unsigned-ipa`** (fichier `Tachianime-unsigned.ipa`, conservé 30 jours).
 
 Le job s'exécute sur `macos-15` et utilise le SDK iPhoneOS le plus récent installé avec Xcode. Les blocs `#available(iOS 26.0, *)` sont compilés dès que le SDK le permet ; sinon le code reste compilable car ils sont optionnels à l'exécution, mais le SDK doit au minimum être iOS 17.
 

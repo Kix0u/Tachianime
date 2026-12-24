@@ -313,10 +313,10 @@ int main(int argc, char **argv) {
         free_buf(&base);
         return 1;
     }
-    CHECK(dv_dex_class_count(dex) == 4, "four classes");
+    CHECK(dv_dex_class_count(dex) == 12, "twelve classes");
     CHECK(strcmp(dv_dex_class_descriptor(dex, 0), "LTest;") == 0, "class descriptor");
     CHECK(strcmp(dv_dex_class_super(dex, 0), "Ljava/lang/Object;") == 0, "superclass");
-    CHECK(dv_dex_class_method_count(dex, 0) == 22, "22 methods");
+    CHECK(dv_dex_class_method_count(dex, 0) == 23, "23 methods");
     CHECK(dv_dex_find_class(dex, "LTest;") == 0, "find class");
     CHECK(dv_dex_find_class(dex, "LMissing;") == -1, "missing class");
 
@@ -365,7 +365,7 @@ int main(int argc, char **argv) {
         uint32_t static_off = 1;
         CHECK(dv_dex_class_static_values_off(dex, 0, &static_off) == DV_OK && static_off == 0,
               "fixture has no static values");
-        CHECK(dv_dex_class_static_values_off(dex, 5, &static_off) == DV_ERR_INVALID_ARGUMENT,
+        CHECK(dv_dex_class_static_values_off(dex, 12, &static_off) == DV_ERR_INVALID_ARGUMENT,
               "static values invalid class");
     }
     dv_dex_free(dex);

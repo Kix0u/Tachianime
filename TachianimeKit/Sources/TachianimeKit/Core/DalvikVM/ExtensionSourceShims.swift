@@ -139,6 +139,42 @@ private let searchHooks = SourcePageHooks(
     elementSignature: "(\(SourceABI.element))\(SourceABI.sAnime)"
 )
 
+// MARK: - Enum singletons
+
+/// Keeps reference-identity singletons (for example the `FetchType` enum constants) alive per VM.
+/// Extension bytecode compares enum constants with `if-acmp` reference equality.
+final class SourceEnumSingletons: @unchecked Sendable {
+    private final class Box {
+        weak var vm: DalvikVM?
+        var values: [String: UInt32] = [:]
+
+        init(_ vm: DalvikVM) {
+            self.vm = vm
+        }
+    }
+
+    static let shared = SourceEnumSingletons()
+    private let lock = NSLock()
+    private var storage: [ObjectIdentifier: Box] = [:]
+
+    func ref(for vm: DalvikVM, key: String, make: () -> UInt32) -> UInt32 {
+        lock.lock()
+        defer { lock.unlock() }
+        let id = ObjectIdentifier(vm)
+        if let box = storage[id], box.vm === vm {
+            if let existing = box.values[key] { return existing }
+            let ref = make()
+            box.values[key] = ref
+            return ref
+        }
+        let ref = make()
+        let box = Box(vm)
+        box.values[key] = ref
+        storage[id] = box
+        return ref
+    }
+}
+
 // MARK: - Dispatch
 
 private func handleSourceCall(
@@ -151,9 +187,17 @@ private func handleSourceCall(
 ) throws -> DVValue {
     let isModel = isModelOrFilterClass(classDesc)
 
+    if classDesc.hasSuffix("/AnimeFilterList;") {
+        return try handleAnimeFilterListCall(vm: vm, classDesc: classDesc, method: method, signature: signature, receiver: receiver, args: args)
+    }
+    if classDesc.hasSuffix("/Hoster$Companion;") {
+        if method == "<init>" || method == "<clinit>" { return .void }
+        if method == "toHosterList" { return args.first ?? .nullObject }
+    }
+
     if method == "<init>" {
         if isModel {
-            return try handleModelConstructor(vm: vm, classDesc: classDesc, receiver: receiver, args: args)
+            return try handleModelConstructor(vm: vm, classDesc: classDesc, receiver: receiver, args: args, signature: signature)
         }
         if receiver != 0, vm.fieldRef(receiver, "network") == 0 {
             vm.setFieldRef(receiver, "network", vm.newObject(SourceABI.networkHelper))
@@ -161,6 +205,9 @@ private func handleSourceCall(
         return .void
     }
 
+    if method == "<clinit>" {
+        return .void
+    }
     if method == "<sget>" {
         let fieldName = signature.split(separator: ":").first.map(String.init) ?? ""
         if fieldName == "Companion" {
@@ -170,6 +217,18 @@ private func handleSourceCall(
             if classDesc == SourceABI.sEpisode {
                 return .object(vm.newObject(SourceABI.sEpisodeCompanion))
             }
+            if classDesc.hasSuffix("/Hoster;") || classDesc.hasSuffix("/SAnime;") || classDesc.hasSuffix("/SEpisode;") {
+                let base = classDesc.hasSuffix(";") ? String(classDesc.dropLast()) : classDesc
+                return .object(vm.newObject(base + "$Companion;"))
+            }
+        }
+        if classDesc.hasSuffix("/FetchType;") {
+            let ref = SourceEnumSingletons.shared.ref(for: vm, key: classDesc + fieldName) {
+                let value = vm.newObject(classDesc)
+                vm.setFieldString(value, "name", fieldName)
+                return value
+            }
+            return .object(ref)
         }
         throw DalvikError.methodNotFound("\(classDesc)-><sget>\(signature)")
     }
@@ -385,6 +444,7 @@ private func handleSourceCall(
 // MARK: - Models and filters
 
 private func isModelOrFilterClass(_ classDesc: String) -> Bool {
+    if classDesc.hasPrefix(SourceABI.model + "/") { return true }
     if classDesc.hasPrefix(SourceABI.filterPrefix + "$") { return true }
     switch classDesc {
     case SourceABI.sAnime, SourceABI.sEpisode, SourceABI.video, SourceABI.track, SourceABI.animesPage,
@@ -405,7 +465,7 @@ private func lowerFirst(_ value: String) -> String {
     return first.lowercased() + value.dropFirst()
 }
 
-private func convertValue(_ value: DVValue?, to descriptor: String) -> DVValue {
+private func convertValue(_ vm: DalvikVM, _ value: DVValue?, to descriptor: String) -> DVValue {
     guard let first = descriptor.first else { return .void }
     switch first {
     case "V": return .void
@@ -415,8 +475,9 @@ private func convertValue(_ value: DVValue?, to descriptor: String) -> DVValue {
     case "F": return .float(value?.floatValue ?? 0)
     case "D": return .double(value?.doubleValue ?? 0)
     default:
-        if let value, value.kind == DVKind.object {
-            return .object(value.ref)
+        if let value {
+            if value.kind == DVKind.object { return .object(value.ref) }
+            if value.kind != DVKind.void { return DVLSupport.box(vm, value) }
         }
         return .object(0)
     }
@@ -462,7 +523,7 @@ private func handlePropertyAccess(
             break
         }
     }
-    return convertValue(value, to: returnDescriptor(signature))
+    return convertValue(vm, value, to: returnDescriptor(signature))
 }
 
 private func makeArrayList(_ vm: DalvikVM) -> UInt32 {
@@ -477,14 +538,13 @@ private func initializeSAnime(_ vm: DalvikVM, ref: UInt32) {
     vm.setFieldString(ref, "description", nil)
     vm.setFieldString(ref, "artist", nil)
     vm.setFieldString(ref, "author", nil)
+    vm.setFieldString(ref, "genre", "")
     vm.setFieldInt(ref, "status", 0)
+    vm.setFieldDouble(ref, "season_number", 0)
     vm.setFieldBool(ref, "initialized", false)
     vm.setFieldBool(ref, "favorite", false)
     vm.setFieldLong(ref, "source", 0)
-    let genre = makeArrayList(vm)
-    if genre != 0 {
-        vm.setFieldRef(ref, "genre", genre)
-    }
+    vm.setFieldValue(ref, "fetch_type", .nullObject)
 }
 
 private func initializeSEpisode(_ vm: DalvikVM, ref: UInt32) {
@@ -492,9 +552,11 @@ private func initializeSEpisode(_ vm: DalvikVM, ref: UInt32) {
     vm.setFieldString(ref, "name", "")
     vm.setFieldString(ref, "scanlator", nil)
     vm.setFieldString(ref, "thumbnail_url", nil)
+    vm.setFieldString(ref, "summary", nil)
     vm.setFieldFloat(ref, "episode_number", 0)
     vm.setFieldLong(ref, "date_upload", 0)
     vm.setFieldBool(ref, "filler", false)
+    vm.setFieldBool(ref, "locked", false)
     vm.setFieldBool(ref, "initialized", false)
 }
 
@@ -530,11 +592,77 @@ private func firstValuesRef(_ vm: DalvikVM, args: [DVValue]) -> UInt32 {
     return 0
 }
 
+private func handleAnimeFilterListCall(
+    vm: DalvikVM,
+    classDesc: String,
+    method: String,
+    signature: String,
+    receiver: UInt32,
+    args: [DVValue]
+) throws -> DVValue {
+    if method == "<clinit>" || method == "<sput>" { return .void }
+    if method == "<sget>" {
+        let fieldName = signature.split(separator: ":").first.map(String.init) ?? ""
+        if fieldName == "Companion" { return .object(vm.newObject(String(classDesc.dropLast()) + "$Companion;")) }
+        throw DalvikError.methodNotFound("\(classDesc)-><sget>\(signature)")
+    }
+    if method == "<init>" {
+        guard receiver != 0 else { return .void }
+        var items: [DVValue] = []
+        if let first = args.first, first.kind == DVKind.object, first.ref != 0, vm.isArray(first.ref) {
+            for index in 0..<vm.arrayLength(first.ref) {
+                if let value = vm.arrayValue(first.ref, index), value.kind == DVKind.object, value.ref != 0 {
+                    items.append(value)
+                }
+            }
+        } else if let first = args.first, first.kind == DVKind.object, first.ref != 0 {
+            items = DVLCollections.elements(vm, first.ref)
+        }
+        vm.setFieldRef(receiver, "items", DVLCollections.newList(vm, items))
+        return .void
+    }
+    guard receiver != 0 else { return .nullObject }
+    var listRef = vm.fieldRef(receiver, "items")
+    if listRef == 0 {
+        listRef = DVLCollections.newList(vm, [])
+        vm.setFieldRef(receiver, "items", listRef)
+    }
+    switch method {
+    case "isEmpty":
+        return .bool(DVLCollections.elements(vm, listRef).isEmpty)
+    case "size":
+        return .int32(Int32(DVLCollections.elements(vm, listRef).count))
+    case "get":
+        let index = Int(args.first?.intValue ?? 0)
+        let items = DVLCollections.elements(vm, listRef)
+        guard index >= 0, index < items.count else { return .nullObject }
+        return items[index]
+    case "iterator":
+        return .object(DVLCollections.newIterator(vm, items: DVLCollections.elements(vm, listRef)))
+    case "toArray":
+        let items = DVLCollections.elements(vm, listRef)
+        let array = vm.newObjectArray(items.count)
+        for (index, item) in items.enumerated() {
+            vm.setArrayValue(array, index, item)
+        }
+        return .object(array)
+    case "toString":
+        return .object(vm.newString("AnimeFilterList(\(DVLCollections.elements(vm, listRef).count))"))
+    case "equals":
+        return .bool(receiver == DVLSupport.ref(args, 0))
+    case "hashCode":
+        return .int32(Int32(bitPattern: receiver))
+    default:
+        return try vm.invokeRef(receiver: listRef, method: method, signature: signature, args: args)
+    }
+}
+
 private func handleModelConstructor(
     vm: DalvikVM,
     classDesc: String,
     receiver: UInt32,
-    args: [DVValue]
+    args: [DVValue],
+    signature: String
 ) throws -> DVValue {
     guard receiver != 0 else { return .void }
 
@@ -576,28 +704,82 @@ private func handleModelConstructor(
         vm.setFieldString(receiver, "label", label)
         return .void
     }
+    if classDesc.hasSuffix("/Hoster;") {
+        let strings = args.compactMap { vm.stringValue(of: $0) }
+        var listRef: UInt32 = 0
+        for arg in args where arg.kind == DVKind.object && arg.ref != 0 {
+            if vm.isArray(arg.ref) || DVLCollections.isCollectionRef(vm, arg.ref) {
+                listRef = arg.ref
+                break
+            }
+        }
+        vm.setFieldString(receiver, "hosterName", strings.count > 0 ? strings[0] : "")
+        vm.setFieldString(receiver, "hosterUrl", strings.count > 1 ? strings[1] : (strings.first ?? ""))
+        vm.setFieldRef(receiver, "videoList", listRef)
+        vm.setFieldString(receiver, "internalData", strings.count > 2 ? strings[2] : nil)
+        vm.setFieldBool(receiver, "lazy", args.first(where: { $0.kind == DVKind.boolean })?.boolValue ?? false)
+        return .void
+    }
+    if classDesc.hasSuffix("/HttpServer;") {
+        return .void
+    }
+    if classDesc.hasSuffix("/SAnimeEpisodeUpdate;") || classDesc.hasSuffix("/SAnimeSeasonUpdate;") {
+        for arg in args where arg.kind == DVKind.object && arg.ref != 0 {
+            if let name = vm.className(arg.ref), name.contains("SAnime;") {
+                vm.setFieldRef(receiver, "anime", arg.ref)
+            } else if vm.isArray(arg.ref) || DVLCollections.isCollectionRef(vm, arg.ref) {
+                vm.setFieldRef(receiver, "episodes", arg.ref)
+            }
+        }
+        return .void
+    }
+    if classDesc.hasSuffix("/AnimeRelation;") {
+        vm.setFieldString(receiver, "name", args.compactMap { vm.stringValue(of: $0) }.first ?? "")
+        for arg in args where arg.kind == DVKind.object && arg.ref != 0 {
+            if vm.isArray(arg.ref) || DVLCollections.isCollectionRef(vm, arg.ref) {
+                vm.setFieldRef(receiver, "relation", arg.ref)
+                break
+            }
+        }
+        return .void
+    }
     if classDesc == SourceABI.video {
         let strings = args.compactMap { vm.stringValue(of: $0) }.filter { !$0.isEmpty }
+        let listCount = signature.components(separatedBy: "Ljava/util/List;").count - 1
+        let fullConstructor = listCount >= 6
+        let shortConstructor = listCount == 2 && signature.contains("Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lokhttp3/Headers;")
         if let first = strings.first {
             vm.setFieldString(receiver, "videoUrl", first)
             vm.setFieldString(receiver, "url", first)
-            if strings.count > 1 {
-                vm.setFieldString(receiver, "quality", strings[1])
-                vm.setFieldString(receiver, "videoTitle", strings[1])
-                vm.setFieldString(receiver, "videoResolution", strings[1])
-            }
         }
+        if fullConstructor {
+            if strings.count > 1 { vm.setFieldString(receiver, "videoTitle", strings[1]) }
+            if strings.count > 2 { vm.setFieldString(receiver, "internalData", strings[strings.count - 1]) }
+        } else if shortConstructor {
+            if strings.count > 1 { vm.setFieldString(receiver, "videoTitle", strings[1]) }
+            if strings.count > 2 { vm.setFieldString(receiver, "quality", strings[2]) }
+        } else if strings.count > 1 {
+            vm.setFieldString(receiver, "videoTitle", strings[1])
+            vm.setFieldString(receiver, "quality", strings[1])
+            vm.setFieldString(receiver, "videoResolution", strings[1])
+        }
+        if let headers = args.first(where: { $0.kind == DVKind.object && $0.ref != 0 && (vm.className($0.ref) ?? "").hasSuffix("Headers;") }) {
+            vm.setFieldRef(receiver, "headers", headers.ref)
+        }
+        let booleans = args.filter { $0.kind == DVKind.boolean }
+        if let preferred = booleans.first { vm.setFieldBool(receiver, "preferred", preferred.boolValue) }
+        if booleans.count > 1, let initialized = booleans.last { vm.setFieldBool(receiver, "initialized", initialized.boolValue) }
+        var lists: [UInt32] = []
         for arg in args where arg.kind == DVKind.object && arg.ref != 0 {
             let name = vm.className(arg.ref) ?? ""
-            if name.hasSuffix("Headers;") {
-                vm.setFieldRef(receiver, "headers", arg.ref)
-            } else if name.contains("List") || name.contains("Collection") {
-                if vm.fieldRef(receiver, "subtitleTracks") == 0 {
-                    vm.setFieldRef(receiver, "subtitleTracks", arg.ref)
-                }
-            } else if name.contains("Map") {
-                vm.setFieldRef(receiver, "headersMap", arg.ref)
+            guard name != "Lokhttp3/Headers;" else { continue }
+            if vm.isArray(arg.ref) || DVLCollections.isCollectionRef(vm, arg.ref) {
+                lists.append(arg.ref)
             }
+        }
+        let listFields = ["subtitleTracks", "audioTracks", "timestamps", "mpvArgs", "ffmpegVideoArgs", "ffmpegStreamArgs"]
+        for (index, field) in listFields.enumerated() where index < lists.count {
+            vm.setFieldRef(receiver, field, lists[index])
         }
         return .void
     }

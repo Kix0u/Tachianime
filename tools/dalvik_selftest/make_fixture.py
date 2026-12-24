@@ -1,13 +1,22 @@
 #!/usr/bin/env python3
 """Builds a small synthetic DEX image used by the C self-test of CDalvikVM.
 
-The fixture defines four classes:
-  * LTest;      static helpers exercising arithmetic, arrays, switches, exceptions,
-                invoke-* variants, fields, 64-bit math and interface dispatch;
-  * LBase;      implements LAdder with add() and value();
-  * LDerived;   overrides value() and calls super/virtual methods;
-  * LAdder;     interface declaring add(II)I.
-LNative.twice(I)I is declared in the method table only and resolved by the host.
+The fixture defines these classes:
+  * LTest;        static helpers exercising arithmetic, arrays, switches, exceptions,
+                  invoke-* variants, fields, 64-bit math and interface dispatch;
+  * LBase;        implements LAdder with add() and value();
+  * LDerived;     overrides value() and calls super/virtual methods;
+  * LAdder;       interface declaring add(II)I and a default method;
+  * LFunctional;  interface declaring invoke()Ljava/lang/Object; (functional shape);
+  * LLambda;      extends Object, implements LFunctional, declares invoke();
+  * LDefaults;    interface with a default method defaultValue();
+  * LDefaultImpl; extends Object, implements LDefaults without overriding it;
+  * LProvider;    interface declaring get()Ljava/lang/Object;;
+  * LBridge;      extends Object, implements LProvider and declares get()String only;
+  * LLambdaNative; extends Object, implements the host-provided LNativeIface;
+  * LCustomImpl;  extends Object, implements the host-provided LCustomIface.
+LNative.twice(I)I, LNativeIface.ping()I and LCustomIface.custom()I are declared in
+method tables only and resolved by the host.
 """
 import os
 import struct
@@ -153,7 +162,7 @@ CLASS_SPECS = [
          direct=["add", "fact", "useNative", "sumArray", "tryDiv", "returnString",
                  "<init>", "switchPacked", "switchSparse", "throwCatch", "rangeSum",
                  "filled", "longMath", "doubleMath", "castFail", "bumpCounter",
-                 "invokeInterface", "instanceValue", "cmpFloat", "cmpDouble"],
+                 "invokeInterface", "instanceValue", "cmpFloat", "cmpDouble", "lambdaCall"],
          virtual=["getX", "setX"],
          static_fields=["counter"], instance_fields=["x"]),
     dict(name="LBase;", super="Ljava/lang/Object;", flags=0x0001, interfaces=["LAdder;"],
@@ -164,6 +173,30 @@ CLASS_SPECS = [
          static_fields=[], instance_fields=[]),
     dict(name="LAdder;", super="Ljava/lang/Object;", flags=0x0601, interfaces=[],
          direct=[], virtual=["add", "defaultValue"],
+         static_fields=[], instance_fields=[]),
+    dict(name="LFunctional;", super="Ljava/lang/Object;", flags=0x0601, interfaces=[],
+         direct=[], virtual=["invoke"],
+         static_fields=[], instance_fields=[]),
+    dict(name="LLambda;", super="Ljava/lang/Object;", flags=0x0001, interfaces=["LFunctional;"],
+         direct=["<init>"], virtual=["invoke"],
+         static_fields=[], instance_fields=[]),
+    dict(name="LDefaults;", super="Ljava/lang/Object;", flags=0x0601, interfaces=[],
+         direct=[], virtual=["defaultValue"],
+         static_fields=[], instance_fields=[]),
+    dict(name="LDefaultImpl;", super="Ljava/lang/Object;", flags=0x0001, interfaces=["LDefaults;"],
+         direct=["<init>"], virtual=[],
+         static_fields=[], instance_fields=[]),
+    dict(name="LProvider;", super="Ljava/lang/Object;", flags=0x0601, interfaces=[],
+         direct=[], virtual=["get"],
+         static_fields=[], instance_fields=[]),
+    dict(name="LBridge;", super="Ljava/lang/Object;", flags=0x0001, interfaces=["LProvider;"],
+         direct=["<init>"], virtual=["get"],
+         static_fields=[], instance_fields=[]),
+    dict(name="LLambdaNative;", super="Ljava/lang/Object;", flags=0x0001, interfaces=["LNativeIface;"],
+         direct=["<init>"], virtual=[],
+         static_fields=[], instance_fields=[]),
+    dict(name="LCustomImpl;", super="Ljava/lang/Object;", flags=0x0001, interfaces=["LCustomIface;"],
+         direct=["<init>"], virtual=[],
          static_fields=[], instance_fields=[]),
 ]
 
@@ -202,6 +235,19 @@ METHOD_PROTOS = {
     ("LAdder;", "add"): ("III", "I", ("I", "I")),
     ("LAdder;", "defaultValue"): ("I", "I", ()),
     ("LDerived;", "callInterfaceDefault"): ("I", "I", ()),
+    ("LTest;", "lambdaCall"): ("L", "Ljava/lang/String;", ()),
+    ("LFunctional;", "invoke"): ("L", "Ljava/lang/Object;", ()),
+    ("LLambda;", "<init>"): ("V", "V", ()),
+    ("LLambda;", "invoke"): ("L", "Ljava/lang/Object;", ()),
+    ("LDefaults;", "defaultValue"): ("I", "I", ()),
+    ("LDefaultImpl;", "<init>"): ("V", "V", ()),
+    ("LProvider;", "get"): ("L", "Ljava/lang/Object;", ()),
+    ("LBridge;", "<init>"): ("V", "V", ()),
+    ("LBridge;", "get"): ("L", "Ljava/lang/String;", ()),
+    ("LNativeIface;", "ping"): ("I", "I", ()),
+    ("LLambdaNative;", "<init>"): ("V", "V", ()),
+    ("LCustomIface;", "custom"): ("I", "I", ()),
+    ("LCustomImpl;", "<init>"): ("V", "V", ()),
 }
 
 FIELDS = [
@@ -209,11 +255,12 @@ FIELDS = [
     ("LTest;", "I", "counter"),
 ]
 
-EXTRA_STRINGS = ["hello"]
+EXTRA_STRINGS = ["hello", "lambda", "bridge"]
 
 EXTRA_TYPES = [
     "Ljava/lang/Object;", "Ljava/lang/String;", "Ljava/lang/ClassCastException;",
     "Ljava/lang/ArithmeticException;", "LNative;", "[I", "LTest;",
+    "LNativeIface;", "LCustomIface;",
 ]
 
 
@@ -486,6 +533,30 @@ def code_call_interface_default(idx):
     return dict(regs=2, ins=1, units=units)
 
 
+def code_lambda_call(idx, lambda_type):
+    units = []
+    units += op21c(0x22, 0, lambda_type)        # new-instance v0, LLambda;
+    units += invoke35(0x70, idx["lambda_init"], [0])  # invoke-direct {v0}, <init>
+    units += invoke35(0x72, idx["iface_invoke"], [0])  # invoke-interface {v0}, LFunctional.invoke
+    units += [0x000C]                           # move-result-object v0
+    units += [0x0011]                           # return-object v0
+    return dict(regs=1, ins=0, units=units)
+
+
+def code_lambda_invoke(string_idx):
+    units = const_string(0, string_idx) + [0x0011]
+    return dict(regs=2, ins=1, units=units)
+
+
+def code_default_value():
+    return dict(regs=1, ins=1, units=op21s(0x13, 0, 11) + [0x000F])
+
+
+def code_bridge_get(string_idx):
+    units = const_string(0, string_idx) + [0x0011]
+    return dict(regs=2, ins=1, units=units)
+
+
 def build():
     strings = set(PRIMITIVES + EXTRA_STRINGS + EXTRA_TYPES)
     for spec in CLASS_SPECS:
@@ -590,6 +661,19 @@ def build():
         ("LDerived;", "callInterfaceDefault"): code_call_interface_default(
             {"iface_default": midx[("LAdder;", "defaultValue")]}),
         ("LAdder;", "defaultValue"): code_interface_default(),
+        ("LTest;", "lambdaCall"): code_lambda_call(
+            {"lambda_init": midx[("LLambda;", "<init>")],
+             "iface_invoke": midx[("LFunctional;", "invoke")]},
+            tidx["LLambda;"],
+        ),
+        ("LLambda;", "<init>"): code_ctor(),
+        ("LLambda;", "invoke"): code_lambda_invoke(sidx["lambda"]),
+        ("LDefaults;", "defaultValue"): code_default_value(),
+        ("LDefaultImpl;", "<init>"): code_ctor(),
+        ("LBridge;", "<init>"): code_ctor(),
+        ("LBridge;", "get"): code_bridge_get(sidx["bridge"]),
+        ("LLambdaNative;", "<init>"): code_ctor(),
+        ("LCustomImpl;", "<init>"): code_ctor(),
     }
 
     # Table sizes for data offset.

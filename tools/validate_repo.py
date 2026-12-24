@@ -151,6 +151,7 @@ REQUIRED_PATHS = [
     "TachianimeKit/Sources/TachianimeKit/Core/DalvikVM/DalvikVM.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/DalvikVM/ExtensionSourceShims.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/ExtensionPreferencesBridge.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/KotlinStdlibShims.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/LangCollectionShims.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/LangCoreShims.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/LangJsoupShims.swift",
@@ -162,6 +163,9 @@ REQUIRED_PATHS = [
     "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/PlatformCryptoShims.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/PlatformDataImageShims.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/PlatformExtensionSupportShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/PlatformExtraShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/PlatformInjektShims.swift",
+    "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/PlatformNetworkShims.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/PlatformOkHttpShims.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/PlatformOkioShims.swift",
     "TachianimeKit/Sources/TachianimeKit/Core/ExtensionShims/PlatformPreferenceShims.swift",
@@ -173,6 +177,9 @@ REQUIRED_PATHS = [
     "tools/dalvik_selftest/make_fixture.py",
     "tools/dalvik_selftest/selftest.c",
     "tools/dalvik_selftest/parser_selftest.c",
+    "tools/apk_e2e/fetch_real_apks.py",
+    "tools/apk_e2e/real_apk_smoke.c",
+    "tools/apk_e2e/real_apk_e2e.py",
 ]
 
 WORKFLOW_TOKENS = [
@@ -204,6 +211,8 @@ WORKFLOW_TOKENS = [
     "DalvikInterpreter.c",
     "Verify DEX parser self-test",
     "tools/dalvik_selftest/parser_selftest.c",
+    "Real APK extension smoke test",
+    "tools/apk_e2e/real_apk_e2e.py",
 ]
 
 PROJECT_TOKENS = [
@@ -633,9 +642,38 @@ def main():
     okhttp_path = os.path.join(sources_dir, "TachianimeKit", "Core", "ExtensionShims", "PlatformOkHttpShims.swift")
     if os.path.isfile(okhttp_path):
         okhttp_text = read_text(okhttp_path) or ""
-        for installer in ("installCryptoShims", "installOkioShims", "installCoroutineShims", "installDataImageShims", "installExtensionSupportShims"):
+        for installer in (
+            "installCryptoShims",
+            "installOkioShims",
+            "installCoroutineShims",
+            "installDataImageShims",
+            "installExtensionSupportShims",
+            "installInjektShims",
+            "installNetworkExtensionShims",
+            "installPlatformExtraShims",
+        ):
             if ("%s(registry: registry" % installer) not in okhttp_text:
                 fail("extensions", "shim non enregistré dans installPlatformShims : %s" % installer)
+    lang_kotlin_path = os.path.join(sources_dir, "TachianimeKit", "Core", "ExtensionShims", "LangKotlinShims.swift")
+    if os.path.isfile(lang_kotlin_path):
+        if "installKotlinStdlibShims(registry: registry)" not in (read_text(lang_kotlin_path) or ""):
+            fail("extensions", "shim non enregistré : installKotlinStdlibShims")
+    header_path = os.path.join(sources_dir, "CDalvikVM", "include", "CDalvikVM.h")
+    swift_vm_path = os.path.join(sources_dir, "TachianimeKit", "Core", "DalvikVM", "DalvikVM.swift")
+    if os.path.isfile(header_path) and os.path.isfile(swift_vm_path):
+        if "dv_vm_resolve_signature" not in (read_text(header_path) or ""):
+            fail("extensions", "CDalvikVM.h : dv_vm_resolve_signature absent")
+        if "dv_vm_resolve_signature" not in (read_text(swift_vm_path) or ""):
+            fail("extensions", "DalvikVM.swift : résolution de signature C non utilisée")
+    for rel_path in rel_files:
+        lowered = rel_path.lower()
+        if rel_path.startswith("TachianimeKit/Sources/") and lowered.endswith((".dex", ".jar", ".apk", ".class")):
+            fail("extensions", "binaire d'extension embarqué dans le paquet : %s" % rel_path)
+        if rel_path.startswith("tools/") and lowered.endswith((".dex", ".jar", ".apk")):
+            fail("extensions", "binaire d'extension versionné dans tools/ : %s" % rel_path)
+    if os.path.isfile(workflow_path):
+        if "python3 tools/apk_e2e/real_apk_e2e.py" not in (read_text(workflow_path) or ""):
+            fail("ci", "workflow : le test de fumée sur extensions réelles n'est pas exécuté")
     root_view_path = os.path.join(sources_dir, "TachianimeKit", "App", "TachianimeRootView.swift")
     if os.path.isfile(root_view_path):
         if ".presentsExtensionWebView()" not in (read_text(root_view_path) or ""):

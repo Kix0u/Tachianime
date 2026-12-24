@@ -392,10 +392,10 @@ private func handleJsonElementAccess(
     }
     let value = state.value
     switch method {
-    case "getAsString", "content", "contentOrNull", "getString":
+    case "getAsString", "content", "contentOrNull", "getContentOrNull", "getString":
         if let text = value.stringValue { return .object(vm.newString(text)) }
         if case .null = value {
-            if method == "contentOrNull" { return .nullObject }
+            if method == "contentOrNull" || method == "getContentOrNull" { return .nullObject }
             if method == "content" { throw DalvikError.runtime("Élément JSON absent.") }
             return .nullObject
         }
@@ -427,7 +427,7 @@ private func handleJsonElementAccess(
     case "getAsBoolean", "boolean":
         if let flag = jsonBool(value) { return .bool(flag) }
         throw DalvikError.runtime("La valeur JSON n'est pas un booléen.")
-    case "booleanOrNull":
+    case "booleanOrNull", "getBooleanOrNull":
         if let flag = jsonBool(value) { return .object(DVLSupport.boxBool(vm, flag)) }
         return .nullObject
     case "isString":
@@ -447,7 +447,7 @@ private func handleJsonElementAccess(
     case "isJsonNull", "isNull":
         if case .null = value { return .bool(true) }
         return .bool(false)
-    case "getAsJsonObject", "jsonObject", "getAsJsonArray", "jsonArray", "getAsJsonPrimitive", "jsonPrimitive", "getAsJsonNull":
+    case "getAsJsonObject", "jsonObject", "getAsJsonArray", "jsonArray", "getAsJsonPrimitive", "getJsonPrimitive", "jsonPrimitive", "getAsJsonNull":
         let wantsObject = method.contains("Object")
         let wantsArray = method.contains("Array")
         let wantsPrimitive = method.contains("Primitive")
@@ -703,6 +703,626 @@ private func gsonMapValue(_ vm: DalvikVM, _ value: JSONValue, descriptor: String
     return gsonNaturalValue(vm, value)
 }
 
+// MARK: - kotlinx.serialization runtime bridge
+
+final class PlatformSerialDescriptorState: @unchecked Sendable {
+    let name: String
+    var elements: [String] = []
+    var optional: [Bool] = []
+
+    init(name: String) {
+        self.name = name
+    }
+}
+
+final class PlatformKotlinxSerializerState: @unchecked Sendable {
+    enum Kind {
+        case string
+        case primitive(String)
+        case list(UInt32)
+        case map(UInt32, UInt32)
+        case nullable(UInt32)
+        case jsonElement
+        case jsonObject
+        case jsonPrimitive
+    }
+
+    let kind: Kind
+
+    init(kind: Kind) {
+        self.kind = kind
+    }
+}
+
+final class PlatformKotlinxDecoderState: @unchecked Sendable {
+    let json: JSONValue
+    let descriptor: PlatformSerialDescriptorState?
+    var nextIndex: Int = 0
+
+    init(json: JSONValue, descriptor: PlatformSerialDescriptorState? = nil) {
+        self.json = json
+        self.descriptor = descriptor
+    }
+}
+
+final class PlatformKotlinxEncoderState: @unchecked Sendable {
+    let descriptor: PlatformSerialDescriptorState?
+    var objectValue: [String: JSONValue] = [:]
+    var arrayValue: [JSONValue] = []
+    var collector: PlatformKotlinxEncoderState?
+
+    init(descriptor: PlatformSerialDescriptorState?) {
+        self.descriptor = descriptor
+    }
+
+    var encodedValue: JSONValue {
+        if let collector { return collector.encodedValue }
+        if !arrayValue.isEmpty { return .array(arrayValue) }
+        return .object(objectValue)
+    }
+}
+
+private func kotlinxSerializerState(_ vm: DalvikVM, _ ref: UInt32) -> PlatformKotlinxSerializerState? {
+    guard ref != 0 else { return nil }
+    return vm.nativeObject(for: ref, as: PlatformKotlinxSerializerState.self)
+}
+
+private func kotlinxDescriptorState(_ vm: DalvikVM, _ ref: UInt32) -> PlatformSerialDescriptorState? {
+    guard ref != 0 else { return nil }
+    return vm.nativeObject(for: ref, as: PlatformSerialDescriptorState.self)
+}
+
+private func kotlinxSerializerRef(_ vm: DalvikVM, kind: PlatformKotlinxSerializerState.Kind) -> UInt32 {
+    let ref = vm.newObject("Lkotlinx/serialization/KSerializer;")
+    vm.setNativeObject(PlatformKotlinxSerializerState(kind: kind), for: ref)
+    return ref
+}
+
+private func kotlinxElementName(_ descriptor: PlatformSerialDescriptorState?, index: Int) -> String? {
+    guard let descriptor, index >= 0, index < descriptor.elements.count else { return nil }
+    return descriptor.elements[index]
+}
+
+private func kotlinxPrimitiveValue(_ vm: DalvikVM, _ name: String, _ json: JSONValue) -> DVValue {
+    switch name {
+    case "Z": return .bool(json.boolValue ?? false)
+    case "B", "S", "I": return .int32(Int32(truncatingIfNeeded: json.intValue ?? 0))
+    case "J": return .long(json.longFromJSON ?? Int64(json.intValue ?? 0))
+    case "F": return .float(Float(json.doubleValue ?? 0))
+    case "D": return .double(json.doubleValue ?? 0)
+    case "C":
+        let text = json.stringValue ?? ""
+        return .int32(Int32(text.utf16.first ?? 0))
+    default: return .nullObject
+    }
+}
+
+private func kotlinxEncodePrimitive(_ vm: DalvikVM, _ name: String, _ value: DVValue) -> JSONValue {
+    switch name {
+    case "Z": return .bool(value.boolValue)
+    case "B", "S", "I": return .int(Int(value.intValue))
+    case "J": return .int(Int(value.longValue))
+    case "F": return .double(Double(value.floatValue))
+    case "D": return .double(value.doubleValue)
+    case "C":
+        if let scalar = UnicodeScalar(UInt32(clamping: value.intValue)) { return .string(String(Character(scalar))) }
+        return .string("")
+    default: return .null
+    }
+}
+
+private func kotlinxNaturalValue(_ vm: DalvikVM, _ json: JSONValue) -> DVValue {
+    switch json {
+    case let .string(text): return .object(vm.newString(text))
+    case let .int(number):
+        if number >= Int(Int32.min), number <= Int(Int32.max) { return .int32(Int32(number)) }
+        return .long(Int64(number))
+    case let .double(number): return .double(number)
+    case let .bool(flag): return .bool(flag)
+    case .null: return .nullObject
+    case let .array(items): return .object(DVLCollections.newList(vm, items.map { kotlinxNaturalValue(vm, $0) }))
+    case let .object(dictionary):
+        let mapRef = DVLCollections.newMap(vm)
+        for (key, item) in dictionary {
+            DVLCollections.setEntry(vm, mapRef, key: .object(vm.newString(key)), value: kotlinxNaturalValue(vm, item))
+        }
+        return .object(mapRef)
+    }
+}
+
+private func kotlinxDecodeValue(_ vm: DalvikVM, strategyRef: UInt32, json: JSONValue) throws -> DVValue {
+    if strategyRef == 0 { return kotlinxNaturalValue(vm, json) }
+    if let state = kotlinxSerializerState(vm, strategyRef) {
+        switch state.kind {
+        case let .nullable(inner):
+            if case .null = json { return .nullObject }
+            return try kotlinxDecodeValue(vm, strategyRef: inner, json: json)
+        case .string:
+            if case let .string(text) = json { return .object(vm.newString(text)) }
+            if case .null = json { return .nullObject }
+            return .object(vm.newString(platformJSONString(json)))
+        case let .primitive(name):
+            return kotlinxPrimitiveValue(vm, name, json)
+        case let .list(element):
+            guard case let .array(items) = json else { return .object(DVLCollections.newList(vm, [])) }
+            var values: [DVValue] = []
+            values.reserveCapacity(items.count)
+            for item in items {
+                values.append(try kotlinxDecodeValue(vm, strategyRef: element, json: item))
+            }
+            return .object(DVLCollections.newList(vm, values))
+        case let .map(keySerializer, valueSerializer):
+            guard case let .object(dictionary) = json else { return .object(DVLCollections.newMap(vm)) }
+            let mapRef = DVLCollections.newMap(vm)
+            for (key, item) in dictionary {
+                let decodedKey = try kotlinxDecodeValue(vm, strategyRef: keySerializer, json: .string(key))
+                let decodedValue = try kotlinxDecodeValue(vm, strategyRef: valueSerializer, json: item)
+                DVLCollections.setEntry(vm, mapRef, key: decodedKey, value: decodedValue)
+            }
+            return .object(mapRef)
+        case .jsonElement, .jsonObject, .jsonPrimitive:
+            return .object(platformJsonElementRef(vm, value: json, classDesc: elementClassFor(.kotlinx, value: json)))
+        }
+    }
+    let className = vm.className(strategyRef) ?? ""
+    if className.contains("StringSerializer") {
+        if case let .string(text) = json { return .object(vm.newString(text)) }
+        if case .null = json { return .nullObject }
+        return .object(vm.newString(platformJSONString(json)))
+    }
+    if className.contains("IntSerializer") { return .int32(Int32(truncatingIfNeeded: json.intValue ?? 0)) }
+    if className.contains("LongSerializer") { return .long(json.longFromJSON ?? Int64(json.intValue ?? 0)) }
+    if className.contains("ShortSerializer") { return .int32(Int32(truncatingIfNeeded: json.intValue ?? 0)) }
+    if className.contains("ByteSerializer") { return .int32(Int32(truncatingIfNeeded: json.intValue ?? 0)) }
+    if className.contains("CharSerializer") { return kotlinxPrimitiveValue(vm, "C", json) }
+    if className.contains("BooleanSerializer") { return .bool(json.boolValue ?? false) }
+    if className.contains("DoubleSerializer") { return .double(json.doubleValue ?? 0) }
+    if className.contains("FloatSerializer") { return .float(Float(json.doubleValue ?? 0)) }
+    if className.contains("JsonElement") || className.contains("JsonObject") || className.contains("JsonPrimitive") || className.contains("JsonArray") {
+        return .object(platformJsonElementRef(vm, value: json, classDesc: elementClassFor(.kotlinx, value: json)))
+    }
+    let decoderRef = vm.newObject("Lkotlinx/serialization/encoding/Decoder;")
+    vm.setNativeObject(PlatformKotlinxDecoderState(json: json), for: decoderRef)
+    do {
+        return try vm.invokeRef(
+            receiver: strategyRef,
+            method: "deserialize",
+            signature: "(Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;",
+            args: [.object(decoderRef)]
+        )
+    } catch {
+        if !isDalvikMissingImplementation(error) { throw error }
+    }
+    return kotlinxNaturalValue(vm, json)
+}
+
+private func kotlinxEncodeValue(_ vm: DalvikVM, strategyRef: UInt32, value: DVValue) throws -> JSONValue {
+    if let state = kotlinxSerializerState(vm, strategyRef) {
+        switch state.kind {
+        case let .nullable(inner):
+            if value.kind == DVKind.object, value.ref == 0 { return .null }
+            return try kotlinxEncodeValue(vm, strategyRef: inner, value: value)
+        case .string:
+            if let text = DVLSupport.string(vm, value) { return .string(text) }
+            return platformJSONValueFromVM(vm, value)
+        case let .primitive(name):
+            return kotlinxEncodePrimitive(vm, name, value)
+        case let .list(element):
+            let items = DVLCollections.elements(vm, DVLSupport.asRef(value))
+            var encoded: [JSONValue] = []
+            for item in items {
+                encoded.append(try kotlinxEncodeValue(vm, strategyRef: element, value: item))
+            }
+            return .array(encoded)
+        case let .map(keySerializer, valueSerializer):
+            var dictionary: [String: JSONValue] = [:]
+            for entry in DVLCollections.mapEntries(vm, DVLSupport.asRef(value)) {
+                let encodedKey = try kotlinxEncodeValue(vm, strategyRef: keySerializer, value: entry.key)
+                let key = DVLSupport.string(vm, entry.key) ?? platformJSONString(encodedKey)
+                dictionary[key] = try kotlinxEncodeValue(vm, strategyRef: valueSerializer, value: entry.value)
+            }
+            return .object(dictionary)
+        case .jsonElement, .jsonObject, .jsonPrimitive:
+            if let element = jsonElementState(vm, DVLSupport.asRef(value)) { return element.value }
+            return platformJSONValueFromVM(vm, value)
+        }
+    }
+    let className = vm.className(strategyRef) ?? ""
+    if className.contains("StringSerializer") { return .string(DVLSupport.string(vm, value) ?? "") }
+    if className.contains("IntSerializer") { return .int(Int(value.intValue)) }
+    if className.contains("LongSerializer") { return .int(Int(value.longValue)) }
+    if className.contains("ShortSerializer") || className.contains("ByteSerializer") { return .int(Int(value.intValue)) }
+    if className.contains("BooleanSerializer") { return .bool(value.boolValue) }
+    if className.contains("DoubleSerializer") { return .double(value.doubleValue) }
+    if className.contains("FloatSerializer") { return .double(Double(value.floatValue)) }
+    if className.contains("JsonElement") || className.contains("JsonObject") || className.contains("JsonPrimitive") {
+        if let element = jsonElementState(vm, DVLSupport.asRef(value)) { return element.value }
+    }
+    let encoderRef = vm.newObject("Lkotlinx/serialization/encoding/Encoder;")
+    let root = PlatformKotlinxEncoderState(descriptor: nil)
+    vm.setNativeObject(root, for: encoderRef)
+    do {
+        _ = try vm.invokeRef(
+            receiver: strategyRef,
+            method: "serialize",
+            signature: "(Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V",
+            args: [.object(encoderRef), value]
+        )
+        return root.encodedValue
+    } catch {
+        if !isDalvikMissingImplementation(error) { throw error }
+    }
+    return platformJSONValueFromVM(vm, value)
+}
+
+func platformKotlinxDecode(vm: DalvikVM, strategyRef: UInt32, jsonText: String) throws -> DVValue {
+    let json = try parseJSONText(jsonText)
+    return try kotlinxDecodeValue(vm: vm, strategyRef: strategyRef, json: json)
+}
+
+func platformKotlinxDecodeElement(vm: DalvikVM, strategyRef: UInt32, elementRef: UInt32) throws -> DVValue {
+    let json = jsonElementState(vm, elementRef)?.value ?? .null
+    return try kotlinxDecodeValue(vm: vm, strategyRef: strategyRef, json: json)
+}
+
+private func kotlinxDecodeElementScalar(_ vm: DalvikVM, state: PlatformKotlinxDecoderState, descriptor: PlatformSerialDescriptorState?, args: [DVValue], kind: String) -> DVValue {
+    let index = Int(args.count > 1 ? args[1].intValue : 0)
+    let name = kotlinxElementName(descriptor, index: index) ?? ""
+    var item: JSONValue = .null
+    if case let .object(dictionary) = state.json, let found = dictionary[name] {
+        item = found
+    } else if case let .array(items) = state.json, index >= 0, index < items.count {
+        item = items[index]
+    }
+    return kotlinxPrimitiveValue(vm, kind, item)
+}
+
+private func handleKotlinxRuntime(
+    vm: DalvikVM,
+    classDesc: String,
+    method: String,
+    signature: String,
+    receiver: UInt32,
+    args: [DVValue]
+) throws -> DVValue? {
+    if method == "<clinit>" { return .void }
+    if method == "<sput>" { return .void }
+    let base = method.hasSuffix("$default") ? String(method.dropLast("$default".count)) : method
+
+    if classDesc.contains("UnknownFieldException") || classDesc.contains("SerializationException") || classDesc.contains("MissingFieldException") {
+        if method == "<init>" { return .void }
+        return .void
+    }
+    if classDesc.contains("PluginExceptionsKt") {
+        switch base {
+        case "throwMissingFieldException", "throwArrayMissingFieldException": return .void
+        default: return .void
+        }
+    }
+    if classDesc.contains("GeneratedSerializer$DefaultImpls") {
+        if base == "typeParametersSerializers" { return .object(vm.newObjectArray(0)) }
+        return .void
+    }
+    if classDesc.contains("PluginGeneratedSerialDescriptor") {
+        switch base {
+        case "<init>":
+            let name = jsonStringArg(vm, args, 0) ?? ""
+            if receiver != 0 { vm.setNativeObject(PlatformSerialDescriptorState(name: name), for: receiver) }
+            return .void
+        case "addElement":
+            guard receiver != 0 else { return .void }
+            let state: PlatformSerialDescriptorState
+            if let existing = kotlinxDescriptorState(vm, receiver) {
+                state = existing
+            } else {
+                state = PlatformSerialDescriptorState(name: "")
+                vm.setNativeObject(state, for: receiver)
+            }
+            let elementName = jsonStringArg(vm, args, 0) ?? ""
+            let optional = args.count > 1 ? args[1].boolValue : false
+            state.elements.append(elementName)
+            state.optional.append(optional)
+            return .void
+        case "getElementName":
+            let index = Int(args.first?.intValue ?? -1)
+            let name = kotlinxDescriptorState(vm, receiver).flatMap { kotlinxElementName($0, index: index) } ?? ""
+            return .object(vm.newString(name))
+        case "getElementIndex":
+            let name = jsonStringArg(vm, args, 0) ?? ""
+            let index = kotlinxDescriptorState(vm, receiver)?.elements.firstIndex(of: name) ?? -1
+            return .int32(Int32(index))
+        case "getElementsCount":
+            return .int32(Int32(kotlinxDescriptorState(vm, receiver)?.elements.count ?? 0))
+        case "isElementOptional":
+            let index = Int(args.first?.intValue ?? -1)
+            if let state = kotlinxDescriptorState(vm, receiver), index >= 0, index < state.optional.count {
+                return .bool(state.optional[index])
+            }
+            return .bool(false)
+        case "getSerialName":
+            return .object(vm.newString(kotlinxDescriptorState(vm, receiver)?.name ?? ""))
+        case "getChildSerializers":
+            return .object(vm.newObjectArray(0))
+        case "getKind", "getAnnotations":
+            return .object(vm.newObject("Ljava/lang/Object;"))
+        case "equals":
+            return .bool(receiver == jsonRefArg(args, 0))
+        case "hashCode":
+            return .int32(Int32(bitPattern: receiver))
+        case "toString":
+            return .object(vm.newString(kotlinxDescriptorState(vm, receiver)?.name ?? "SerialDescriptor"))
+        default:
+            return .void
+        }
+    }
+    if classDesc.contains("ArrayListSerializer") {
+        if method == "<init>" {
+            let element = jsonRefArg(args, 0)
+            if receiver != 0 { vm.setNativeObject(PlatformKotlinxSerializerState(kind: .list(element)), for: receiver) }
+        }
+        return .void
+    }
+    if classDesc.contains("LinkedHashMapSerializer") {
+        if method == "<init>" {
+            let keySerializer = jsonRefArg(args, 0)
+            let valueSerializer = jsonRefArg(args, 1)
+            if receiver != 0 { vm.setNativeObject(PlatformKotlinxSerializerState(kind: .map(keySerializer, valueSerializer)), for: receiver) }
+        }
+        return .void
+    }
+    if classDesc.contains("BuiltinSerializersKt") {
+        if base == "getNullable" || base == "nullable" {
+            return .object(kotlinxSerializerRef(vm, kind: .nullable(jsonRefArg(args, 0))))
+        }
+        if base == "getLateinit" { return args.first ?? .nullObject }
+        return nil
+    }
+    if classDesc.contains("JsonObject$Companion") || classDesc.contains("JsonPrimitive$Companion") || classDesc.contains("JsonArray$Companion") {
+        if base == "serializer" {
+            let kind: PlatformKotlinxSerializerState.Kind
+            if classDesc.contains("JsonObject") {
+                kind = .jsonObject
+            } else if classDesc.contains("JsonArray") {
+                kind = .jsonElement
+            } else {
+                kind = .jsonPrimitive
+            }
+            return .object(kotlinxSerializerRef(vm, kind: kind))
+        }
+        return nil
+    }
+    if classDesc.contains("JsonBuilder") {
+        switch method {
+        case "<init>", "<clinit>": return .void
+        default:
+            return receiver != 0 ? .object(receiver) : .void
+        }
+    }
+    if classDesc.contains("OkioStreamsKt") {
+        if base == "decodeFromBufferedSource" {
+            let strategyRef = jsonRefArg(args, 1)
+            let sourceRef = jsonRefArg(args, 2)
+            let data = platformReadStreamData(vm, sourceRef) ?? Data()
+            let text = String(data: data, encoding: .utf8) ?? ""
+            return try platformKotlinxDecode(vm: vm, strategyRef: strategyRef, jsonText: text)
+        }
+        return nil
+    }
+    if classDesc.contains("JsonKt") || classDesc.contains("Json$Default") {
+        if base == "Json" || base == "Json$default" || base == "from" {
+            var builderRef = jsonRefArg(args, 1)
+            if builderRef == 0 || vm.string(builderRef) != nil { builderRef = jsonRefArg(args, 0) }
+            if builderRef != 0, vm.string(builderRef) == nil {
+                let jsonBuilder = vm.newObject("Lkotlinx/serialization/json/JsonBuilder;")
+                _ = try? DVLInvoke.callMethod(vm, builderRef, methods: ["invoke"], args: [.object(jsonBuilder)])
+            }
+            return .object(vm.newObject("Lkotlinx/serialization/json/Json;"))
+        }
+        if method == "<sget>" { return .object(vm.newObject("Lkotlinx/serialization/json/Json;")) }
+        return nil
+    }
+    if classDesc.contains("JsonElementKt") {
+        let mapped: String
+        switch base {
+        case "getContentOrNull": mapped = "contentOrNull"
+        case "getBooleanOrNull": mapped = "booleanOrNull"
+        case "getJsonPrimitive": mapped = "jsonPrimitive"
+        default: mapped = base
+        }
+        if receiver == 0, jsonRefArg(args, 0) != 0, jsonElementState(vm, jsonRefArg(args, 0)) != nil {
+            return try handleJsonElementAccess(vm: vm, family: .kotlinx, classDesc: classDesc, method: mapped, signature: signature, receiver: receiver, args: args)
+        }
+        return nil
+    }
+    if classDesc.contains("KSerializer") || classDesc.contains("DeserializationStrategy") || classDesc.contains("SerializationStrategy") {
+        return nil
+    }
+    if classDesc.contains("Json;") || classDesc.contains("JsonImpl") {
+        switch base {
+        case "decodeFromString":
+            let strategyRef = jsonRefArg(args, 0)
+            var raw = jsonStringArg(vm, args, 1)
+            if raw == nil {
+                raw = args.compactMap { value -> String? in value.kind == DVKind.object && value.ref != 0 ? vm.string(value.ref) : nil }.first
+            }
+            return try platformKotlinxDecode(vm: vm, strategyRef: strategyRef, jsonText: raw ?? "")
+        case "decodeFromJsonElement":
+            return try platformKotlinxDecodeElement(vm: vm, strategyRef: jsonRefArg(args, 0), elementRef: jsonRefArg(args, 1))
+        case "encodeToString":
+            let strategyRef = jsonRefArg(args, 0)
+            let value = args.count > 1 ? args[1] : .nullObject
+            return .object(vm.newString(platformJSONString(try kotlinxEncodeValue(vm, strategyRef: strategyRef, value: value))))
+        case "encodeToJsonElement":
+            let strategyRef = jsonRefArg(args, 0)
+            let value = args.count > 1 ? args[1] : .nullObject
+            let encoded = try kotlinxEncodeValue(vm, strategyRef: strategyRef, value: value)
+            return .object(platformJsonElementRef(vm, value: encoded, classDesc: elementClassFor(.kotlinx, value: encoded)))
+        case "parseToJsonElement":
+            let raw = jsonStringArg(vm, args, 0) ?? ""
+            let parsed = try parseJSONText(raw)
+            return .object(platformJsonElementRef(vm, value: parsed, classDesc: elementClassFor(.kotlinx, value: parsed)))
+        case "getSerializersModule":
+            return .object(vm.newObject("Lkotlinx/serialization/modules/SerializersModule;"))
+        default:
+            return nil
+        }
+    }
+    if classDesc.contains("/encoding/Decoder;") {
+        switch base {
+        case "beginStructure":
+            let current = vm.nativeObject(for: receiver, as: PlatformKotlinxDecoderState.self)
+            let child = PlatformKotlinxDecoderState(json: current?.json ?? .null, descriptor: kotlinxDescriptorState(vm, jsonRefArg(args, 0)))
+            let ref = vm.newObject("Lkotlinx/serialization/encoding/CompositeDecoder;")
+            vm.setNativeObject(child, for: ref)
+            return .object(ref)
+        case "decodeSerializableValue":
+            let json = vm.nativeObject(for: receiver, as: PlatformKotlinxDecoderState.self)?.json ?? .null
+            return try kotlinxDecodeValue(vm, strategyRef: jsonRefArg(args, 0), json: json)
+        case "decodeStringValue":
+            let json = vm.nativeObject(for: receiver, as: PlatformKotlinxDecoderState.self)?.json ?? .null
+            return .object(vm.newString(json.stringValue ?? platformJSONString(json)))
+        default:
+            return nil
+        }
+    }
+    if classDesc.contains("/encoding/CompositeDecoder;") {
+        let state = vm.nativeObject(for: receiver, as: PlatformKotlinxDecoderState.self) ?? PlatformKotlinxDecoderState(json: .null)
+        let descriptor = kotlinxDescriptorState(vm, jsonRefArg(args, 0)) ?? state.descriptor
+        switch base {
+        case "decodeSequentially":
+            return .bool(false)
+        case "decodeElementIndex":
+            let names = descriptor?.elements ?? []
+            if case let .object(dictionary) = state.json {
+                while state.nextIndex < names.count {
+                    let index = state.nextIndex
+                    state.nextIndex += 1
+                    if dictionary[names[index]] != nil { return .int32(Int32(index)) }
+                }
+                return .int32(-1)
+            }
+            if case let .array(items) = state.json, state.nextIndex < items.count {
+                let index = state.nextIndex
+                state.nextIndex += 1
+                return .int32(Int32(index))
+            }
+            return .int32(-1)
+        case "endStructure":
+            return .void
+        case "decodeStringElement":
+            let index = Int(args.count > 1 ? args[1].intValue : 0)
+            let name = kotlinxElementName(descriptor, index: index) ?? ""
+            guard case let .object(dictionary) = state.json, let item = dictionary[name] else { return .nullObject }
+            if case let .string(text) = item { return .object(vm.newString(text)) }
+            if case .null = item { return .nullObject }
+            return .object(vm.newString(platformJSONString(item)))
+        case "decodeSerializableElement", "decodeNullableSerializableElement":
+            let index = Int(args.count > 1 ? args[1].intValue : 0)
+            let name = kotlinxElementName(descriptor, index: index) ?? ""
+            let strategyRef = jsonRefArg(args, 2)
+            let previous = args.count > 3 ? args[3] : .nullObject
+            guard case let .object(dictionary) = state.json, let item = dictionary[name] else {
+                return base == "decodeNullableSerializableElement" ? .nullObject : previous
+            }
+            if case .null = item {
+                if base == "decodeNullableSerializableElement" { return .nullObject }
+                if previous.kind == DVKind.object, previous.ref != 0 { return previous }
+                return .nullObject
+            }
+            return try kotlinxDecodeValue(vm, strategyRef: strategyRef, json: item)
+        case "decodeIntElement":
+            return kotlinxDecodeElementScalar(vm, state: state, descriptor: descriptor, args: args, kind: "I")
+        case "decodeLongElement":
+            return kotlinxDecodeElementScalar(vm, state: state, descriptor: descriptor, args: args, kind: "J")
+        case "decodeBooleanElement":
+            return kotlinxDecodeElementScalar(vm, state: state, descriptor: descriptor, args: args, kind: "Z")
+        case "decodeDoubleElement":
+            return kotlinxDecodeElementScalar(vm, state: state, descriptor: descriptor, args: args, kind: "D")
+        case "decodeFloatElement":
+            return kotlinxDecodeElementScalar(vm, state: state, descriptor: descriptor, args: args, kind: "F")
+        case "decodeByteElement":
+            return kotlinxDecodeElementScalar(vm, state: state, descriptor: descriptor, args: args, kind: "B")
+        case "decodeShortElement":
+            return kotlinxDecodeElementScalar(vm, state: state, descriptor: descriptor, args: args, kind: "S")
+        case "decodeCharElement":
+            return kotlinxDecodeElementScalar(vm, state: state, descriptor: descriptor, args: args, kind: "C")
+        default:
+            return nil
+        }
+    }
+    if classDesc.contains("/encoding/Encoder;") {
+        if base == "beginStructure" {
+            let root = vm.nativeObject(for: receiver, as: PlatformKotlinxEncoderState.self) ?? PlatformKotlinxEncoderState(descriptor: nil)
+            let child = PlatformKotlinxEncoderState(descriptor: kotlinxDescriptorState(vm, jsonRefArg(args, 0)))
+            root.collector = child
+            let ref = vm.newObject("Lkotlinx/serialization/encoding/CompositeEncoder;")
+            vm.setNativeObject(child, for: ref)
+            return .object(ref)
+        }
+        return nil
+    }
+    if classDesc.contains("/encoding/CompositeEncoder;") {
+        let state = vm.nativeObject(for: receiver, as: PlatformKotlinxEncoderState.self) ?? PlatformKotlinxEncoderState(descriptor: nil)
+        let descriptor = kotlinxDescriptorState(vm, jsonRefArg(args, 0)) ?? state.descriptor
+        switch base {
+        case "endStructure":
+            return .void
+        case "shouldEncodeElementDefault":
+            return .bool(true)
+        case "encodeStringElement":
+            let index = Int(args.count > 1 ? args[1].intValue : 0)
+            let name = kotlinxElementName(descriptor, index: index) ?? ""
+            state.objectValue[name] = .string(args.count > 2 ? (DVLSupport.string(vm, args[2]) ?? "") : "")
+            return .void
+        case "encodeIntElement", "encodeLongElement", "encodeBooleanElement", "encodeDoubleElement", "encodeFloatElement", "encodeByteElement", "encodeShortElement", "encodeCharElement":
+            let index = Int(args.count > 1 ? args[1].intValue : 0)
+            let name = kotlinxElementName(descriptor, index: index) ?? ""
+            let value = args.count > 2 ? args[2] : .nullObject
+            let kind: String
+            switch base {
+            case "encodeIntElement": kind = "I"
+            case "encodeLongElement": kind = "J"
+            case "encodeBooleanElement": kind = "Z"
+            case "encodeDoubleElement": kind = "D"
+            case "encodeFloatElement": kind = "F"
+            case "encodeByteElement": kind = "B"
+            case "encodeShortElement": kind = "S"
+            default: kind = "C"
+            }
+            state.objectValue[name] = kotlinxEncodePrimitive(vm, kind, value)
+            return .void
+        case "encodeSerializableElement", "encodeNullableSerializableElement":
+            let index = Int(args.count > 1 ? args[1].intValue : 0)
+            let name = kotlinxElementName(descriptor, index: index) ?? ""
+            let strategyRef = jsonRefArg(args, 2)
+            let value = args.count > 3 ? args[3] : .nullObject
+            if base == "encodeNullableSerializableElement", value.kind == DVKind.object, value.ref == 0 {
+                state.objectValue[name] = .null
+                return .void
+            }
+            state.objectValue[name] = try kotlinxEncodeValue(vm, strategyRef: strategyRef, value: value)
+            return .void
+        default:
+            return nil
+        }
+    }
+    if method == "<sget>" {
+        let field = signature.split(separator: ":").first.map(String.init) ?? ""
+        if classDesc.contains("Serializer") {
+            return .object(vm.newObject(classDesc))
+        }
+        if classDesc.contains("Json") {
+            if field == "Companion" {
+                let baseName = classDesc.hasSuffix(";") ? String(classDesc.dropLast()) : classDesc
+                return .object(vm.newObject(baseName + "$Companion;"))
+            }
+            return .object(vm.newObject("Lkotlinx/serialization/json/Json;"))
+        }
+        return nil
+    }
+    return nil
+}
+
 // MARK: - Gson / kotlinx dispatch
 
 private func handleSerializationCall(
@@ -713,6 +1333,11 @@ private func handleSerializationCall(
     receiver: UInt32,
     args: [DVValue]
 ) throws -> DVValue {
+    if classDesc.hasPrefix("Lkotlinx/serialization/") {
+        if let handled = try handleKotlinxRuntime(vm: vm, classDesc: classDesc, method: method, signature: signature, receiver: receiver, args: args) {
+            return handled
+        }
+    }
     let family = jsonFamily(classDesc)
 
     if family == .gson {
@@ -844,7 +1469,12 @@ private func handleSerializationCall(
             }
             throw DalvikError.unsupported("encodage kotlinx.serialization avec sérialiseur généré")
         case "decodeFromString":
-            throw DalvikError.unsupported("désérialisation kotlinx.serialization vers une classe générée")
+            let strategyRef = args.first(where: { value in value.kind == DVKind.object && value.ref != 0 && vm.string(value.ref) == nil })?.ref ?? 0
+            var raw = jsonStringArg(vm, args, 1)
+            if raw == nil {
+                raw = args.compactMap { value -> String? in value.kind == DVKind.object && value.ref != 0 ? vm.string(value.ref) : nil }.first
+            }
+            return try platformKotlinxDecode(vm: vm, strategyRef: strategyRef, jsonText: raw ?? "")
         default:
             throw DalvikError.methodNotFound("\(classDesc)->\(method)\(signature)")
         }
@@ -884,6 +1514,9 @@ func installSerializationShims(registry: DalvikShimRegistry) {
         try handleSerializationCall(vm: vm, classDesc: classDesc, method: method, signature: signature, receiver: receiver, args: args)
     }
     registry.register(prefix: "Lkotlinx/serialization/json/") { vm, classDesc, method, signature, receiver, args in
+        try handleSerializationCall(vm: vm, classDesc: classDesc, method: method, signature: signature, receiver: receiver, args: args)
+    }
+    registry.register(prefix: "Lkotlinx/serialization/") { vm, classDesc, method, signature, receiver, args in
         try handleSerializationCall(vm: vm, classDesc: classDesc, method: method, signature: signature, receiver: receiver, args: args)
     }
     registry.registerFallback { vm, classDesc, method, signature, receiver, args in

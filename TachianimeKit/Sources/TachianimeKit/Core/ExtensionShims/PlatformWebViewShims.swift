@@ -486,6 +486,38 @@ private func handleWebViewCall(
         }
     }
 
+    if classDesc.contains("URLUtil") {
+        let raw = (wString(vm, args, 0) ?? "").lowercased()
+        switch method {
+        case "isValidUrl", "isHttpUrl", "isHttpsUrl", "isNetworkUrl":
+            if method == "isHttpsUrl" { return .bool(raw.hasPrefix("https://")) }
+            return .bool(raw.hasPrefix("http://") || raw.hasPrefix("https://"))
+        case "guessFileName", "guessUrlFromString":
+            return webViewStringResult(vm, raw)
+        default:
+            return .bool(false)
+        }
+    }
+
+    if classDesc.contains("WebResourceRequest") {
+        switch method {
+        case "getUrl":
+            let raw = wString(vm, args, 0) ?? vm.fieldString(receiver, "url") ?? ""
+            let ref = vm.newObject("Landroid/net/Uri;")
+            vm.setNativeObject(PlatformUriState(value: raw), for: ref)
+            return .object(ref)
+        case "isForMainFrame":
+            return .bool(true)
+        case "getMethod":
+            return .object(vm.newString("GET"))
+        case "getRequestHeaders", "isRedirect":
+            if method == "isRedirect" { return .bool(false) }
+            return .object(DVLCollections.newMap(vm))
+        default:
+            return .nullObject
+        }
+    }
+
     throw DalvikError.methodNotFound("\(classDesc)->\(method)\(signature)")
 }
 

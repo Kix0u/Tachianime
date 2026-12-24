@@ -25,33 +25,40 @@ enum DVLInvoke {
         }
     }
 
+    /// Candidate descriptors used only when the engine cannot resolve a concrete signature.
     static func signatures(for args: [DVValue]) -> [String] {
         let count = args.count
         let objects = "(" + String(repeating: "Ljava/lang/Object;", count: count) + ")"
         let typed = "(" + args.map { descriptor(for: $0) }.joined() + ")"
-        if count == 0 {
-            return ["()Ljava/lang/Object;", "()V", "()I", "()Z", "()J", "()D"]
-        }
+        let boxedReturns: [String] = count == 0
+            ? ["Ljava/lang/Object;", "Ljava/lang/Double;", "Ljava/lang/Integer;", "Ljava/lang/Boolean;", "Ljava/lang/Long;", "Ljava/lang/Float;", "Ljava/lang/String;", "Ljava/lang/CharSequence;", "V", "I", "Z", "J", "D"]
+            : ["Ljava/lang/Object;", "Ljava/lang/String;", "Ljava/lang/Double;", "Ljava/lang/Integer;", "Ljava/lang/Boolean;", "Ljava/lang/Long;", "Ljava/lang/Float;", "V", "I", "Z", "J", "D"]
         var result: [String] = []
-        for returnType in ["Ljava/lang/Object;", "V", "I", "Z", "J", "D"] {
+        for returnType in boxedReturns {
             result.append(objects + returnType)
         }
-        for returnType in ["Ljava/lang/Object;", "V", "I", "Z"] {
+        for returnType in ["Ljava/lang/Object;", "Ljava/lang/String;", "V", "I", "Z", "J", "D"] {
             result.append(typed + returnType)
         }
         return result
     }
 
-    /// Calls the first working method name/signature combination on `receiver`.
+    /// Calls `receiver` by resolving the concrete descriptor on its runtime class first.
+    /// A method that resolves and then fails at runtime always propagates its own error;
+    /// probing other signatures is only allowed while the engine reports "not found".
     static func callMethod(_ vm: DalvikVM, _ receiver: UInt32, methods: [String], args: [DVValue]) throws -> DVValue {
         guard receiver != 0 else { throw DalvikError.runtime("Objet appelable nul.") }
-        var lastError: Error = DalvikError.methodNotFound("Appel de fonction vide.")
+        for method in methods {
+            if let signature = vm.resolveMethodSignature(receiver: receiver, method: method, argumentCount: args.count) {
+                return try vm.invokeRef(receiver: receiver, method: method, signature: signature, args: args)
+            }
+        }
         var signatures = signatures(for: args)
         let preferredReturn: String?
         switch methods.first ?? "" {
         case "compare": preferredReturn = "I"
         case "test", "hasNext": preferredReturn = "Z"
-        case "accept", "forEach": preferredReturn = "V"
+        case "accept", "forEach", "onNext", "onComplete", "onError", "onSubscribe": preferredReturn = "V"
         default: preferredReturn = nil
         }
         if let preferredReturn {
@@ -59,17 +66,38 @@ enum DVLInvoke {
             let others = signatures.filter { !$0.hasSuffix(")" + preferredReturn) }
             signatures = matching + others
         }
+        var missingError: Error = DalvikError.methodNotFound("Appel de fonction vide.")
         for method in methods {
             for signature in signatures {
                 do {
                     return try vm.invokeRef(receiver: receiver, method: method, signature: signature, args: args)
                 } catch {
-                    lastError = error
+                    if dvlIsMissingMethodError(error) {
+                        missingError = error
+                        continue
+                    }
+                    throw error
                 }
             }
         }
-        throw lastError
+        throw missingError
     }
+}
+
+/// True only when the failure means that no implementation was found for the call.
+private func dvlIsMissingMethodError(_ error: Error) -> Bool {
+    let message: String
+    if let localized = error as? LocalizedError, let description = localized.errorDescription {
+        message = description
+    } else {
+        message = error.localizedDescription
+    }
+    let lowered = message.lowercased()
+    return lowered.contains("non prise en charge")
+        || lowered.contains("introuvable")
+        || lowered.contains("not found")
+        || lowered.contains("no implementation")
+        || lowered.contains("unsupported method")
 }
 
 // MARK: - Installation
@@ -102,6 +130,10 @@ func installKotlinShims(registry: DalvikShimRegistry) {
     registry.register(classes: ["Lkotlin/Unit;", "Lkotlin/Pair;", "Lkotlin/Triple;"]) { vm, classDesc, method, signature, receiver, args in
         try dvlHandleKotlinValueClasses(vm, classDesc, method, signature, receiver, args)
     }
+    registry.register(prefix: "Lkotlin/collections/SetsKt") { vm, classDesc, method, signature, receiver, args in
+        try dvlHandleSetsKt(vm, classDesc, method, signature, args)
+    }
+    installKotlinStdlibShims(registry: registry)
     installKotlinExtraShims(registry: registry)
 }
 
@@ -258,6 +290,15 @@ private func dvlParamString(_ vm: DalvikVM, _ params: [DVValue], _ index: Int, d
     return defaultValue
 }
 
+/// Reads a delimiter argument that may be a String, a CharSequence or a Char code.
+private func dvlParamStringOrChar(_ vm: DalvikVM, _ params: [DVValue], _ index: Int, default defaultValue: String? = nil) -> String? {
+    guard index < params.count else { return defaultValue }
+    let value = params[index]
+    if let text = DVLSupport.string(vm, value) { return text }
+    if value.kind == DVKind.char || value.kind == DVKind.int { return dvlCharacterString(value.intValue) }
+    return defaultValue
+}
+
 private func dvlParamBool(_ params: [DVValue], _ index: Int, default defaultValue: Bool = false) -> Bool {
     guard index < params.count else { return defaultValue }
     if params[index].kind == DVKind.object && params[index].ref == 0 { return defaultValue }
@@ -291,6 +332,10 @@ private func dvlHandleCharsKt(_ vm: DalvikVM, _ classDesc: String, _ method: Str
         return .int32(Int32(digit))
     case "uppercaseChar", "toUpperCase": return .int32(Int32(dvlCharacterString(code).uppercased().utf16.first ?? 0))
     case "lowercaseChar", "toLowerCase": return .int32(Int32(dvlCharacterString(code).lowercased().utf16.first ?? 0))
+    case "titlecase":
+        let lower = dvlCharacterString(code).lowercased()
+        let upper = lower.uppercased()
+        return .object(vm.newString(upper.isEmpty ? "" : String(upper.prefix(1)) + lower.dropFirst()))
     case "plus":
         let other = a.count > 1 ? DVLSupport.stringArg(vm, a, 1) : nil
         return .object(vm.newString(dvlCharacterString(code) + (other ?? "")))
@@ -463,7 +508,7 @@ private func dvlHandleStringsKt(_ vm: DalvikVM, _ classDesc: String, _ method: S
     case "isBlank": return .bool(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     case "isNotBlank": return .bool(!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     case "startsWith":
-        let prefix = dvlParamString(vm, params, 0) ?? ""
+        let prefix = dvlParamStringOrChar(vm, params, 0) ?? ""
         let ignoreCase = dvlParamBool(params, 1)
         let startIndex = params.count > 2 ? max(0, dvlParamInt(params, 2)) : 0
         let units = Array(text.utf16)
@@ -472,11 +517,11 @@ private func dvlHandleStringsKt(_ vm: DalvikVM, _ classDesc: String, _ method: S
         let matches = ignoreCase ? slice.lowercased().hasPrefix(prefix.lowercased()) : slice.hasPrefix(prefix)
         return .bool(matches)
     case "endsWith":
-        let suffix = dvlParamString(vm, params, 0) ?? ""
+        let suffix = dvlParamStringOrChar(vm, params, 0) ?? ""
         let ignoreCase = dvlParamBool(params, 1)
         return .bool(ignoreCase ? text.lowercased().hasSuffix(suffix.lowercased()) : text.hasSuffix(suffix))
     case "contains":
-        let other = dvlParamString(vm, params, 0) ?? ""
+        let other = dvlParamStringOrChar(vm, params, 0) ?? ""
         let ignoreCase = dvlParamBool(params, 1)
         return .bool(ignoreCase ? text.lowercased().contains(other.lowercased()) : text.contains(other))
     case "equals":
@@ -495,7 +540,7 @@ private func dvlHandleStringsKt(_ vm: DalvikVM, _ classDesc: String, _ method: S
         }
         return .int32(text < other ? -1 : 1)
     case "substringAfter", "substringBefore", "substringAfterLast", "substringBeforeLast":
-        let delimiter = dvlParamString(vm, params, 0) ?? ""
+        let delimiter = dvlParamStringOrChar(vm, params, 0) ?? ""
         let fallback = dvlParamString(vm, params, 1) ?? text
         let ignoreCase = dvlParamBool(params, 2)
         let options: String.CompareOptions = ignoreCase ? .caseInsensitive : []
@@ -532,8 +577,8 @@ private func dvlHandleStringsKt(_ vm: DalvikVM, _ classDesc: String, _ method: S
         return .object(vm.newString(result))
     case "replace":
         guard params.count >= 2 else { return .object(vm.newString(text)) }
-        let oldValue = DVLSupport.string(vm, params[0]) ?? ""
-        let newValue = DVLSupport.string(vm, params[1]) ?? ""
+        let oldValue = dvlParamStringOrChar(vm, params, 0) ?? ""
+        let newValue = dvlParamStringOrChar(vm, params, 1) ?? ""
         let ignoreCase = dvlParamBool(params, 2)
         if let regexState: DVLRegexState = vm.nativeObject(for: DVLSupport.asRef(params[0])) {
             return try DVLRegexSupport.replace(vm, state: regexState, input: text, replacement: params[1], firstOnly: false)
@@ -581,6 +626,13 @@ private func dvlHandleStringsKt(_ vm: DalvikVM, _ classDesc: String, _ method: S
     case "lines":
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).map { DVValue.object(vm.newString(String($0))) }
         return .object(DVLCollections.newList(vm, lines))
+    case "lineSequence":
+        let parts = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).map { DVValue.object(vm.newString(String($0))) }
+        let sequenceRef = vm.newObject("Lkotlin/sequences/Sequence;")
+        vm.setNativeObject(DVLSequenceState(items: parts), for: sequenceRef)
+        return .object(sequenceRef)
+    case "getIndices":
+        return .object(dvlProgressionRef(vm, first: 0, last: Int32(max(-1, text.utf16.count - 1))))
     case "reversed":
         return .object(vm.newString(String(text.reversed())))
     case "first", "last":
@@ -609,26 +661,36 @@ private func dvlHandleStringsKt(_ vm: DalvikVM, _ classDesc: String, _ method: S
     case "toInt", "toIntOrNull", "toLong", "toLongOrNull", "toShort", "toShortOrNull", "toByte", "toByteOrNull":
         let radix = params.isEmpty ? 10 : max(2, min(36, dvlParamInt(params, 0, default: 10)))
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nullable = base.hasSuffix("OrNull")
         if base.hasPrefix("toInt") || base.hasPrefix("toShort") || base.hasPrefix("toByte") {
             if let value = Int32(trimmed, radix: radix) {
-                if base.hasPrefix("toShort") { return .int32(Int32(Int16(truncatingIfNeeded: value))) }
-                if base.hasPrefix("toByte") { return .int32(Int32(Int8(truncatingIfNeeded: value))) }
-                return .int32(value)
+                if base.hasPrefix("toShort") {
+                    let narrowed = Int32(Int16(truncatingIfNeeded: value))
+                    return nullable ? .object(DVLSupport.boxShort(vm, narrowed)) : .int32(narrowed)
+                }
+                if base.hasPrefix("toByte") {
+                    let narrowed = Int32(Int8(truncatingIfNeeded: value))
+                    return nullable ? .object(DVLSupport.boxByte(vm, narrowed)) : .int32(narrowed)
+                }
+                return nullable ? .object(DVLSupport.boxInt(vm, value)) : .int32(value)
             }
-            if base.hasSuffix("OrNull") { return .nullObject }
+            if nullable { return .nullObject }
             throw DalvikError.runtime("Format numérique invalide : \(text)")
         }
-        if let value = Int64(trimmed, radix: radix) { return .long(value) }
-        if base.hasSuffix("OrNull") { return .nullObject }
+        if let value = Int64(trimmed, radix: radix) {
+            return nullable ? .object(DVLSupport.boxLong(vm, value)) : .long(value)
+        }
+        if nullable { return .nullObject }
         throw DalvikError.runtime("Format numérique invalide : \(text)")
     case "toDouble", "toDoubleOrNull", "toFloat", "toFloatOrNull":
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nullable = base.hasSuffix("OrNull")
         if base.hasPrefix("toDouble") {
-            if let value = Double(trimmed) { return .double(value) }
+            if let value = Double(trimmed) { return nullable ? .object(DVLSupport.boxDouble(vm, value)) : .double(value) }
         } else {
-            if let value = Float(trimmed) { return .float(value) }
+            if let value = Float(trimmed) { return nullable ? .object(DVLSupport.boxFloat(vm, value)) : .float(value) }
         }
-        if base.hasSuffix("OrNull") { return .nullObject }
+        if nullable { return .nullObject }
         throw DalvikError.runtime("Format numérique invalide : \(text)")
     case "toBoolean":
         return .bool(text.lowercased() == "true")
@@ -725,8 +787,12 @@ func dvlHandleCollectionsKt(_ vm: DalvikVM, _ classDesc: String, _ method: Strin
         return .object(DVLCollections.newList(vm, a))
     case "listOfNotNull":
         guard let first = a.first else { return .object(DVLCollections.newList(vm)) }
-        let items = DVLCollections.elements(vm, DVLSupport.asRef(first)).filter { !($0.kind == DVKind.object && $0.ref == 0) }
-        return .object(DVLCollections.newList(vm, items))
+        if first.kind == DVKind.object, first.ref != 0, vm.isArray(first.ref) || DVLCollections.isCollectionRef(vm, first.ref) {
+            let items = DVLCollections.elements(vm, first.ref).filter { !($0.kind == DVKind.object && $0.ref == 0) }
+            return .object(DVLCollections.newList(vm, items))
+        }
+        if first.kind == DVKind.object && first.ref == 0 { return .object(DVLCollections.newList(vm)) }
+        return .object(DVLCollections.newList(vm, [first]))
     case "setOf", "mutableSetOf", "hashSetOf", "linkedSetOf":
         guard let first = a.first else { return .object(DVLCollections.newSet(vm)) }
         if first.kind == DVKind.object, vm.isArray(first.ref) {
@@ -737,11 +803,22 @@ func dvlHandleCollectionsKt(_ vm: DalvikVM, _ classDesc: String, _ method: Strin
         return .object(DVLCollections.newList(vm, [a.first ?? .nullObject]))
     case "joinToString":
         return try dvlJoinWithMask(vm, method, args)
-    case "orEmpty":
+        case "orEmpty":
         let isNull = a.first?.kind == DVKind.object && a.first?.ref == 0
         if a.isEmpty || isNull { return .object(DVLCollections.newList(vm)) }
         return a[0]
+    case "createListBuilder":
+        return .object(DVLCollections.newList(vm))
+    case "throwIndexOverflow":
+        throw DalvikError.runtime("Index hors limites.")
+    case "build":
+        guard let first = a.first else { return .object(DVLCollections.newList(vm)) }
+        let builderRef = DVLSupport.asRef(first)
+        guard builderRef != 0 else { return .object(DVLCollections.newList(vm)) }
+        _ = DVLCollections.listState(vm, builderRef)
+        return .object(builderRef)
     default:
+
         break
     }
     guard let receiverValue = a.first else {
@@ -1160,6 +1237,56 @@ func dvlHandleCollectionsKt(_ vm: DalvikVM, _ classDesc: String, _ method: Strin
         let ref = vm.newObject("Lkotlin/sequences/Sequence;")
         vm.setNativeObject(DVLSequenceState(items: items), for: ref)
         return .object(ref)
+    case "addAll":
+        guard let first = params.first, first.kind == DVKind.object, first.ref != 0 else { return .bool(false) }
+        let state = DVLCollections.listState(vm, targetRef)
+        let additions = DVLCollections.elements(vm, first.ref)
+        let before = state.items.count
+        for item in additions {
+            if state.isSet, state.items.contains(where: { DVLSupport.valuesEqual(vm, $0, item) }) { continue }
+            state.items.append(item)
+        }
+        return .bool(state.items.count != before)
+    case "collectionSizeOrDefault":
+        if let state: DVLListState = vm.nativeObject(for: targetRef) { return .int32(Int32(state.items.count)) }
+        if vm.isArray(targetRef) { return .int32(Int32(vm.arrayLength(targetRef))) }
+        if vm.nativeObject(for: targetRef, as: DVLMapState.self) != nil {
+            return .int32(Int32(DVLCollections.mapEntries(vm, targetRef).count))
+        }
+        return .int32(Int32(dvlParamInt(params, 0, default: 10)))
+    case "flatten":
+        var flattened: [DVValue] = []
+        for item in items {
+            let itemRef = DVLSupport.asRef(item)
+            if itemRef != 0 {
+                flattened.append(contentsOf: DVLCollections.elements(vm, itemRef))
+            } else {
+                flattened.append(item)
+            }
+        }
+        return .object(DVLCollections.newList(vm, flattened))
+    case "averageOfLong":
+        guard !items.isEmpty else { return .double(.nan) }
+        var total: Int64 = 0
+        for item in items {
+            if item.kind == DVKind.object, let raw = vm.fieldValue(DVLSupport.asRef(item), "value") {
+                total &+= raw.longValue
+            } else {
+                total &+= item.longValue
+            }
+        }
+        return .double(Double(total) / Double(items.count))
+    case "getIndices":
+        return .object(dvlProgressionRef(vm, first: 0, last: Int32(items.count - 1)))
+    case "maxOrThrow", "minOrThrow":
+        guard let firstItem = items.first else { throw DalvikError.runtime("Collection vide.") }
+        var best = firstItem
+        let findMax = base == "maxOrThrow"
+        for item in items.dropFirst() {
+            let comparison = DVLSupport.compareValues(vm, best, item)
+            if findMax ? comparison < 0 : comparison > 0 { best = item }
+        }
+        return best
     case "removeFirstOrNull":
         let state = DVLCollections.listState(vm, targetRef)
         if state.items.isEmpty { return .nullObject }
@@ -1175,6 +1302,26 @@ func dvlHandleCollectionsKt(_ vm: DalvikVM, _ classDesc: String, _ method: Strin
         return state.items.remove(at: index)
     default:
         throw DalvikError.methodNotFound("CollectionsKt->\(method)\(signature)")
+    }
+}
+
+// MARK: - SetsKt
+
+private func dvlHandleSetsKt(_ vm: DalvikVM, _ classDesc: String, _ method: String, _ signature: String, _ args: [DVValue]) throws -> DVValue {
+    let base = DVLSupport.baseMethodName(method)
+    let a = DVLSupport.stripDefaultTail(method, args)
+    switch base {
+    case "emptySet":
+        return .object(DVLCollections.newSet(vm))
+    case "setOf", "mutableSetOf", "hashSetOf", "linkedSetOf", "setOfNotNull":
+        guard let first = a.first else { return .object(DVLCollections.newSet(vm)) }
+        if first.kind == DVKind.object, first.ref != 0, vm.isArray(first.ref) || DVLCollections.isCollectionRef(vm, first.ref) {
+            return .object(DVLCollections.newSet(vm, DVLCollections.elements(vm, first.ref)))
+        }
+        if first.kind == DVKind.object && first.ref == 0 { return .object(DVLCollections.newSet(vm)) }
+        return .object(DVLCollections.newSet(vm, [first]))
+    default:
+        throw DalvikError.methodNotFound("SetsKt->\(method)\(signature)")
     }
 }
 
@@ -1204,6 +1351,52 @@ private func dvlHandleArraysKt(_ vm: DalvikVM, _ classDesc: String, _ method: St
         let array = vm.newObjectArray(left.count + right.count)
         for (index, item) in (left + right).enumerated() { vm.setArrayValue(array, index, item) }
         return .object(array)
+    case "copyInto":
+        let a = DVLSupport.stripDefaultTail(method, args)
+        guard a.count >= 2 else { throw DalvikError.runtime("copyInto attend deux tableaux.") }
+        let sourceRef = DVLSupport.asRef(a[0])
+        let destinationRef = DVLSupport.asRef(a[1])
+        guard sourceRef != 0, destinationRef != 0 else { throw DalvikError.runtime("Tableau absent pour copyInto.") }
+        let destinationOffset = a.count > 2 ? max(0, Int(a[2].intValue)) : 0
+        let sourceLength = vm.arrayLength(sourceRef)
+        let destinationLength = vm.arrayLength(destinationRef)
+        let startIndex = a.count > 3 ? max(0, Int(a[3].intValue)) : 0
+        let endIndex = a.count > 4 ? min(sourceLength, Int(a[4].intValue)) : sourceLength
+        let length = max(0, min(endIndex - startIndex, destinationLength - destinationOffset))
+        for offset in 0..<max(0, length) {
+            if let value = vm.arrayValue(sourceRef, startIndex + offset) {
+                vm.setArrayValue(destinationRef, destinationOffset + offset, value)
+            }
+        }
+        return .object(destinationRef)
+    case "copyOfRange":
+        let a = DVLSupport.stripDefaultTail(method, args)
+        guard let first = a.first else { throw DalvikError.runtime("copyOfRange attend un tableau.") }
+        let sourceRef = DVLSupport.asRef(first)
+        guard sourceRef != 0 else { throw DalvikError.runtime("Tableau absent pour copyOfRange.") }
+        let sourceLength = vm.arrayLength(sourceRef)
+        let from = a.count > 1 ? max(0, Int(a[1].intValue)) : 0
+        let to = a.count > 2 ? min(sourceLength, Int(a[2].intValue)) : sourceLength
+        let count = max(0, to - from)
+        let classDesc = vm.className(sourceRef) ?? "[Ljava/lang/Object;"
+        let output: UInt32
+        if classDesc == "[B" {
+            var data = Data(count: count)
+            for offset in 0..<count where from + offset < sourceLength {
+                if let value = vm.arrayValue(sourceRef, from + offset) {
+                    data[offset] = UInt8(truncatingIfNeeded: value.intValue)
+                }
+            }
+            output = vm.newByteArray(from: data)
+        } else {
+            output = vm.newObjectArray(count)
+            for offset in 0..<count where from + offset < sourceLength {
+                if let value = vm.arrayValue(sourceRef, from + offset) {
+                    vm.setArrayValue(output, offset, value)
+                }
+            }
+        }
+        return .object(output)
     default:
         throw DalvikError.methodNotFound("ArraysKt->\(method)\(signature)")
     }
@@ -1217,6 +1410,14 @@ private func dvlHandleMapsKt(_ vm: DalvikVM, _ classDesc: String, _ method: Stri
     switch base {
     case "emptyMap":
         return .object(DVLCollections.newMap(vm))
+    case "createMapBuilder":
+        return .object(DVLCollections.newMap(vm))
+    case "mapCapacity":
+        return .int32(args.first?.intValue ?? 0)
+    case "build":
+        guard let first = a.first, first.kind == DVKind.object, first.ref != 0 else { return .object(DVLCollections.newMap(vm)) }
+        _ = DVLCollections.mapState(vm, first.ref)
+        return first
     case "mapOf", "mutableMapOf", "hashMapOf", "linkedMapOf":
         let mapRef = DVLCollections.newMap(vm)
         guard let first = a.first else { return .object(mapRef) }

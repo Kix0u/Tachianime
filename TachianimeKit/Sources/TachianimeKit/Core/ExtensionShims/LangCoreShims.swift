@@ -390,7 +390,7 @@ func installCoreJavaShims(registry: DalvikShimRegistry) {
         "Ljava/lang/ArrayIndexOutOfBoundsException;", "Ljava/lang/ClassCastException;", "Ljava/lang/ArithmeticException;",
         "Ljava/lang/AssertionError;", "Ljava/io/IOException;", "Ljava/lang/InterruptedException;",
         "Ljava/lang/SecurityException;", "Ljava/lang/NoSuchElementException;", "Ljava/util/NoSuchElementException;",
-        "Lkotlin/NotImplementedError;"
+        "Lkotlin/NotImplementedError;", "Lkotlin/NoWhenBranchMatchedException;"
     ]
     registry.register(classes: coreClasses) { vm, classDesc, method, signature, receiver, args in
         try dvlHandleCore(vm, classDesc, method, signature, receiver, args)

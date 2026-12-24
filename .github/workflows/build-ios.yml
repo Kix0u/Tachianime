@@ -46,6 +46,11 @@ jobs:
             -lm -o /tmp/tachianime-dex-parser-selftest
           /tmp/tachianime-dex-parser-selftest /tmp/tachianime-dex-fixture.dex
 
+      - name: Real APK extension smoke test
+        run: |
+          set -euo pipefail
+          python3 tools/apk_e2e/real_apk_e2e.py
+
       - name: Select newest installed Xcode
         run: |
           set -euo pipefail

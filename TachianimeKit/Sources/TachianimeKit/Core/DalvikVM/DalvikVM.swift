@@ -263,6 +263,26 @@ final class DalvikVM: @unchecked Sendable {
         return DVValue(out)
     }
 
+    /// Asks the engine for the concrete descriptor of `method` with `argumentCount` parameters
+    /// on the runtime class of `receiver` (superclass chain, interfaces and bridge methods).
+    /// Returns nil when no executable or native method matches.
+    func resolveMethodSignature(receiver: UInt32, method: String, argumentCount: Int) -> String? {
+        guard receiver != 0, !method.isEmpty, argumentCount >= 0 else { return nil }
+        var buffer = [CChar](repeating: 0, count: 512)
+        let status = method.withCString { methodPtr -> Int32 in
+            buffer.withUnsafeMutableBufferPointer { outBuffer -> Int32 in
+                guard let base = outBuffer.baseAddress else { return 1 }
+                return dv_vm_resolve_signature(handle, receiver, methodPtr, Int32(argumentCount), base, outBuffer.count)
+            }
+        }
+        guard status == 0 else { return nil }
+        let signature = buffer.withUnsafeBufferPointer { pointer -> String in
+            guard let base = pointer.baseAddress else { return "" }
+            return String(cString: base)
+        }
+        return signature.isEmpty ? nil : signature
+    }
+
     func invokeStatic(
         classDesc: String,
         method: String,

@@ -60,7 +60,7 @@ final class DVLIntIteratorState: @unchecked Sendable {
     }
 }
 
-private func dvlProgressionRef(_ vm: DalvikVM, first: Int32, last: Int32, step: Int32 = 1, classDesc: String = "Lkotlin/ranges/IntRange;") -> UInt32 {
+func dvlProgressionRef(_ vm: DalvikVM, first: Int32, last: Int32, step: Int32 = 1, classDesc: String = "Lkotlin/ranges/IntRange;") -> UInt32 {
     let ref = vm.newObject(classDesc)
     vm.setNativeObject(DVLIntProgressionState(first: first, last: last, step: step), for: ref)
     return ref
@@ -177,6 +177,33 @@ private func dvlHandleRangesKt(_ vm: DalvikVM, _ classDesc: String, _ method: St
             return .int32(state.last)
         }
         throw DalvikError.methodNotFound("RangesKt->\(method)")
+    case "coerceAtLeast":
+        guard a.count >= 2 else { throw DalvikError.runtime("coerceAtLeast attend deux valeurs.") }
+        if a[0].kind == DVKind.long || a[1].kind == DVKind.long {
+            return .long(max(a[0].longValue, a[1].longValue))
+        }
+        if a[0].kind == DVKind.double || a[0].kind == DVKind.float || a[1].kind == DVKind.double || a[1].kind == DVKind.float {
+            return .double(max(a[0].doubleValue, a[1].doubleValue))
+        }
+        return .int32(max(a[0].intValue, a[1].intValue))
+    case "coerceAtMost":
+        guard a.count >= 2 else { throw DalvikError.runtime("coerceAtMost attend deux valeurs.") }
+        if a[0].kind == DVKind.long || a[1].kind == DVKind.long {
+            return .long(min(a[0].longValue, a[1].longValue))
+        }
+        if a[0].kind == DVKind.double || a[0].kind == DVKind.float || a[1].kind == DVKind.double || a[1].kind == DVKind.float {
+            return .double(min(a[0].doubleValue, a[1].doubleValue))
+        }
+        return .int32(min(a[0].intValue, a[1].intValue))
+    case "coerceIn":
+        guard a.count >= 3 else { throw DalvikError.runtime("coerceIn attend trois valeurs.") }
+        if a[0].kind == DVKind.long || a[1].kind == DVKind.long || a[2].kind == DVKind.long {
+            return .long(min(max(a[0].longValue, a[1].longValue), a[2].longValue))
+        }
+        if a[0].kind == DVKind.double || a[0].kind == DVKind.float || a[1].kind == DVKind.double || a[2].kind == DVKind.double {
+            return .double(min(max(a[0].doubleValue, a[1].doubleValue), a[2].doubleValue))
+        }
+        return .int32(min(max(a[0].intValue, a[1].intValue), a[2].intValue))
     default:
         throw DalvikError.methodNotFound("RangesKt->\(method)\(signature)")
     }
@@ -194,6 +221,21 @@ final class DVLLazyState: @unchecked Sendable {
 }
 
 private func dvlHandleLazy(_ vm: DalvikVM, _ classDesc: String, _ method: String, _ signature: String, _ receiver: UInt32, _ args: [DVValue]) throws -> DVValue {
+    if classDesc == "Lkotlin/InitializedLazyImpl;" {
+        switch method {
+        case "<init>":
+            if let first = args.first { vm.setFieldValue(receiver, "value", DVLSupport.box(vm, first)) }
+            return .void
+        case "getValue":
+            return vm.fieldValue(receiver, "value") ?? .nullObject
+        case "isInitialized":
+            return .bool(true)
+        case "toString":
+            return .object(vm.newString(DVLSupport.describe(vm, vm.fieldValue(receiver, "value") ?? .nullObject)))
+        default:
+            throw DalvikError.methodNotFound("InitializedLazyImpl->\(method)\(signature)")
+        }
+    }
     if method == "<init>" {
         let initializer = DVLSupport.asRef(args.first ?? .nullObject)
         if vm.nativeObject(for: receiver, as: DVLLazyState.self) == nil {
@@ -231,7 +273,17 @@ private func dvlHandleLazyKt(_ vm: DalvikVM, _ classDesc: String, _ method: Stri
     guard base == "lazy" || base == "synchronizedLazyImpl" else {
         throw DalvikError.methodNotFound("LazyKt->\(method)\(signature)")
     }
-    let initializer = DVLSupport.asRef(a.first ?? .nullObject)
+    // Overloads: lazy(initializer) and lazy(mode, initializer). The Function0 is always the
+    // last non-null object argument, never the LazyThreadSafetyMode enum.
+    var initializer: UInt32 = 0
+    if a.count >= 2 {
+        initializer = DVLSupport.asRef(a.last ?? .nullObject)
+    } else {
+        initializer = DVLSupport.asRef(a.first ?? .nullObject)
+    }
+    if initializer == 0 {
+        initializer = DVLSupport.asRef(args.last ?? .nullObject)
+    }
     guard initializer != 0 else { throw DalvikError.runtime("Initialiseur paresseux absent.") }
     let ref = vm.newObject("Lkotlin/SynchronizedLazyImpl;")
     vm.setNativeObject(DVLLazyState(initializer: initializer), for: ref)
@@ -371,6 +423,18 @@ private func dvlExpandReplacement(template: String, input: String, match: NSText
 }
 
 private func dvlHandleRegex(_ vm: DalvikVM, _ classDesc: String, _ method: String, _ signature: String, _ receiver: UInt32, _ args: [DVValue]) throws -> DVValue {
+    var method = method
+    var receiver = receiver
+    var args = args
+    // Static default-argument bridges (find$default, findAll$default) carry the Regex instance as
+    // their first argument and the mask/marker pair at the end.
+    if method.hasSuffix("$default"), let first = args.first, first.kind == DVKind.object, first.ref != 0 {
+        receiver = first.ref
+        method = String(method.dropLast(8))
+        var trimmed = Array(args.dropFirst())
+        if trimmed.count >= 2 { trimmed = Array(trimmed.dropLast(2)) }
+        args = trimmed
+    }
     if method == "<init>" {
         let pattern = DVLSupport.stringArg(vm, args, 0) ?? ""
         let state = DVLRegexState(pattern: pattern)
@@ -491,6 +555,10 @@ private func dvlHandleMatchResult(_ vm: DalvikVM, _ classDesc: String, _ method:
         let range = state.ranges.first ?? NSRange(location: 0, length: 0)
         if range.location == NSNotFound { return .nullObject }
         return .object(dvlProgressionRef(vm, first: Int32(range.location), last: Int32(range.location + range.length - 1)))
+    case "getDestructured":
+        let ref = vm.newObject("Lkotlin/text/MatchResult$Destructured;")
+        vm.setNativeObject(DVLMatchDestructuredState(matchRef: receiver), for: ref)
+        return .object(ref)
     case "component1", "component2", "component3", "component4", "component5", "component6", "component7", "component8", "component9", "component10":
         let suffix = method.dropFirst("component".count)
         let index = Int(suffix) ?? 0
@@ -502,6 +570,30 @@ private func dvlHandleMatchResult(_ vm: DalvikVM, _ classDesc: String, _ method:
         return .nullObject
     default:
         throw DalvikError.methodNotFound("MatchResult->\(method)\(signature)")
+    }
+}
+
+final class DVLMatchDestructuredState: @unchecked Sendable {
+    let matchRef: UInt32
+    init(matchRef: UInt32) { self.matchRef = matchRef }
+}
+
+private func dvlHandleMatchDestructured(_ vm: DalvikVM, _ classDesc: String, _ method: String, _ signature: String, _ receiver: UInt32, _ args: [DVValue]) throws -> DVValue {
+    guard let state: DVLMatchDestructuredState = vm.nativeObject(for: receiver),
+          let match: DVLMatchResultState = vm.nativeObject(for: state.matchRef) else {
+        throw DalvikError.runtime("Résultat de correspondance non initialisé.")
+    }
+    switch method {
+    case "getMatch":
+        return .object(state.matchRef)
+    case "component1", "component2", "component3", "component4", "component5", "component6", "component7", "component8", "component9", "component10":
+        let index = Int(method.dropFirst("component".count)) ?? 0
+        guard index > 0, index < match.groups.count else { return .nullObject }
+        return .object(DVLRegexSupport.matchGroupRef(vm, value: match.groups[index], range: match.ranges[index]))
+    case "toString":
+        return .object(vm.newString("MatchResult.Destructured(\(match.groups.first.flatMap { $0 } ?? ""))"))
+    default:
+        throw DalvikError.methodNotFound("Destructured->\(method)\(signature)")
     }
 }
 
@@ -599,18 +691,19 @@ func installKotlinExtraShims(registry: DalvikShimRegistry) {
     registry.register(prefix: "Lkotlin/ranges/RangesKt") { vm, classDesc, method, signature, receiver, args in
         try dvlHandleRangesKt(vm, classDesc, method, signature, args)
     }
-    let lazyClasses = ["Lkotlin/SynchronizedLazyImpl;", "Lkotlin/SafePublicationLazyImpl;", "Lkotlin/UnsafeLazyImpl;", "Lkotlin/Lazy;"]
+    let lazyClasses = ["Lkotlin/SynchronizedLazyImpl;", "Lkotlin/SafePublicationLazyImpl;", "Lkotlin/UnsafeLazyImpl;", "Lkotlin/Lazy;", "Lkotlin/InitializedLazyImpl;"]
     registry.register(classes: lazyClasses) { vm, classDesc, method, signature, receiver, args in
         try dvlHandleLazy(vm, classDesc, method, signature, receiver, args)
     }
     registry.register(prefix: "Lkotlin/LazyKt") { vm, classDesc, method, signature, receiver, args in
         try dvlHandleLazyKt(vm, classDesc, method, signature, args)
     }
-    let regexClasses = ["Lkotlin/text/Regex;", "Lkotlin/text/MatchResult;", "Lkotlin/text/MatchGroup;"]
+    let regexClasses = ["Lkotlin/text/Regex;", "Lkotlin/text/MatchResult;", "Lkotlin/text/MatchGroup;", "Lkotlin/text/MatchResult$Destructured;"]
     registry.register(classes: regexClasses) { vm, classDesc, method, signature, receiver, args in
         switch classDesc {
         case "Lkotlin/text/Regex;": return try dvlHandleRegex(vm, classDesc, method, signature, receiver, args)
         case "Lkotlin/text/MatchResult;": return try dvlHandleMatchResult(vm, classDesc, method, signature, receiver, args)
+        case "Lkotlin/text/MatchResult$Destructured;": return try dvlHandleMatchDestructured(vm, classDesc, method, signature, receiver, args)
         default: return try dvlHandleMatchGroup(vm, classDesc, method, signature, receiver, args)
         }
     }

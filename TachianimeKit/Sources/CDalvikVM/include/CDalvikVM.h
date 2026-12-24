@@ -234,6 +234,16 @@ DV_API int dv_vm_static_invoke(dv_vm *vm, const char *class_desc, const char *me
                                const char *method_sig, const dv_value *args, int argc,
                                dv_value *out, char *err, size_t err_len);
 
+/*
+ * Finds an executable method named `method_name` with `argc` parameters (receiver excluded)
+ * on the runtime class of `receiver`: the class itself first, then its superclasses and
+ * implemented interfaces. Writes the full descriptor "(params)return" into `out_sig`
+ * (null-terminated) and returns DV_OK, or DV_ERR_NOT_FOUND when no such method exists.
+ * Does not raise an exception and leaves the pending exception state untouched.
+ */
+DV_API int dv_vm_resolve_signature(dv_vm *vm, uint32_t receiver, const char *method_name,
+                                   int argc, char *out_sig, size_t out_len);
+
 /* Sets the pending exception message used when a native handler fails. */
 DV_API void dv_vm_raise_message(dv_vm *vm, const char *message);
 

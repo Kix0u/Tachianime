@@ -859,6 +859,38 @@ private func handleOkHttpCall(
         }
     }
 
+    if classDesc.contains("Headers$Companion") {
+        if method == "of" {
+            let state = PlatformHeadersState()
+            var pendingName: String?
+            for value in args {
+                guard value.kind == DVKind.object, value.ref != 0 else { continue }
+                let className = vm.className(value.ref) ?? ""
+                if className.hasPrefix("[") {
+                    for index in 0..<vm.arrayLength(value.ref) {
+                        guard let text = vm.arrayString(value.ref, index) else { continue }
+                        if let name = pendingName {
+                            state.add(name: name, value: text)
+                            pendingName = nil
+                        } else {
+                            pendingName = text
+                        }
+                    }
+                } else if let text = vm.string(value.ref) {
+                    if let name = pendingName {
+                        state.add(name: name, value: text)
+                        pendingName = nil
+                    } else {
+                        pendingName = text
+                    }
+                }
+            }
+            let ref = vm.newObject("Lokhttp3/Headers;")
+            vm.setNativeObject(state, for: ref)
+            return .object(ref)
+        }
+    }
+
     if classDesc.contains("Headers;") {
         let state = platformHeadersState(vm, receiver)
         switch method {
@@ -965,6 +997,8 @@ private func handleOkHttpCall(
             state.body = DalvikPlatformSupport.resolveBody(vm, state.bodyRef)
             return .object(receiver)
         case "tag":
+            return .object(receiver)
+        case "cacheControl":
             return .object(receiver)
         case "build":
             // Handled above.
@@ -1141,9 +1175,11 @@ private func handleOkHttpCall(
             return .object(vm.newString(state.message))
         case "isSuccessful":
             return .bool((200...299).contains(state.code))
+        case "isRedirect":
+            return .bool((300...399).contains(state.code))
         case "headers":
             return .object(makeHeadersCopyRef(vm, state.headers))
-        case "header":
+        case "header", "header$default":
             let name = pString(vm, args, 0) ?? ""
             if let value = state.headers.firstValue(for: name) {
                 return .object(vm.newString(value))
@@ -1206,6 +1242,22 @@ private func handleOkHttpCall(
     if classDesc.contains("ResponseBody$Companion") {
         if method.hasPrefix("toResponseBody") || method.hasPrefix("create") || method.hasPrefix("asResponseBody") {
             return .object(platformResponseBodyFromArgs(vm, args))
+        }
+    }
+
+    if classDesc.contains("CacheControl") && !classDesc.contains("Builder") {
+        if method == "<init>" || method == "<clinit>" { return .void }
+        if method == "toString" { return .object(vm.newString("CacheControl")) }
+    }
+
+    if classDesc.contains("CacheControl$Builder") {
+        switch method {
+        case "<init>", "maxAge-LRDsOJo", "maxAge", "noCache", "noStore", "cachePublic", "cachePrivate", "immutable":
+            return .object(receiver)
+        case "build":
+            return .object(vm.newObject("Lokhttp3/CacheControl;"))
+        default:
+            throw DalvikError.methodNotFound("\(classDesc)->\(method)\(signature)")
         }
     }
 
@@ -1369,6 +1421,22 @@ private func handleOkHttpCall(
             }
             state.pathSegments.append(decoded)
             return .object(receiver)
+        case "addPathSegments", "addEncodedPathSegments":
+            let raw = pString(vm, args, 0) ?? ""
+            for piece in raw.split(separator: "/") {
+                let text = String(piece)
+                state.pathSegments.append(method == "addEncodedPathSegments" ? (text.removingPercentEncoding ?? text) : text)
+            }
+            return .object(receiver)
+        case "removePathSegment":
+            let index = Int(pInt(args, 0))
+            if index >= 0, index < state.pathSegments.count {
+                state.pathSegments.remove(at: index)
+            }
+            return .object(receiver)
+        case "encodedFragment":
+            state.fragment = pString(vm, args, 0)?.removingPercentEncoding ?? pString(vm, args, 0)
+            return .object(receiver)
         case "addQueryParameter", "addEncodedQueryParameter", "setQueryParameter":
             let name = pString(vm, args, 0) ?? ""
             let value = pString(vm, args, 1)
@@ -1420,6 +1488,11 @@ private func handleOkHttpCall(
             return pStringValue(vm, components?.query)
         case "fragment":
             return pStringValue(vm, components?.fragment)
+        case "encodedFragment":
+            return pStringValue(vm, components?.percentEncodedFragment)
+        case "encodedPathSegments":
+            let pieces = (components?.percentEncodedPath ?? "/").split(separator: "/").map { DVValue.object(vm.newString(String($0))) }
+            return .object(DVLCollections.newList(vm, pieces))
         case "isHttps":
             return .bool(raw.lowercased().hasPrefix("https://"))
         case "queryParameter":
@@ -1508,6 +1581,8 @@ private func handleOkHttpCall(
                 state.timeout = max(5, value > 1_000_000 ? value : value / 1000.0)
             }
             return .object(receiver)
+        case "interceptors":
+            return .object(DVLCollections.newList(vm, state.interceptors.map { DVValue.object($0) }))
         case "cache", "proxy", "sslSocketFactory", "hostnameVerifier", "authenticator", "proxyAuthenticator", "connectionSpecs", "protocols", "eventListener", "dns", "connectionPool", "dispatcher", "certificatePinner":
             return .object(receiver)
         default:
@@ -1584,6 +1659,12 @@ private func handleOkHttpCall(
     }
 
     if classDesc.contains("HttpUrl$Companion") || classDesc.contains("HttpUrlKt") {
+        if method == "defaultPort" {
+            let scheme = (pString(vm, args, 0) ?? "").lowercased()
+            if scheme == "http" { return .int32(80) }
+            if scheme == "https" { return .int32(443) }
+            return .int32(-1)
+        }
         if method == "get" || method == "parse" || method == "toHttpUrl" || method == "toHttpUrlOrNull" {
             guard let raw = pString(vm, args, 0) else { return .nullObject }
             if method == "toHttpUrlOrNull", URL(string: raw)?.host == nil { return .nullObject }
@@ -1595,7 +1676,7 @@ private func handleOkHttpCall(
     }
 
     if classDesc.contains("FormBody$Companion") || classDesc.contains("RequestBody$Companion") {
-        if method == "create" {
+        if method == "create" || method == "create$default" {
             return .object(createRequestBody(vm, args: args))
         }
     }
@@ -1776,6 +1857,12 @@ private func networkRequestRef(vm: DalvikVM, method: String, args: [DVValue]) ->
         if let text = vm.string(value.ref), text.lowercased().hasPrefix("http://") || text.lowercased().hasPrefix("https://") {
             return text
         }
+        if let httpUrl: PlatformHttpUrlState = vm.nativeObject(for: value.ref), !httpUrl.value.isEmpty {
+            return httpUrl.value
+        }
+        if let request: PlatformRequestState = vm.nativeObject(for: value.ref), !request.url.isEmpty {
+            return request.url
+        }
         return nil
     }.first ?? args.compactMap { value -> String? in
         value.kind == DVKind.object && value.ref != 0 ? vm.string(value.ref) : nil
@@ -1842,6 +1929,15 @@ private func handleNetworkCall(
     case "GET", "POST", "PUT", "DELETE", "HEAD", "PATCH", "OPTIONS":
         let requestRef = networkRequestRef(vm: vm, method: base, args: args)
         return .object(requestRef)
+    case "await":
+        for value in args where value.kind == DVKind.object && value.ref != 0 {
+            if vm.nativeObject(for: value.ref, as: PlatformResponseState.self) != nil { return .object(value.ref) }
+            if vm.nativeObject(for: value.ref, as: PlatformCallState.self) != nil || (vm.className(value.ref) ?? "").contains("Call;") {
+                let response = try vm.invokeRef(receiver: value.ref, method: "execute", signature: "()Lokhttp3/Response;")
+                if response.kind == DVKind.object, response.ref != 0 { return .object(response.ref) }
+            }
+        }
+        throw DalvikError.runtime("Appel HTTP absent pour await.")
     case "awaitSuccess":
         let responseRef = pRef(args, 0) != 0 ? pRef(args, 0) : receiver
         let status = DalvikPlatformSupport.responseStatus(vm, responseRef: responseRef)
@@ -1878,6 +1974,8 @@ private func handleNetworkCall(
 
 func installPlatformShims(registry: DalvikShimRegistry, host: DalvikShimHost) {
     installOkHttpShims(registry: registry)
+    installNetworkExtensionShims(registry: registry)
+    installInjektShims(registry: registry)
     installAndroidShims(registry: registry, host: host)
     installPreferenceShims(registry: registry, host: host)
     installSerializationShims(registry: registry)
@@ -1887,6 +1985,7 @@ func installPlatformShims(registry: DalvikShimRegistry, host: DalvikShimHost) {
     installCoroutineShims(registry: registry)
     installDataImageShims(registry: registry)
     installExtensionSupportShims(registry: registry, host: host)
+    installPlatformExtraShims(registry: registry)
 }
 
 func installOkHttpShims(registry: DalvikShimRegistry) {

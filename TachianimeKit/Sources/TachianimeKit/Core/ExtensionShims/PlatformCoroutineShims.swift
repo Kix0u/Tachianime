@@ -88,7 +88,12 @@ func installCoroutineShims(registry: DalvikShimRegistry) {
     registry.register(classes: [
         "Lkotlin/coroutines/EmptyCoroutineContext;",
         "Lkotlin/coroutines/CoroutineContext;",
-        "Lkotlin/coroutines/Continuation;"
+        "Lkotlin/coroutines/Continuation;",
+        "Lkotlin/coroutines/jvm/internal/ContinuationImpl;",
+        "Lkotlin/coroutines/jvm/internal/BaseContinuationImpl;",
+        "Lkotlin/coroutines/jvm/internal/SuspendLambda;",
+        "Lkotlin/coroutines/jvm/internal/RestrictedSuspendLambda;",
+        "Lkotlin/coroutines/jvm/internal/RestrictedContinuationImpl;"
     ], handler: handler)
 }
 
@@ -628,9 +633,24 @@ private func dvlHandleCoroutines(
         }
     }
 
-    if classDesc.contains("BuildersKt") || classDesc.contains("CoroutineScopeKt") || classDesc.contains("TimeoutKt") || classDesc.contains("DelayKt") {
+    if classDesc.contains("BuildersKt") || classDesc.contains("CoroutineScopeKt") || classDesc.contains("TimeoutKt") || classDesc.contains("DelayKt") || classDesc.contains("AwaitKt") {
         let base = method.hasSuffix("$default") ? String(method.dropLast("$default".count)) : method
         switch base {
+        case "awaitAll":
+            let collection = args.compactMap { value -> UInt32? in value.kind == DVKind.object && value.ref != 0 ? value.ref : nil }.first ?? 0
+            let items = DVLCollections.elements(vm, collection)
+            var results: [DVValue] = []
+            for item in items {
+                let ref = DVLSupport.asRef(item)
+                if ref != 0, let state: DVLJobState = vm.nativeObject(for: ref) {
+                    results.append(state.result.kind == DVKind.void ? .object(vm.newObject("Lkotlin/Unit;")) : state.result)
+                } else if ref != 0, let value = try? DVLInvoke.callMethod(vm, ref, methods: ["await"], args: []) {
+                    results.append(value)
+                } else {
+                    results.append(item)
+                }
+            }
+            return .object(DVLCollections.newList(vm, results))
         case "runBlocking":
             let blockRef = dvlCoroutineFindBlock(vm, args)
             let value = try dvlCoroutineInvokeBlock(vm, blockRef)
@@ -679,7 +699,7 @@ private func dvlHandleCoroutines(
         switch method {
         case "lock", "lock$default":
             state.locked = true
-            return .void
+            return signature.hasSuffix(")Ljava/lang/Object;") ? .object(vm.newObject("Lkotlin/Unit;")) : .void
         case "unlock":
             state.locked = false
             return .void
@@ -728,6 +748,35 @@ private func dvlHandleCoroutines(
             return .object(vm.newString("CoroutineJob(completed=true)"))
         default:
             throw DalvikError.methodNotFound("\(classDesc)->\(method)\(signature)")
+        }
+    }
+
+    if classDesc.contains("ContinuationImpl") || classDesc.contains("SuspendLambda") || classDesc.contains("BaseContinuationImpl") || classDesc.contains("RestrictedContinuationImpl") {
+        switch method {
+        case "<init>", "<clinit>", "releaseIntercepted":
+            return .void
+        case "create", "createWithContext":
+            return receiver != 0 ? .object(receiver) : .nullObject
+        case "getContext", "getCoroutineContext":
+            return .object(vm.newObject("Lkotlin/coroutines/EmptyCoroutineContext;"))
+        case "getCompletion":
+            return .object(vm.newObject("Lkotlin/coroutines/Continuation;"))
+        case "invoke":
+            let unit = vm.newObject("Lkotlin/Unit;")
+            if receiver != 0, let value = try? vm.invokeRef(receiver: receiver, method: "invokeSuspend", signature: "(Ljava/lang/Object;)Ljava/lang/Object;", args: [.object(unit)]) {
+                return value
+            }
+            return .object(unit)
+        case "resumeWith":
+            let result = args.first ?? .nullObject
+            if receiver != 0, let value = try? vm.invokeRef(receiver: receiver, method: "invokeSuspend", signature: "(Ljava/lang/Object;)Ljava/lang/Object;", args: [result]) {
+                return value
+            }
+            return .void
+        case "resumeWithException":
+            throw DalvikError.runtime("Exception dans une coroutine.")
+        default:
+            return .void
         }
     }
 

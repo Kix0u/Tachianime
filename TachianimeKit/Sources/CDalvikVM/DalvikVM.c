@@ -819,6 +819,219 @@ static int exception_like(const char *desc) {
     return strcmp(desc, "Ljava/lang/Throwable;") == 0;
 }
 
+/* Native (non-DEX) types have no class_def in the loaded images, so their
+ * hierarchy is described here. Without it, a check-cast on a native object
+ * (for example an HTTP response cast to Closeable) fails even though the real
+ * Android class implements the target interface. */
+static int dv_name_in(const char *name, const char *const *names) {
+    for (int i = 0; names[i]; i++) {
+        if (strcmp(name, names[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static int dv_native_assignable(const char *source, const char *target) {
+    static const char *const closeables[] = {
+        "Ljava/io/Closeable;", "Ljava/io/InputStream;", "Ljava/io/OutputStream;",
+        "Ljava/io/Reader;", "Ljava/io/Writer;", "Ljava/io/ByteArrayInputStream;",
+        "Ljava/io/ByteArrayOutputStream;", "Ljava/io/BufferedInputStream;",
+        "Ljava/io/BufferedOutputStream;", "Ljava/io/BufferedReader;",
+        "Ljava/io/BufferedWriter;", "Ljava/io/StringReader;", "Ljava/io/StringWriter;",
+        "Ljava/io/PrintWriter;", "Ljava/io/PrintStream;", "Ljava/util/zip/ZipFile;",
+        "Ljava/util/zip/GZIPOutputStream;", "Ljava/util/zip/GZIPInputStream;",
+        "Lokhttp3/Response;", "Lokhttp3/ResponseBody;", "Lokhttp3/Call;",
+        "Lokhttp3/WebSocket;", "Lokhttp3/Cache;", "Lokio/Source;", "Lokio/Sink;",
+        "Lokio/BufferedSource;", "Lokio/BufferedSink;", "Lokio/Buffer;",
+        "Lokio/RealBufferedSource;", "Lokio/RealBufferedSink;",
+        "Lfi/iki/elonen/NanoHTTPD;", NULL
+    };
+    static const char *const collections[] = {
+        "Ljava/util/Collection;", "Ljava/util/List;", "Ljava/util/Set;",
+        "Ljava/util/Queue;", "Ljava/util/Deque;", "Ljava/util/ArrayList;",
+        "Ljava/util/LinkedList;", "Ljava/util/HashSet;", "Ljava/util/LinkedHashSet;",
+        "Ljava/util/TreeSet;", "Ljava/util/Vector;", "Ljava/util/Stack;",
+        "Ljava/util/ArrayDeque;", "Ljava/util/Arrays$ArrayList;",
+        "Lkotlin/collections/ArrayDeque;", "Lkotlin/collections/AbstractMutableList;",
+        "Lorg/jsoup/select/Elements;", NULL
+    };
+    static const char *const lists[] = {
+        "Ljava/util/List;", "Ljava/util/ArrayList;", "Ljava/util/LinkedList;",
+        "Ljava/util/Vector;", "Ljava/util/Stack;", "Ljava/util/ArrayDeque;",
+        "Ljava/util/Arrays$ArrayList;", "Lkotlin/collections/ArrayDeque;",
+        "Lkotlin/collections/AbstractMutableList;", "Lorg/jsoup/select/Elements;", NULL
+    };
+    static const char *const sets[] = {
+        "Ljava/util/Set;", "Ljava/util/HashSet;", "Ljava/util/LinkedHashSet;",
+        "Ljava/util/TreeSet;", "Ljava/util/EnumSet;", "Ljava/util/CopyOnWriteArraySet;", NULL
+    };
+    static const char *const maps[] = {
+        "Ljava/util/Map;", "Ljava/util/HashMap;", "Ljava/util/LinkedHashMap;",
+        "Ljava/util/TreeMap;", "Ljava/util/ConcurrentHashMap;", "Ljava/util/Hashtable;",
+        "Ljava/util/WeakHashMap;", "Ljava/util/IdentityHashMap;", "Ljava/util/EnumMap;", NULL
+    };
+    static const char *const iterables[] = {
+        "Ljava/lang/Iterable;", "Ljava/util/Collection;", "Ljava/util/List;",
+        "Ljava/util/Set;", "Ljava/util/ArrayList;", "Ljava/util/LinkedList;",
+        "Ljava/util/HashSet;", "Ljava/util/LinkedHashSet;", "Ljava/util/TreeSet;",
+        "Ljava/util/ArrayDeque;", "Ljava/util/Vector;", "Ljava/util/Stack;",
+        "Ljava/util/Arrays$ArrayList;", "Lkotlin/collections/ArrayDeque;",
+        "Lorg/jsoup/select/Elements;", "Lokhttp3/Headers;", "Lokhttp3/Headers$Builder;",
+        "Lokhttp3/FormBody;", "Lokhttp3/MultipartBody;", "Lkotlin/ranges/IntRange;",
+        "Lkotlin/ranges/IntProgression;", "Lkotlin/ranges/LongRange;",
+        "Lkotlin/ranges/CharRange;", "Ljava/nio/file/Path;", NULL
+    };
+    static const char *const numbers[] = {
+        "Ljava/lang/Number;", "Ljava/lang/Integer;", "Ljava/lang/Long;",
+        "Ljava/lang/Double;", "Ljava/lang/Float;", "Ljava/lang/Short;",
+        "Ljava/lang/Byte;", "Ljava/math/BigInteger;", "Ljava/math/BigDecimal;",
+        "Ljava/util/concurrent/atomic/AtomicInteger;",
+        "Ljava/util/concurrent/atomic/AtomicLong;", NULL
+    };
+    static const char *const comparable[] = {
+        "Ljava/lang/Comparable;", "Ljava/lang/String;", "Ljava/lang/Integer;",
+        "Ljava/lang/Long;", "Ljava/lang/Double;", "Ljava/lang/Float;",
+        "Ljava/lang/Short;", "Ljava/lang/Byte;", "Ljava/lang/Character;",
+        "Ljava/lang/Boolean;", "Ljava/lang/Enum;", "Ljava/util/Date;",
+        "Ljava/util/UUID;", "Ljava/io/File;", "Ljava/net/URI;", "Ljava/nio/ByteBuffer;",
+        "Ljava/nio/charset/Charset;", "Ljava/util/regex/Pattern;",
+        "Lokio/ByteString;", "Lkotlin/text/Regex;", NULL
+    };
+    static const char *const serializables[] = {
+        "Ljava/io/Serializable;", "Ljava/lang/String;", "Ljava/lang/StringBuilder;",
+        "Ljava/lang/StringBuffer;", "Ljava/lang/Integer;", "Ljava/lang/Long;",
+        "Ljava/lang/Double;", "Ljava/lang/Float;", "Ljava/lang/Short;",
+        "Ljava/lang/Byte;", "Ljava/lang/Character;", "Ljava/lang/Boolean;",
+        "Ljava/lang/Enum;", "Ljava/lang/Throwable;", "Ljava/util/Date;",
+        "Ljava/util/UUID;", "Ljava/io/File;", "Ljava/util/ArrayList;",
+        "Ljava/util/LinkedList;", "Ljava/util/HashMap;", "Ljava/util/LinkedHashMap;",
+        "Ljava/util/HashSet;", "Ljava/util/LinkedHashSet;", "Lokio/ByteString;",
+        "Lkotlin/Pair;", "Lkotlin/Triple;", "Lkotlin/Unit;", "Lkotlin/text/Regex;",
+        "Lokhttp3/Headers;", "Lokhttp3/HttpUrl;", "Ljava/util/Locale;",
+        "Ljava/util/TimeZone;", NULL
+    };
+    static const char *const preferences[] = {
+        "Landroidx/preference/Preference;", "Landroidx/preference/PreferenceGroup;",
+        "Landroidx/preference/PreferenceScreen;", "Landroidx/preference/PreferenceCategory;",
+        "Landroidx/preference/EditTextPreference;", "Landroidx/preference/ListPreference;",
+        "Landroidx/preference/CheckBoxPreference;", "Landroidx/preference/SwitchPreference;",
+        "Landroidx/preference/SwitchPreferenceCompat;", NULL
+    };
+    static const char *const contexts[] = {
+        "Landroid/content/Context;", "Landroid/content/ContextWrapper;",
+        "Landroid/app/Application;", "Landroid/app/Activity;",
+        "Landroid/app/Service;", "Landroidx/preference/PreferenceScreen;", NULL
+    };
+    static const char *const json_elements[] = {
+        "Lkotlinx/serialization/json/JsonElement;",
+        "Lkotlinx/serialization/json/JsonObject;",
+        "Lkotlinx/serialization/json/JsonArray;",
+        "Lkotlinx/serialization/json/JsonPrimitive;",
+        "Lkotlinx/serialization/json/JsonNull;", NULL
+    };
+
+    if (strcmp(target, "Ljava/io/Closeable;") == 0 || strcmp(target, "Ljava/lang/AutoCloseable;") == 0) {
+        if (dv_name_in(source, closeables)) return 1;
+        if (strncmp(source, "Ljava/io/", 9) == 0 &&
+            (strstr(source, "Stream;") || strstr(source, "Reader;") || strstr(source, "Writer;"))) return 1;
+        if (strncmp(source, "Ljava/util/zip/", 15) == 0) return 1;
+        return 0;
+    }
+    if (strcmp(target, "Ljava/lang/Iterable;") == 0) {
+        if (strcmp(source, "Lkotlin/collections/ArrayDeque;") == 0) return 1;
+        if (dv_name_in(source, iterables)) return 1;
+        if (strstr(source, "kotlin/sequences/") != NULL) return 1;
+        return 0;
+    }
+    if (strcmp(target, "Ljava/util/Collection;") == 0) {
+        return dv_name_in(source, collections) || dv_name_in(source, sets) || dv_name_in(source, lists);
+    }
+    if (strcmp(target, "Ljava/util/List;") == 0) {
+        return dv_name_in(source, lists) || strcmp(source, "Lkotlin/collections/ArrayDeque;") == 0;
+    }
+    if (strcmp(target, "Ljava/util/Set;") == 0) return dv_name_in(source, sets);
+    if (strcmp(target, "Ljava/util/Map;") == 0) return dv_name_in(source, maps);
+    if (strcmp(target, "Ljava/util/Map$Entry;") == 0) {
+        return strcmp(source, "Ljava/util/HashMap$Node;") == 0 ||
+               strcmp(source, "Ljava/util/LinkedHashMap$Entry;") == 0 ||
+               strcmp(source, "Ljava/util/AbstractMap$SimpleEntry;") == 0;
+    }
+    if (strcmp(target, "Ljava/lang/Number;") == 0) return dv_name_in(source, numbers);
+    if (strcmp(target, "Ljava/lang/Comparable;") == 0) return dv_name_in(source, comparable);
+    if (strcmp(target, "Ljava/io/Serializable;") == 0) {
+        if (dv_name_in(source, serializables)) return 1;
+        if (exception_like(source)) return 1;
+        return 0;
+    }
+    if (strcmp(target, "Ljava/lang/CharSequence;") == 0) {
+        return strcmp(source, "Ljava/lang/String;") == 0 ||
+               strcmp(source, "Ljava/lang/StringBuilder;") == 0 ||
+               strcmp(source, "Ljava/lang/StringBuffer;") == 0;
+    }
+    if (strcmp(target, "Ljava/lang/Appendable;") == 0) {
+        return strcmp(source, "Ljava/lang/StringBuilder;") == 0 ||
+               strcmp(source, "Ljava/lang/StringBuffer;") == 0 ||
+               strcmp(source, "Ljava/io/Writer;") == 0 ||
+               strcmp(source, "Ljava/io/PrintWriter;") == 0 ||
+               strcmp(source, "Ljava/io/StringWriter;") == 0;
+    }
+    if (strcmp(target, "Landroidx/preference/Preference;") == 0) return dv_name_in(source, preferences);
+    if (strcmp(target, "Landroidx/preference/PreferenceGroup;") == 0) {
+        return strcmp(source, "Landroidx/preference/PreferenceScreen;") == 0 ||
+               strcmp(source, "Landroidx/preference/PreferenceCategory;") == 0;
+    }
+    if (strcmp(target, "Landroid/content/Context;") == 0) return dv_name_in(source, contexts);
+    if (strcmp(target, "Landroid/view/View;") == 0) {
+        return strcmp(source, "Landroid/widget/TextView;") == 0 ||
+               strcmp(source, "Landroid/widget/Button;") == 0 ||
+               strcmp(source, "Landroid/widget/LinearLayout;") == 0 ||
+               strcmp(source, "Landroid/widget/FrameLayout;") == 0 ||
+               strcmp(source, "Landroid/view/ViewGroup;") == 0;
+    }
+    if (strcmp(target, "Lorg/jsoup/nodes/Node;") == 0) {
+        return strcmp(source, "Lorg/jsoup/nodes/Element;") == 0 ||
+               strcmp(source, "Lorg/jsoup/nodes/Document;") == 0 ||
+               strcmp(source, "Lorg/jsoup/nodes/TextNode;") == 0;
+    }
+    if (strcmp(target, "Lorg/jsoup/nodes/Element;") == 0) {
+        return strcmp(source, "Lorg/jsoup/nodes/Document;") == 0;
+    }
+    if (strcmp(target, "Lokhttp3/RequestBody;") == 0) {
+        return strcmp(source, "Lokhttp3/FormBody;") == 0 ||
+               strcmp(source, "Lokhttp3/MultipartBody;") == 0;
+    }
+    if (strcmp(target, "Lokio/Source;") == 0) {
+        return strcmp(source, "Lokio/BufferedSource;") == 0 ||
+               strcmp(source, "Lokio/RealBufferedSource;") == 0 ||
+               strcmp(source, "Lokio/Buffer;") == 0;
+    }
+    if (strcmp(target, "Lokio/Sink;") == 0) {
+        return strcmp(source, "Lokio/BufferedSink;") == 0 ||
+               strcmp(source, "Lokio/RealBufferedSink;") == 0 ||
+               strcmp(source, "Lokio/Buffer;") == 0;
+    }
+    if (strcmp(target, "Lokio/BufferedSource;") == 0) {
+        return strcmp(source, "Lokio/RealBufferedSource;") == 0 || strcmp(source, "Lokio/Buffer;") == 0;
+    }
+    if (strcmp(target, "Lokio/BufferedSink;") == 0) {
+        return strcmp(source, "Lokio/RealBufferedSink;") == 0 || strcmp(source, "Lokio/Buffer;") == 0;
+    }
+    if (strcmp(target, "Lkotlinx/serialization/StringFormat;") == 0 ||
+        strcmp(target, "Lkotlinx/serialization/SerialFormat;") == 0) {
+        return strcmp(source, "Lkotlinx/serialization/json/Json;") == 0;
+    }
+    if (strcmp(target, "Lkotlinx/serialization/json/JsonElement;") == 0) {
+        return dv_name_in(source, json_elements);
+    }
+    if (strcmp(target, "Lkotlinx/serialization/descriptors/SerialDescriptor;") == 0) {
+        return strcmp(source, "Lkotlinx/serialization/internal/PluginGeneratedSerialDescriptor;") == 0;
+    }
+    if (strcmp(target, "Lkotlinx/serialization/KSerializer;") == 0) {
+        return strstr(source, "kotlinx/serialization/internal/") != NULL &&
+               strstr(source, "Serializer;") != NULL;
+    }
+    return 0;
+}
+
 int vm_is_assignable(dv_vm *vm, const char *source, const char *target) {
     if (!source || !target) return 0;
     if (strcmp(source, target) == 0) return 1;
@@ -872,7 +1085,8 @@ int vm_is_assignable(dv_vm *vm, const char *source, const char *target) {
     }
     str_list_free(&queue);
     str_list_free(&seen);
-    return found;
+    if (found) return 1;
+    return dv_native_assignable(source, target);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -934,16 +1148,122 @@ typedef struct {
     uint32_t code_off;
 } resolved_method;
 
+/* Compares the parameter lists of two method signatures, ignoring return types. */
+static int sig_same_params(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    const char *pa = strchr(a, '(');
+    const char *pb = strchr(b, '(');
+    const char *ra = pa ? strchr(pa, ')') : NULL;
+    const char *rb = pb ? strchr(pb, ')') : NULL;
+    if (!pa || !pb || !ra || !rb) return 0;
+    size_t len = (size_t)(ra - pa + 1);
+    return len == (size_t)(rb - pb + 1) && memcmp(pa, pb, len) == 0;
+}
+
+/* Counts the explicit parameters of a method descriptor, -1 when malformed. */
+static int sig_arity(const char *sig) {
+    if (!sig || sig[0] != '(') return -1;
+    const char *p = sig + 1;
+    int count = 0;
+    while (*p && *p != ')') {
+        while (*p == '[') p++;
+        if (*p == 'L') {
+            while (*p && *p != ';') p++;
+            if (*p != ';') return -1;
+            p++;
+        } else if (*p) {
+            p++;
+        } else {
+            return -1;
+        }
+        count++;
+    }
+    return *p == ')' ? count : -1;
+}
+
+/* Prefers object/array returns, then other non-void returns, then void. */
+static int signature_return_score(const char *sig) {
+    const char *paren = sig ? strchr(sig, ')') : NULL;
+    if (!paren || !paren[1]) return -1;
+    if (paren[1] == 'V') return 1;
+    if (paren[1] == 'L' || paren[1] == '[') return 3;
+    return 2;
+}
+
+static int method_is_executable(uint32_t flags, uint32_t code_off) {
+    return code_off != 0 && !(flags & DV_ACC_NATIVE) && !(flags & DV_ACC_ABSTRACT);
+}
+
+/* Looks up `name` in one DEX class.
+ * Returns 1 and fills `out` when an executable method is found: the exact signature first,
+ * then a bridge/covariant candidate with the same parameter list and another return type.
+ * `*out_declared_non_executable` is set when the exact signature exists without a body. */
+static int dex_lookup_in_class(dv_dex *dex, int cidx, const char *declaring_class,
+                               const char *name, const char *sig, resolved_method *out,
+                               int *out_declared_non_executable) {
+    if (out_declared_non_executable) *out_declared_non_executable = 0;
+    uint32_t flags = 0, code = 0, midx = 0;
+    if (dex_class_find_declared_method(dex, cidx, name, sig, &flags, &code, &midx)) {
+        if (method_is_executable(flags, code)) {
+            out->dex = dex;
+            out->declaring_class = declaring_class;
+            out->method_idx = midx;
+            out->flags = flags;
+            out->code_off = code;
+            return 1;
+        }
+        if (out_declared_non_executable) *out_declared_non_executable = 1;
+    }
+    dv_class_data *cd = dex_get_class_data(dex, cidx);
+    if (!cd) return 0;
+    for (int list = 0; list < 2; list++) {
+        dv_encoded_method *methods = list == 0 ? cd->direct : cd->virtual_methods;
+        uint32_t count = list == 0 ? cd->direct_count : cd->virtual_count;
+        for (uint32_t i = 0; i < count; i++) {
+            uint32_t candidate_idx = methods[i].method_idx;
+            const char *mname = dex_method_name(dex, candidate_idx);
+            if (!mname || strcmp(mname, name) != 0) continue;
+            const char *msig = dex_method_signature(dex, candidate_idx);
+            if (!msig || strcmp(msig, sig) == 0) continue;
+            if (!sig_same_params(msig, sig)) continue;
+            if (!method_is_executable(methods[i].access_flags, methods[i].code_off)) continue;
+            out->dex = dex;
+            out->declaring_class = declaring_class;
+            out->method_idx = candidate_idx;
+            out->flags = methods[i].access_flags;
+            out->code_off = methods[i].code_off;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Resolution order:
+ *  (a) runtime class and DEX superclass chain (exact signature);
+ *  (b) bridge/covariant method in the same DEX classes;
+ *  (c) implemented interfaces, transitively: DEX default methods first, then native
+ *      interface handlers;
+ *  (d) native handler registered for the nearest native superclass (java.lang.Object,
+ *      library base classes such as the HTTP source base);
+ *  (e) default handler with the most specific unregistered owner (an interface is
+ *      preferred over java.lang.Object).
+ * The superclass walk never stops on a native class before interfaces were inspected. */
 static int resolve_method(dv_vm *vm, const char *start_class, const char *name,
                           const char *sig, resolved_method *out, char **out_native) {
     *out_native = NULL;
-    if (!start_class || !name || !sig) return 0;
+    if (!vm || !start_class || !name || !sig) return 0;
     str_list interfaces = {0};
     str_list seen = {0};
+    str_list iface_seen = {0};
     char *current = dv_strdup(start_class);
-    char *unregistered = NULL;
+    char *native_super = NULL;
+    char *native_iface = NULL;
+    char *dex_decl = NULL;
+    char *unregistered_super = NULL;
+    char *unregistered_iface = NULL;
     int result = 0;
 
+    /* (a)/(b): runtime class and its DEX superclass chain. */
     for (int depth = 0; depth < 128 && current; depth++) {
         if (str_list_contains(&seen, current)) break;
         str_list_add(&seen, current);
@@ -951,21 +1271,12 @@ static int resolve_method(dv_vm *vm, const char *start_class, const char *name,
         int cidx = -1;
         const char *found = vm_find_class_desc(vm, current, &dex, &cidx);
         if (found) {
-            uint32_t flags = 0, code = 0, midx = 0;
-            if (dex_class_find_declared_method(dex, cidx, name, sig, &flags, &code, &midx)) {
-                if (code != 0 && !(flags & DV_ACC_NATIVE) && !(flags & DV_ACC_ABSTRACT)) {
-                    out->dex = dex;
-                    out->declaring_class = found;
-                    out->method_idx = midx;
-                    out->flags = flags;
-                    out->code_off = code;
-                    result = 1;
-                } else {
-                    *out_native = dv_strdup(found);
-                    result = 2;
-                }
+            int declared_only = 0;
+            if (dex_lookup_in_class(dex, cidx, found, name, sig, out, &declared_only)) {
+                result = 1;
                 goto done;
             }
+            if (declared_only && !dex_decl) dex_decl = dv_strdup(found);
             int icount = dex_class_interface_count(dex, cidx);
             for (int i = 0; i < icount; i++) {
                 const char *iface = dex_class_interface_desc(dex, cidx, i);
@@ -976,69 +1287,73 @@ static int resolve_method(dv_vm *vm, const char *start_class, const char *name,
             current = sup ? dv_strdup(sup) : NULL;
             continue;
         }
-        if (!unregistered) unregistered = dv_strdup(current);
         dv_native_handler handler = NULL;
         void *ctx = NULL;
         if (vm_find_native(vm, current, &handler, &ctx)) {
-            *out_native = current;
-            current = NULL;
-            result = 2;
-            goto done;
+            if (!native_super) native_super = dv_strdup(current);
+        } else if (!unregistered_super) {
+            unregistered_super = dv_strdup(current);
         }
         free(current);
         current = NULL;
         break;
     }
 
-    for (int i = 0; i < interfaces.count && result == 0; i++) {
-        const char *iface = interfaces.items[i];
-        dv_native_handler handler = NULL;
-        void *ctx = NULL;
-        if (vm_find_native(vm, iface, &handler, &ctx)) {
-            *out_native = dv_strdup(iface);
-            result = 2;
-            break;
-        }
+    /* (c): implemented interfaces, transitively. */
+    for (int head = 0; head < interfaces.count && result == 0; head++) {
+        const char *iface = interfaces.items[head];
+        if (!iface || str_list_contains(&iface_seen, iface)) continue;
+        str_list_add(&iface_seen, iface);
         dv_dex *idex = NULL;
         int icidx = -1;
         const char *ifound = vm_find_class_desc(vm, iface, &idex, &icidx);
         if (ifound) {
-            uint32_t flags = 0, code = 0, midx = 0;
-            if (dex_class_find_declared_method(idex, icidx, name, sig, &flags, &code, &midx)) {
-                if (code != 0 && !(flags & DV_ACC_NATIVE) && !(flags & DV_ACC_ABSTRACT)) {
-                    out->dex = idex;
-                    out->declaring_class = ifound;
-                    out->method_idx = midx;
-                    out->flags = flags;
-                    out->code_off = code;
-                    result = 1;
-                } else {
-                    *out_native = dv_strdup(ifound);
-                    result = 2;
-                }
+            int declared_only = 0;
+            if (dex_lookup_in_class(idex, icidx, ifound, name, sig, out, &declared_only)) {
+                result = 1;
                 break;
             }
+            if (declared_only && !dex_decl) dex_decl = dv_strdup(ifound);
             int supers = dex_class_interface_count(idex, icidx);
             for (int j = 0; j < supers; j++) {
                 const char *super_iface = dex_class_interface_desc(idex, icidx, j);
                 if (super_iface) str_list_add(&interfaces, super_iface);
             }
-        } else if (!unregistered) {
-            unregistered = dv_strdup(iface);
+            continue;
+        }
+        dv_native_handler handler = NULL;
+        void *ctx = NULL;
+        if (vm_find_native(vm, iface, &handler, &ctx)) {
+            if (!native_iface) native_iface = dv_strdup(iface);
+        } else if (!unregistered_iface) {
+            unregistered_iface = dv_strdup(iface);
         }
     }
 
-    if (result == 0 && vm->default_handler) {
-        const char *chosen = unregistered ? unregistered : start_class;
-        *out_native = dv_strdup(chosen);
-        result = 2;
+    if (result == 0) {
+        const char *chosen = NULL;
+        if (native_iface) chosen = native_iface;                  /* (c) native interface handler */
+        else if (native_super) chosen = native_super;             /* (d) native superclass handler */
+        else if (dex_decl) chosen = dex_decl;                     /* declaration without body */
+        else if (unregistered_iface) chosen = unregistered_iface; /* (e) most specific owner */
+        else if (unregistered_super) chosen = unregistered_super;
+        else chosen = start_class;
+        if (native_iface || native_super || dex_decl || vm->default_handler) {
+            *out_native = dv_strdup(chosen);
+            result = 2;
+        }
     }
 
 done:
     free(current);
-    free(unregistered);
+    free(native_super);
+    free(native_iface);
+    free(dex_decl);
+    free(unregistered_super);
+    free(unregistered_iface);
     str_list_free(&interfaces);
     str_list_free(&seen);
+    str_list_free(&iface_seen);
     return result;
 }
 
@@ -1169,12 +1484,16 @@ static int public_invoke(dv_vm *vm, const char *start_class, const char *name,
     dv_value *target = out ? out : &local;
     memset(target, 0, sizeof(*target));
     target->kind = DV_KIND_VOID;
+    /* A top-level invocation always starts and ends with a clean exception state so a
+     * failed call (missing shim, unresolved method) never poisons the following ones. */
+    vm_clear_exception(vm);
     int rc = vm_invoke_dispatch(vm, start_class, name, sig, receiver, args, argc, target);
     if (rc != DV_OK) {
         copy_vm_error(vm, err, err_len);
         vm_clear_exception(vm);
         return rc == DV_ERR_OUT_OF_MEMORY ? rc : DV_ERR_EXCEPTION;
     }
+    if (vm->has_exception) vm_clear_exception(vm);
     return DV_OK;
 }
 
@@ -1213,6 +1532,111 @@ DV_API int dv_vm_static_invoke(dv_vm *vm, const char *class_desc, const char *me
     clear_error_buffer(err, err_len);
     if (!vm || !class_desc) return DV_ERR_INVALID_ARGUMENT;
     return public_invoke(vm, class_desc, method_name, method_sig, 0, args, argc, out, err, err_len);
+}
+
+/* Copies the best executable signature of `name` with `argc` parameters declared by one
+ * DEX class. Returns 1 when written, 0 when absent, -1 when `out_sig` is too small. */
+static int dex_copy_arity_signature(dv_dex *dex, int cidx, const char *name, int argc,
+                                    char *out_sig, size_t out_len) {
+    dv_class_data *cd = dex_get_class_data(dex, cidx);
+    if (!cd) return 0;
+    const char *best = NULL;
+    int best_score = -1;
+    for (int list = 0; list < 2; list++) {
+        dv_encoded_method *methods = list == 0 ? cd->direct : cd->virtual_methods;
+        uint32_t count = list == 0 ? cd->direct_count : cd->virtual_count;
+        for (uint32_t i = 0; i < count; i++) {
+            uint32_t midx = methods[i].method_idx;
+            const char *mname = dex_method_name(dex, midx);
+            if (!mname || strcmp(mname, name) != 0) continue;
+            if (methods[i].access_flags & DV_ACC_STATIC) continue;
+            if (!method_is_executable(methods[i].access_flags, methods[i].code_off)) continue;
+            const char *msig = dex_method_signature(dex, midx);
+            if (!msig || sig_arity(msig) != argc) continue;
+            int score = signature_return_score(msig);
+            if (score > best_score) {
+                best = msig;
+                best_score = score;
+            }
+        }
+    }
+    if (!best) return 0;
+    size_t len = strlen(best);
+    if (len + 1 > out_len) return -1;
+    memcpy(out_sig, best, len + 1);
+    return 1;
+}
+
+DV_API int dv_vm_resolve_signature(dv_vm *vm, uint32_t receiver, const char *method_name,
+                                   int argc, char *out_sig, size_t out_len) {
+    if (!vm || !method_name || argc < 0 || !out_sig || out_len == 0) return DV_ERR_INVALID_ARGUMENT;
+    out_sig[0] = 0;
+    dv_obj *obj = vm_heap_get(vm, receiver);
+    if (!obj || !obj->class_desc) return DV_ERR_INVALID_ARGUMENT;
+    str_list interfaces = {0};
+    str_list seen = {0};
+    str_list iface_seen = {0};
+    char *current = dv_strdup(obj->class_desc);
+    int rc = DV_ERR_NOT_FOUND;
+
+    /* Runtime class, then DEX superclasses. */
+    for (int depth = 0; depth < 128 && current; depth++) {
+        if (str_list_contains(&seen, current)) break;
+        str_list_add(&seen, current);
+        dv_dex *dex = NULL;
+        int cidx = -1;
+        const char *desc = vm_find_class_desc(vm, current, &dex, &cidx);
+        if (!desc) break;
+        int copied = dex_copy_arity_signature(dex, cidx, method_name, argc, out_sig, out_len);
+        if (copied < 0) {
+            rc = DV_ERR_INVALID_ARGUMENT;
+            goto finish;
+        }
+        if (copied > 0) {
+            rc = DV_OK;
+            goto finish;
+        }
+        int icount = dex_class_interface_count(dex, cidx);
+        for (int i = 0; i < icount; i++) {
+            const char *iface = dex_class_interface_desc(dex, cidx, i);
+            if (iface) str_list_add(&interfaces, iface);
+        }
+        const char *sup = dex_class_super_desc(dex, cidx);
+        free(current);
+        current = sup ? dv_strdup(sup) : NULL;
+    }
+
+    /* Implemented interfaces, transitively. */
+    for (int head = 0; head < interfaces.count; head++) {
+        const char *iface = interfaces.items[head];
+        if (!iface || str_list_contains(&iface_seen, iface)) continue;
+        str_list_add(&iface_seen, iface);
+        dv_dex *idex = NULL;
+        int icidx = -1;
+        const char *idesc = vm_find_class_desc(vm, iface, &idex, &icidx);
+        if (!idesc) continue;
+        int copied = dex_copy_arity_signature(idex, icidx, method_name, argc, out_sig, out_len);
+        if (copied < 0) {
+            rc = DV_ERR_INVALID_ARGUMENT;
+            goto finish;
+        }
+        if (copied > 0) {
+            rc = DV_OK;
+            goto finish;
+        }
+        int supers = dex_class_interface_count(idex, icidx);
+        for (int j = 0; j < supers; j++) {
+            const char *super_iface = dex_class_interface_desc(idex, icidx, j);
+            if (super_iface) str_list_add(&interfaces, super_iface);
+        }
+    }
+
+finish:
+    free(current);
+    str_list_free(&interfaces);
+    str_list_free(&seen);
+    str_list_free(&iface_seen);
+    return rc;
 }
 
 DV_API int dv_vm_new_instance(dv_vm *vm, const char *class_desc, uint32_t *out_ref,

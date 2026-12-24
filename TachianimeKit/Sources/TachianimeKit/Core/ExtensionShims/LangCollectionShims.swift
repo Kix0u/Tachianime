@@ -264,7 +264,7 @@ func installCollectionShims(registry: DalvikShimRegistry) {
         "Ljava/util/HashMap;", "Ljava/util/LinkedHashMap;", "Ljava/util/Map;", "Ljava/util/SortedMap;",
         "Ljava/util/TreeMap;", "Ljava/util/WeakHashMap;", "Ljava/util/IdentityHashMap;", "Ljava/util/EnumMap;",
         "Ljava/util/concurrent/ConcurrentHashMap;", "Ljava/util/Collections$EmptyMap;", "Ljava/util/Collections$SingletonMap;",
-        "Ljava/util/Collections$UnmodifiableMap;", "Lkotlin/collections/EmptyMap;"
+        "Ljava/util/Collections$UnmodifiableMap;", "Lkotlin/collections/EmptyMap;", "Ljava/util/AbstractMap;"
     ]
     registry.register(classes: mapClasses) { vm, classDesc, method, signature, receiver, args in
         try dvlHandleMap(vm, classDesc, method, signature, receiver, args)
