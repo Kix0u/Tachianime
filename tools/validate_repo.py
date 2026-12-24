@@ -206,7 +206,7 @@ WORKFLOW_TOKENS = [
     "macos-26-intel",
     "ubuntu-latest",
     "timeout-minutes: 20",
-    "timeout-minutes: 45",
+    "timeout-minutes: 75",
     "Verify engine",
     "actions/cache@v4",
     "-clonedSourcePackagesDirPath .build/SourcePackages",

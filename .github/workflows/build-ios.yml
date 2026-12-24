@@ -69,7 +69,7 @@ jobs:
   build:
     name: Build unsigned IPA
     runs-on: macos-26-intel
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       BJVM_BUILD_DIR: /tmp/tachianime-bjvm-selftest
     steps:
@@ -110,7 +110,7 @@ jobs:
           fi
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
 
       - name: Generate Xcode project
         run: |
