@@ -72,6 +72,7 @@ enum BackupCreator {
     // MARK: - Payload (JSON and intermediate)
 
     /// Filters the database snapshot according to the selected backup sections.
+    @MainActor
     static func buildPayload(
         database: AppDatabase,
         settings: AppSettings,
@@ -94,7 +95,6 @@ enum BackupCreator {
         if sections.contains(.libraryEntries) {
             let libraryIds = Set(payload.anime.filter(\.inLibrary).map(\.id))
             payload.anime = payload.anime.filter { libraryIds.contains($0.id) }
-            payload.savedSearches = payload.savedSearches
             payload.downloads = payload.downloads.filter { libraryIds.contains($0.animeId) }
             if sections.contains(.history) {
                 payload.history = payload.history.filter { libraryIds.contains($0.animeId) }

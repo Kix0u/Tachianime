@@ -86,6 +86,11 @@ final class HeadlessWebViewSolver: NSObject {
         }
     }
 
+    /// Returns true when the page looks like an anti-bot interstitial or an interactive challenge.
+    static func isChallengePage(title: String, href: String, text: String) -> Bool {
+        Session.isChallengePage(title: title, href: href, text: text)
+    }
+
     private static func activeWindowScene() -> UIWindowScene? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         if let active = scenes.first(where: { $0.activationState == .foregroundActive }) {

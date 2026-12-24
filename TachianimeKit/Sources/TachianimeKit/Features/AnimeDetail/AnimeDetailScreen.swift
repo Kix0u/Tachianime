@@ -153,183 +153,206 @@ struct AnimeDetailScreen: View {
     // MARK: - Body
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                AnimeInfoHeaderView(
-                    anime: anime,
-                    source: sourceRecord,
-                    accent: accent,
-                    categoryName: categoryName,
-                    trackerLinks: trackerLinks,
-                    palette: palette,
-                    dynamicThemeEnabled: dynamicThemeEnabled,
-                    onCoverTap: {
-                        fullScreen = .cover
-                    },
-                    onCopyTitle: {
-                        copyTitle()
-                    },
-                    onCopyLink: {
-                        copyLink()
-                    },
-                    onLibraryTap: {
-                        toggleLibrary()
-                    },
-                    onCategoriesTap: {
-                        activeSheet = .category
-                    },
-                    onTrackingTap: {
-                        activeSheet = .tracking
-                    },
-                    onMergeTap: {
-                        activeSheet = .merge
-                    },
-                    onWebViewTap: {
-                        if webURL != nil {
-                            activeSheet = .webView
-                        } else {
-                            showToast("Lien de la fiche indisponible")
-                        }
-                    }
-                )
-
-                VStack(alignment: .leading, spacing: 18) {
-                    if let loadError, !loadError.isEmpty {
-                        errorBanner(loadError)
-                    }
-
-                    if isLoading && episodes.isEmpty {
-                        loadingRow
-                    }
-
-                    if !mergedReferences.isEmpty {
-                        mergedSourcesCard
-                    }
-
-                    if let synopsisText {
-                        synopsisCard(synopsisText)
-                    }
-
-                    if !uniqueGenres.isEmpty {
-                        genreRow
-                    }
-
-                    if isDownloadingBatch {
-                        downloadProgressCard
-                    }
-
-                    if let downloadNotice, !downloadNotice.isEmpty {
-                        downloadNoticeCard(downloadNotice)
-                    }
-
-                    if let episodeError, !episodeError.isEmpty {
-                        episodeErrorBanner(episodeError)
-                    }
-
-                    if isRefreshingEpisodes && !isLoading {
-                        refreshingRow
-                    }
-
-                    EpisodeListSection(
-                        anime: anime,
-                        episodes: episodes,
-                        mergedReferences: mergedReferences,
-                        accent: accent,
-                        onPlay: { episode in
-                            play(episode)
-                        },
-                        onDownloadEpisodes: { targets in
-                            downloadEpisodes(targets, pickQuality: false)
-                        },
-                        onDownloadEpisode: { episode in
-                            downloadEpisodes([episode], pickQuality: true)
-                        },
-                        onRemoveDownload: { episode in
-                            pendingRemoval = episode
-                        },
-                        onMessage: { message in
-                            downloadNotice = message
-                        }
-                    )
-
-                    recommendationsSection
+        pageWithChrome
+            .refreshable {
+                await refreshPage()
+            }
+            .task {
+                await loadAll()
+            }
+            .task(id: themeTaskKey) {
+                await themeLoader.load(for: coverURL)
+            }
+            .sheet(item: $activeSheet) { sheet in
+                sheetContent(for: sheet)
+                    .environmentObject(env)
+            }
+            .fullScreenCover(item: $fullScreen, onDismiss: { refreshFromStore() }) { destination in
+                fullScreenContent(for: destination)
+                    .environmentObject(env)
+            }
+            .navigationDestination(isPresented: $showDownloadQueue) {
+                DownloadQueueScreen()
+            }
+            .confirmationDialog(
+                "Supprimer le téléchargement ?",
+                isPresented: pendingRemovalBinding,
+                titleVisibility: .visible,
+                presenting: pendingRemoval
+            ) { episode in
+                Button("Supprimer", role: .destructive) {
+                    removeDownload(episode)
+                    pendingRemoval = nil
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 16)
-                .padding(.bottom, 120)
+                Button("Annuler", role: .cancel) {
+                    pendingRemoval = nil
+                }
+            } message: { _ in
+                Text("Le fichier hors-ligne de cet épisode sera supprimé de l'appareil.")
             }
-        }
-        .coordinateSpace(name: "anime-detail-scroll")
-        .background(detailBackground)
-        .overlay(alignment: .bottomTrailing) { floatingResumeButton }
-        .overlay(alignment: .top) { toastOverlay }
-        .navigationTitle(anime.title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .tabBar)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                moreMenu
+    }
+
+    private var pageWithChrome: some View {
+        pageContent
+            .coordinateSpace(name: "anime-detail-scroll")
+            .background(detailBackground)
+            .overlay(alignment: .bottomTrailing) { floatingResumeButton }
+            .overlay(alignment: .top) { toastOverlay }
+            .navigationTitle(anime.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .tabBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    moreMenu
+                }
             }
-        }
-        .refreshable {
-            await loadAll()
-            recommendations = await env.extensions.allRecommendations(for: anime)
-        }
-        .task {
-            await loadAll()
-        }
-        .task(id: themeTaskKey) {
-            await themeLoader.load(for: coverURL)
-        }
-        .sheet(item: $activeSheet) { sheet in
-            sheetContent(for: sheet)
-                .environmentObject(env)
-        }
-        .fullScreenCover(item: $fullScreen, onDismiss: { refreshFromStore() }) { destination in
-            fullScreenContent(for: destination)
-                .environmentObject(env)
-        }
-        .navigationDestination(isPresented: $showDownloadQueue) {
-            DownloadQueueScreen()
-        }
-        .alert("Erreur", isPresented: $showLibraryError) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(libraryErrorMessage ?? "")
-        }
-        .confirmationDialog(
-            "Supprimer le téléchargement ?",
-            isPresented: Binding(
-                get: { pendingRemoval != nil },
-                set: { if !$0 { pendingRemoval = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: pendingRemoval
-        ) { episode in
-            Button("Supprimer", role: .destructive) {
-                removeDownload(episode)
-                pendingRemoval = nil
+            .alert("Erreur", isPresented: $showLibraryError) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(libraryErrorMessage ?? "")
             }
-            Button("Annuler", role: .cancel) {
-                pendingRemoval = nil
+            .onChange(of: activeSheet?.id) { _, newValue in
+                if newValue == nil {
+                    refreshFromStore()
+                }
             }
-        } message: { _ in
-            Text("Le fichier hors-ligne de cet épisode sera supprimé de l'appareil.")
-        }
-        .onChange(of: activeSheet?.id) { _, newValue in
-            if newValue == nil {
+            .onReceive(NotificationCenter.default.publisher(for: .tachianimeLibraryDidChange)) { _ in
                 refreshFromStore()
             }
+            .onReceive(NotificationCenter.default.publisher(for: .tachianimeTrackersDidChange)) { _ in
+                trackerRevision += 1
+            }
+            .onReceive(env.settings.$revision) { _, newValue in
+                settingsRevision = newValue
+            }
+    }
+
+    private var pageContent: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                headerView
+                detailSections
+            }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .tachianimeLibraryDidChange)) { _ in
-            refreshFromStore()
+    }
+
+    private var headerView: some View {
+        AnimeInfoHeaderView(
+            anime: anime,
+            source: sourceRecord,
+            accent: accent,
+            categoryName: categoryName,
+            trackerLinks: trackerLinks,
+            palette: palette,
+            dynamicThemeEnabled: dynamicThemeEnabled,
+            onCoverTap: {
+                fullScreen = .cover
+            },
+            onCopyTitle: {
+                copyTitle()
+            },
+            onCopyLink: {
+                copyLink()
+            },
+            onLibraryTap: {
+                toggleLibrary()
+            },
+            onCategoriesTap: {
+                activeSheet = .category
+            },
+            onTrackingTap: {
+                activeSheet = .tracking
+            },
+            onMergeTap: {
+                activeSheet = .merge
+            },
+            onWebViewTap: {
+                if webURL != nil {
+                    activeSheet = .webView
+                } else {
+                    showToast("Lien de la fiche indisponible")
+                }
+            }
+        )
+    }
+
+    private var detailSections: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if let loadError, !loadError.isEmpty {
+                errorBanner(loadError)
+            }
+
+            if isLoading && episodes.isEmpty {
+                loadingRow
+            }
+
+            if !mergedReferences.isEmpty {
+                mergedSourcesCard
+            }
+
+            if let synopsisText {
+                synopsisCard(synopsisText)
+            }
+
+            if !uniqueGenres.isEmpty {
+                genreRow
+            }
+
+            if isDownloadingBatch {
+                downloadProgressCard
+            }
+
+            if let downloadNotice, !downloadNotice.isEmpty {
+                downloadNoticeCard(downloadNotice)
+            }
+
+            if let episodeError, !episodeError.isEmpty {
+                episodeErrorBanner(episodeError)
+            }
+
+            if isRefreshingEpisodes && !isLoading {
+                refreshingRow
+            }
+
+            EpisodeListSection(
+                anime: anime,
+                episodes: episodes,
+                mergedReferences: mergedReferences,
+                accent: accent,
+                onPlay: { episode in
+                    play(episode)
+                },
+                onDownloadEpisodes: { targets in
+                    downloadEpisodes(targets, pickQuality: false)
+                },
+                onDownloadEpisode: { episode in
+                    downloadEpisodes([episode], pickQuality: true)
+                },
+                onRemoveDownload: { episode in
+                    pendingRemoval = episode
+                },
+                onMessage: { message in
+                    downloadNotice = message
+                }
+            )
+
+            recommendationsSection
         }
-        .onReceive(NotificationCenter.default.publisher(for: .tachianimeTrackersDidChange)) { _ in
-            trackerRevision += 1
-        }
-        .onReceive(env.settings.$revision) { _, newValue in
-            settingsRevision = newValue
-        }
+        .padding(.horizontal, 16)
+        .padding(.top, 16)
+        .padding(.bottom, 120)
+    }
+
+    private var pendingRemovalBinding: Binding<Bool> {
+        Binding(
+            get: { pendingRemoval != nil },
+            set: { if !$0 { pendingRemoval = nil } }
+        )
+    }
+
+    private func refreshPage() async {
+        await loadAll()
+        recommendations = await env.extensions.allRecommendations(for: anime)
     }
 
     // MARK: - Toolbar

@@ -491,7 +491,7 @@ extension LibraryStore {
             }
         }
 
-        try database.dbQueue.write { db in
+        try await database.dbQueue.write { db in
             for item in animeToSave { try item.save(db) }
             for id in staleNewIds { try Episode.deleteOne(db, key: id) }
             for episode in newEpisodes { try episode.save(db) }

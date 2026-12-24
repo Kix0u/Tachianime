@@ -260,7 +260,7 @@ struct AnimeInfoHeaderView: View {
                 badge: trackingBadge,
                 action: onTrackingTap
             )
-            .accessibilityLabel(trackingLinks.isEmpty ? "Suivi et trackers" : "Suivi et trackers, \(trackingAccessibilityLabel)")
+            .accessibilityLabel(trackerLinks.isEmpty ? "Suivi et trackers" : "Suivi et trackers, \(trackingAccessibilityLabel)")
 
             HeaderActionButton(
                 title: "Fusionner",
