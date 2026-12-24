@@ -1149,17 +1149,9 @@ private func selectElements(_ vm: DalvikVM, document: UInt32, selector: String) 
 }
 
 private func makeRefList(_ vm: DalvikVM, refs: [UInt32]) -> UInt32 {
-    if let listRef = try? vm.construct(SourceABI.arrayList), listRef != 0 {
-        var success = true
-        for ref in refs {
-            do {
-                _ = try vm.invokeRef(receiver: listRef, method: "add", signature: "(Ljava/lang/Object;)Z", args: [.object(ref)])
-            } catch {
-                success = false
-                break
-            }
-        }
-        if success { return listRef }
+    let listRef = DVLCollections.newList(vm, refs.map { .object($0) })
+    if listRef != 0, DVLCollections.ensureJvmListInitialized(vm, listRef) {
+        return listRef
     }
     let array = vm.newObjectArray(refs.count)
     for (index, ref) in refs.enumerated() {

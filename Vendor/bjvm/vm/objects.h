@@ -133,6 +133,12 @@ GeneratePrimitiveLoadField(Boolean, jboolean, i, Z);
 
 obj_header *make_jstring_modified_utf8(vm_thread *thread, slice string);
 
+/// Defensive initialization of backing fields for collection classes allocated
+/// without running their Java constructor (native shims, Unsafe.allocateInstance,
+/// host stub classes extending java.util.ArrayList such as Jsoup Elements).
+/// Returns the object pointer, refreshed if a collection helper allocation moved it.
+obj_header *InitializeCollectionDefaults(vm_thread *thread, obj_header *obj);
+
 #ifdef __cplusplus
 }
 #endif

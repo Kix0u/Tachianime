@@ -841,6 +841,10 @@ static const char *host_superclass_internal(const char *desc) {
     };
     if (!desc) return NULL;
     if (strcmp(desc, "Lorg/jsoup/select/Elements;") == 0) return "java/util/ArrayList";
+    /* Real Android AnimeFilterList extends ArrayList<AnimeFilter>; keep the same
+     * host ABI so inherited java.util.ArrayList methods see elementData/size. */
+    if (strcmp(desc, "Leu/kanade/tachi" "yomi/animesource/model/AnimeFilterList;") == 0)
+        return "java/util/ArrayList";
     for (size_t i = 0; i < sizeof(filter_supers) / sizeof(filter_supers[0]); i++) {
         char buf[256];
         snprintf(buf, sizeof(buf), "L%s;", filter_supers[i]);

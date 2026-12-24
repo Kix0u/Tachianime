@@ -167,6 +167,8 @@ DECLARE_NATIVE("jdk/internal/misc", Unsafe, allocateInstance, "(Ljava/lang/Class
   DCHECK(argc == 1);
   classdesc *desc = unmirror_class(args[0].handle->obj);
   obj_header *o = AllocateObject(thread, desc, desc->instance_bytes);
+  if (o)
+    o = InitializeCollectionDefaults(thread, o);
   return (stack_value){.obj = o};
 }
 

@@ -32,10 +32,95 @@ final class DVLIteratorState: @unchecked Sendable {
 
 enum DVLCollections {
     static func listState(_ vm: DalvikVM, _ ref: UInt32) -> DVLListState {
-        if let state: DVLListState = vm.nativeObject(for: ref) { return state }
+        if let state: DVLListState = vm.nativeObject(for: ref) {
+            // Real JDK lists created by translated bytecode (or mutated directly
+            // by JDK methods) only live in the `elementData`/`size` fields.
+            if hasJvmListBacking(vm, ref) {
+                let jvmSize = Int(vm.fieldInt(ref, "size"))
+                if jvmSize != state.items.count {
+                    state.items = readJvmListBacking(vm, ref) ?? state.items
+                }
+            }
+            return state
+        }
         let state = DVLListState()
+        if let backing = readJvmListBacking(vm, ref) {
+            state.items = backing
+        }
         vm.setNativeObject(state, for: ref)
         return state
+    }
+
+    /// Reads the real `elementData`/`size` fields of an `ArrayList` (or a stub
+    /// subclass such as `org.jsoup.select.Elements`). Returns nil when the
+    /// object has no such backing fields (host proxies, immutable lists...).
+    static func hasJvmListBacking(_ vm: DalvikVM, _ ref: UInt32) -> Bool {
+        guard ref != 0 else { return false }
+        guard let probe = vm.fieldValue(ref, "elementData") else { return false }
+        return probe.kind == DVKind.object
+    }
+
+    static func readJvmListBacking(_ vm: DalvikVM, _ ref: UInt32) -> [DVValue]? {
+        guard ref != 0, hasJvmListBacking(vm, ref) else { return nil }
+        let arrayRef = vm.fieldRef(ref, "elementData")
+        guard arrayRef != 0, vm.isArray(arrayRef) else { return [] }
+        let capacity = vm.arrayLength(arrayRef)
+        let rawSize = Int(vm.fieldInt(ref, "size"))
+        let count = max(0, min(rawSize, capacity))
+        guard count > 0 else { return [] }
+        var items: [DVValue] = []
+        items.reserveCapacity(count)
+        for index in 0..<count {
+            items.append(vm.arrayValue(arrayRef, index) ?? .nullObject)
+        }
+        return items
+    }
+
+    /// Mirrors `items` into the real backing fields of an `ArrayList`-like
+    /// object (`elementData` Object[] + `size`) so inherited JDK bytecode
+    /// (`size()`, `get(i)`, `iterator()`, ...) never reads a null array.
+    /// Returns false for objects that do not have these fields.
+    @discardableResult
+    static func syncJvmListBacking(_ vm: DalvikVM, _ ref: UInt32, _ items: [DVValue]) -> Bool {
+        guard ref != 0, hasJvmListBacking(vm, ref) else { return false }
+        let boxed = items.map { DVLSupport.box(vm, $0) }
+        let array = vm.newObjectArray(boxed.count)
+        guard array != 0 else { return false }
+        for (index, item) in boxed.enumerated() {
+            vm.setArrayValue(array, index, item)
+        }
+        vm.setFieldRef(ref, "elementData", array)
+        vm.setFieldInt(ref, "size", Int32(boxed.count))
+        return vm.fieldRef(ref, "elementData") != 0
+    }
+
+    /// Guarantees the `elementData` field is a non-null Object[] on a newly
+    /// allocated `ArrayList`/`Elements` instance, even when the runtime guard
+    /// did not run.
+    @discardableResult
+    static func ensureJvmListInitialized(_ vm: DalvikVM, _ ref: UInt32) -> Bool {
+        guard ref != 0, hasJvmListBacking(vm, ref) else { return false }
+        if vm.fieldRef(ref, "elementData") != 0 { return true }
+        let empty = vm.newObjectArray(0)
+        guard empty != 0 else { return false }
+        vm.setFieldRef(ref, "elementData", empty)
+        vm.setFieldInt(ref, "size", 0)
+        return vm.fieldRef(ref, "elementData") != 0
+    }
+
+    /// Allocates a `java.util.ArrayList` whose backing `elementData` array is
+    /// always non-null and matches `items` (initialized without running the
+    /// constructor, as host shims require).
+    static func makeJvmArrayList(_ vm: DalvikVM, _ items: [DVValue] = []) -> UInt32 {
+        let ref = vm.newObject("Ljava/util/ArrayList;")
+        guard ref != 0 else { return 0 }
+        let state = DVLListState()
+        state.items = items.map { DVLSupport.box(vm, $0) }
+        vm.setNativeObject(state, for: ref)
+        if !syncJvmListBacking(vm, ref, state.items) {
+            _ = ensureJvmListInitialized(vm, ref)
+        }
+        return ref
     }
 
     static func mapState(_ vm: DalvikVM, _ ref: UInt32) -> DVLMapState {
@@ -46,11 +131,7 @@ enum DVLCollections {
     }
 
     static func newList(_ vm: DalvikVM, _ items: [DVValue] = []) -> UInt32 {
-        let ref = vm.newObject("Ljava/util/ArrayList;")
-        let state = DVLListState()
-        state.items = items.map { DVLSupport.box(vm, $0) }
-        vm.setNativeObject(state, for: ref)
-        return ref
+        makeJvmArrayList(vm, items)
     }
 
     static func isCollectionRef(_ vm: DalvikVM, _ ref: UInt32) -> Bool {
@@ -146,7 +227,16 @@ enum DVLCollections {
 
     static func elements(_ vm: DalvikVM, _ ref: UInt32) -> [DVValue] {
         guard ref != 0 else { return [] }
-        if let state: DVLListState = vm.nativeObject(for: ref) { return state.items }
+        if let state: DVLListState = vm.nativeObject(for: ref) {
+            if hasJvmListBacking(vm, ref) {
+                let jvmSize = Int(vm.fieldInt(ref, "size"))
+                if jvmSize != state.items.count {
+                    return readJvmListBacking(vm, ref) ?? state.items
+                }
+            }
+            return state.items
+        }
+        if let backing = readJvmListBacking(vm, ref) { return backing }
         if let sequence: DVLSequenceState = vm.nativeObject(for: ref) { return sequence.items }
         if let iterator: DVLIteratorState = vm.nativeObject(for: ref) {
             let start = max(0, min(iterator.index, iterator.items.count))
@@ -298,6 +388,10 @@ private func dvlListIndex(_ args: [DVValue], _ index: Int, count: Int) throws ->
 private func dvlHandleList(_ vm: DalvikVM, _ classDesc: String, _ method: String, _ signature: String, _ receiver: UInt32, _ args: [DVValue], isSet: Bool) throws -> DVValue {
     let state = DVLCollections.listState(vm, receiver)
     if isSet { state.isSet = true }
+    func syncBacking() {
+        guard !isSet, receiver != 0 else { return }
+        DVLCollections.syncJvmListBacking(vm, receiver, state.items)
+    }
     switch method {
     case "<init>":
         if let first = args.first, first.kind == DVKind.object, first.ref != 0, first.ref != receiver {
@@ -308,6 +402,7 @@ private func dvlHandleList(_ vm: DalvikVM, _ classDesc: String, _ method: String
                 state.items.append(item)
             }
         }
+        syncBacking()
         return .void
     case "add":
         if args.count >= 2 {
@@ -320,6 +415,7 @@ private func dvlHandleList(_ vm: DalvikVM, _ classDesc: String, _ method: String
                 return .void
             }
             state.items.insert(value, at: index)
+            syncBacking()
             return .void
         }
         let value = args.first ?? .nullObject
@@ -327,6 +423,7 @@ private func dvlHandleList(_ vm: DalvikVM, _ classDesc: String, _ method: String
             return .bool(false)
         }
         state.items.append(value)
+        syncBacking()
         return .bool(true)
     case "addAll":
         var index: Int?
@@ -347,6 +444,7 @@ private func dvlHandleList(_ vm: DalvikVM, _ classDesc: String, _ method: String
             insertion += 1
             changed = true
         }
+        if changed { syncBacking() }
         return .bool(changed)
     case "get":
         let index = try dvlListIndex(args, 0, count: state.items.count - 1)
@@ -355,15 +453,19 @@ private func dvlHandleList(_ vm: DalvikVM, _ classDesc: String, _ method: String
         let index = try dvlListIndex(args, 0, count: state.items.count - 1)
         let previous = state.items[index]
         state.items[index] = args.count > 1 ? args[1] : .nullObject
+        syncBacking()
         return previous
     case "remove":
         if signature.hasPrefix("(I)") || (args.count == 1 && args[0].kind == DVKind.int) {
             let index = try dvlListIndex(args, 0, count: state.items.count - 1)
-            return state.items.remove(at: index)
+            let removed = state.items.remove(at: index)
+            syncBacking()
+            return removed
         }
         let value = args.first ?? .nullObject
         if let index = state.items.firstIndex(where: { DVLSupport.valuesEqual(vm, $0, value) }) {
             state.items.remove(at: index)
+            syncBacking()
             return .bool(true)
         }
         return .bool(false)
@@ -372,12 +474,14 @@ private func dvlHandleList(_ vm: DalvikVM, _ classDesc: String, _ method: String
         let removals = DVLCollections.elements(vm, first.ref)
         let before = state.items.count
         state.items.removeAll { item in removals.contains(where: { DVLSupport.valuesEqual(vm, $0, item) }) }
+        if state.items.count != before { syncBacking() }
         return .bool(state.items.count != before)
     case "retainAll":
         guard let first = args.first, first.kind == DVKind.object, first.ref != 0 else { return .bool(false) }
         let keep = DVLCollections.elements(vm, first.ref)
         let before = state.items.count
         state.items.removeAll { item in !keep.contains(where: { DVLSupport.valuesEqual(vm, $0, item) }) }
+        if state.items.count != before { syncBacking() }
         return .bool(state.items.count != before)
     case "removeIf":
         guard let predicate = args.first?.ref, args.first?.kind == DVKind.object else { return .bool(false) }
@@ -388,6 +492,7 @@ private func dvlHandleList(_ vm: DalvikVM, _ classDesc: String, _ method: String
             if DVLSupport.truth(vm, result) { removed = true } else { kept.append(item) }
         }
         state.items = kept
+        if removed { syncBacking() }
         return .bool(removed)
     case "contains":
         let value = args.first ?? .nullObject
@@ -408,6 +513,7 @@ private func dvlHandleList(_ vm: DalvikVM, _ classDesc: String, _ method: String
         return .bool(state.items.isEmpty)
     case "clear":
         state.items.removeAll()
+        syncBacking()
         return .void
     case "toArray":
         if let first = args.first, first.kind == DVKind.object, first.ref != 0, vm.isArray(first.ref) {
@@ -435,6 +541,7 @@ private func dvlHandleList(_ vm: DalvikVM, _ classDesc: String, _ method: String
             DVLCollections.naturalSort(vm, &items)
         }
         state.items = items
+        syncBacking()
         return .void
     case "forEach":
         guard let consumer = args.first, consumer.kind == DVKind.object, consumer.ref != 0 else { return .void }
@@ -449,6 +556,7 @@ private func dvlHandleList(_ vm: DalvikVM, _ classDesc: String, _ method: String
             updated.append(try DVLInvoke.callMethod(vm, operatorRef.ref, methods: ["apply", "invoke"], args: [item]))
         }
         state.items = updated
+        syncBacking()
         return .void
     case "clone":
         return .object(isSet ? DVLCollections.newSet(vm, state.items) : DVLCollections.newList(vm, state.items))
@@ -769,11 +877,13 @@ private func dvlHandleCollectionsStatic(_ vm: DalvikVM, _ classDesc: String, _ m
             DVLCollections.naturalSort(vm, &items)
         }
         state.items = items
+        DVLCollections.syncJvmListBacking(vm, listValue.ref, state.items)
         return .void
     case "reverse":
         guard let listValue = args.first, listValue.kind == DVKind.object, listValue.ref != 0 else { return .void }
         let state = DVLCollections.listState(vm, listValue.ref)
         state.items.reverse()
+        DVLCollections.syncJvmListBacking(vm, listValue.ref, state.items)
         return .void
     case "swap":
         guard let listValue = args.first, listValue.kind == DVKind.object, listValue.ref != 0 else { return .void }
@@ -784,11 +894,13 @@ private func dvlHandleCollectionsStatic(_ vm: DalvikVM, _ classDesc: String, _ m
             throw DalvikError.runtime("Index de permutation invalide.")
         }
         state.items.swapAt(first, second)
+        DVLCollections.syncJvmListBacking(vm, listValue.ref, state.items)
         return .void
     case "shuffle":
         guard let listValue = args.first, listValue.kind == DVKind.object, listValue.ref != 0 else { return .void }
         let state = DVLCollections.listState(vm, listValue.ref)
         state.items.shuffle()
+        DVLCollections.syncJvmListBacking(vm, listValue.ref, state.items)
         return .void
     case "frequency":
         guard let listValue = args.first, listValue.kind == DVKind.object, listValue.ref != 0 else { return .int32(0) }
@@ -800,6 +912,7 @@ private func dvlHandleCollectionsStatic(_ vm: DalvikVM, _ classDesc: String, _ m
         let state = DVLCollections.listState(vm, listValue.ref)
         let value = args.count > 1 ? args[1] : .nullObject
         state.items = Array(repeating: value, count: state.items.count)
+        DVLCollections.syncJvmListBacking(vm, listValue.ref, state.items)
         return .void
     case "copy":
         guard args.count >= 2, args[0].kind == DVKind.object, args[0].ref != 0, args[1].kind == DVKind.object, args[1].ref != 0 else { return .void }
@@ -808,6 +921,7 @@ private func dvlHandleCollectionsStatic(_ vm: DalvikVM, _ classDesc: String, _ m
         if destination.items.count >= source.count {
             for (index, item) in source.enumerated() { destination.items[index] = item }
         }
+        DVLCollections.syncJvmListBacking(vm, args[1].ref, destination.items)
         return .void
     case "addAll":
         guard let target = args.first, target.kind == DVKind.object, target.ref != 0 else { return .bool(false) }
@@ -824,6 +938,7 @@ private func dvlHandleCollectionsStatic(_ vm: DalvikVM, _ classDesc: String, _ m
                 changed = true
             }
         }
+        if changed { DVLCollections.syncJvmListBacking(vm, target.ref, state.items) }
         return .bool(changed)
     case "min", "max":
         guard let listValue = args.first, listValue.kind == DVKind.object, listValue.ref != 0 else {

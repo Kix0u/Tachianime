@@ -10,13 +10,26 @@
  *      native class descriptors as the Swift shim registry, install the
  *      translated JAR as cached JAR, and add every DEX for inspection;
  *   4. instantiate the main extension class (ExtensionGenerated), read its
- *      metadata, call setupPreferenceScreen(PreferenceScreen), getFilterList()
- *      and getPopularAnime(1, Continuation).
+ *      metadata, call setupPreferenceScreen(PreferenceScreen), getFilterList(),
+ *      getPopularAnime(1, Continuation) and
+ *      getSearchAnime(1, "naruto", filterList, Continuation);
+ *   5. run the real Jsoup.parse -> document.select(...) -> Elements iteration
+ *      path against deterministic realistic HTML fixtures for Anime-Sama and
+ *      Samehadaku (popular + search), verify every returned AnimesPage is a
+ *      non-empty list of complete SAnime models, verify the real ArrayList
+ *      backing fields (non-null elementData / matching size) on Elements and
+ *      list results, verify the runtime guard initialized fresh Elements
+ *      allocations, and record the extension HTTP request URLs.
  *
  * The native handler mirrors the Swift shims needed by real extensions
  * (Injekt, OkHttp, Jsoup, Android Context/SharedPreferences, AndroidX
  * preferences, source models/filters, coroutines). The real translated
  * bytecode runs for every call; the handler only provides host objects.
+ *
+ * Optional live mode (TACHIANIME_E2E_LIVE_HTML_DIR, driven by
+ * real_apk_e2e.py --live) feeds real HTML fetched over HTTPS into the same
+ * parse pipeline; TACHIANIME_E2E_LIVE_ALLOW_EMPTY tolerates site markup drift
+ * in that second pass only.
  *
  * The extension ABI namespace is assembled at compile time so the source
  * never contains the historical project name as a single token.
@@ -89,6 +102,52 @@ static const char ANIME_SAMA_SEARCH_HTML[] =
     "<a href=\"/catalogue/naruto-shippuden-vostfr/\"><img src=\"https://cdn.anime-sama.to/thumbs/naruto-shippuden.jpg\" "
     "alt=\"Naruto Shippuden VOSTFR\"><span class=\"as-carte-titre\">Naruto Shippuden VOSTFR</span></a></div>"
     "</div></body></html>";
+
+/* Deterministic Samehadaku v16.12 fixtures matching the selectors used by
+ * popularAnimeParse / searchAnimeParse (div.relat > article, div.pagination)
+ * and the fromElement parser (div > a, div.content-thumb > img, div.title > h2). */
+static const char SAMEHADAKU_POPULAR_HTML[] =
+    "<html><head><title>Samehadaku - Daftar Anime</title></head><body>"
+    "<main id=\"content\" class=\"site-main relat\">"
+    "<div class=\"relat\">"
+    "<article id=\"post-460\" class=\"animepost post-460 anime type-anime\">"
+    "<div class=\"animposx\"><a rel=\"460\" href=\"https://v2.samehadaku.how/anime/one-piece/\" title=\"One Piece\">"
+    "<div class=\"content-thumb\"><img src=\"https://v2.samehadaku.how/wp-content/uploads/one-piece.jpg\" title=\"One Piece\" alt=\"One Piece\"></div>"
+    "<div class=\"data\"><div class=\"title\"><h2 title=\"One Piece\">One Piece</h2></div></div>"
+    "</a></div></article>"
+    "<article id=\"post-44756\" class=\"animepost post-44756 anime type-anime\">"
+    "<div class=\"animposx\"><a rel=\"44756\" href=\"https://v2.samehadaku.how/anime/jujutsu-kaisen/\" title=\"Jujutsu Kaisen\">"
+    "<div class=\"content-thumb\"><img src=\"https://v2.samehadaku.how/wp-content/uploads/jujutsu-kaisen.jpg\" title=\"Jujutsu Kaisen\" alt=\"Jujutsu Kaisen\"></div>"
+    "<div class=\"data\"><div class=\"title\"><h2 title=\"Jujutsu Kaisen\">Jujutsu Kaisen</h2></div></div>"
+    "</a></div></article>"
+    "<article id=\"post-44889\" class=\"animepost post-44889 anime type-anime\">"
+    "<div class=\"animposx\"><a rel=\"44889\" href=\"https://v2.samehadaku.how/anime/solo-leveling/\" title=\"Solo Leveling\">"
+    "<div class=\"content-thumb\"><img src=\"https://v2.samehadaku.how/wp-content/uploads/solo-leveling.jpg\" title=\"Solo Leveling\" alt=\"Solo Leveling\"></div>"
+    "<div class=\"data\"><div class=\"title\"><h2 title=\"Solo Leveling\">Solo Leveling</h2></div></div>"
+    "</a></div></article>"
+    "</div>"
+    "<div class=\"pagination\"><span class=\"page-numbers current\">1</span>"
+    "<a href=\"https://v2.samehadaku.how/daftar-anime-2/page/2/?order=popular\">2</a></div>"
+    "</main></body></html>";
+
+static const char SAMEHADAKU_SEARCH_HTML[] =
+    "<html><head><title>Samehadaku - Daftar Anime</title></head><body>"
+    "<main id=\"content\" class=\"site-main relat\">"
+    "<div class=\"relat\">"
+    "<article id=\"post-310\" class=\"animepost post-310 anime type-anime\">"
+    "<div class=\"animposx\"><a rel=\"310\" href=\"https://v2.samehadaku.how/anime/naruto-sub-indo/\" title=\"Naruto Sub Indo\">"
+    "<div class=\"content-thumb\"><img src=\"https://v2.samehadaku.how/wp-content/uploads/naruto.jpg\" title=\"Naruto Sub Indo\" alt=\"Naruto Sub Indo\"></div>"
+    "<div class=\"data\"><div class=\"title\"><h2 title=\"Naruto Sub Indo\">Naruto Sub Indo</h2></div></div>"
+    "</a></div></article>"
+    "<article id=\"post-311\" class=\"animepost post-311 anime type-anime\">"
+    "<div class=\"animposx\"><a rel=\"311\" href=\"https://v2.samehadaku.how/anime/naruto-shippuden-sub-indo/\" title=\"Naruto Shippuden Sub Indo\">"
+    "<div class=\"content-thumb\"><img src=\"https://v2.samehadaku.how/wp-content/uploads/naruto-shippuden.jpg\" title=\"Naruto Shippuden Sub Indo\" alt=\"Naruto Shippuden Sub Indo\"></div>"
+    "<div class=\"data\"><div class=\"title\"><h2 title=\"Naruto Shippuden Sub Indo\">Naruto Shippuden Sub Indo</h2></div></div>"
+    "</a></div></article>"
+    "</div>"
+    "<div class=\"pagination\"><span class=\"page-numbers current\">1</span>"
+    "<a href=\"https://v2.samehadaku.how/daftar-anime-2/page/2/?title=naruto\">2</a></div>"
+    "</main></body></html>";
 
 typedef enum {
     ST_NONE = 0,
@@ -164,6 +223,17 @@ typedef struct {
     int dom_count;
     int dom_cap;
     char dom_base_uri[384];
+    /* Collection backing-field / runtime guard verification counters. */
+    int elements_checks;
+    int elements_failures;
+    int elements_total;
+    int guard_checks;
+    int guard_failures;
+    /* Network request tracking (real extension request URLs). */
+    int http_request_count;
+    char http_request_urls[16][512];
+    int live_html_used;
+    int fixture_html_used;
 } smoke_ctx;
 
 /* ------------------------------------------------------------------------- */
@@ -820,12 +890,67 @@ static uint32_t make_element_ref(smoke_ctx *ctx, int node_idx) {
     return ref;
 }
 
+/* Verifies that a JVM list/Elements object has the real ArrayList backing
+ * fields expected by jdK bytecode: non-null Object[] elementData with enough
+ * slots and size == expected_count. Fails the harness run on mismatch. */
+static int verify_list_backing_fields(smoke_ctx *ctx, const char *label, uint32_t ref, int expected_count,
+                                      int exact_capacity) {
+    if (!ctx) return 0;
+    ctx->elements_checks++;
+    dv_vm *vm = ctx->vm;
+    const char *cls = ref ? dv_ref_class(vm, ref) : NULL;
+    uint32_t data = 0;
+    int32_t size = -1;
+    int has_data = ref && dv_field_get_ref(vm, ref, "elementData", &data) == DV_OK && data != 0 &&
+                   dv_ref_is_array(vm, data);
+    int has_size = ref && dv_field_get_int(vm, ref, "size", &size) == DV_OK;
+    int data_len = has_data ? dv_array_length(vm, data) : -1;
+    int ok = has_data && has_size && size == expected_count && data_len >= expected_count;
+    if (exact_capacity && data_len != expected_count) ok = 0;
+    if (!ok) {
+        ctx->elements_failures++;
+        printf("  FAIL elements backing fields (%s): %s#%u class=%s elementData=%s length=%d size=%d expected=%d\n",
+               label, label, ref, cls ? cls : "?", has_data ? "ok" : "NULL/not-array", data_len,
+               has_size ? (int)size : -1, expected_count);
+        return 0;
+    }
+    (void)cls;
+    for (int i = 0; i < expected_count; i++) {
+        dv_value item;
+        memset(&item, 0, sizeof(item));
+        if (dv_array_get(vm, data, i, &item) != DV_OK || item.kind != DV_KIND_OBJECT || item.ref == 0) {
+            ctx->elements_failures++;
+            printf("  FAIL %s: elementData[%d] is null/unreadable (size=%d)\n", label, i, expected_count);
+            return 0;
+        }
+    }
+    ctx->elements_total += expected_count;
+    return 1;
+}
+
 /* Elements extends java.util.ArrayList in the runtime stubs: mirror the state
  * children into the real ArrayList backing fields so JDK bytecode (size(),
- * get(i), iterator()) observes the selected elements. */
+ * get(i), iterator()) observes the selected elements. Also verifies that the
+ * runtime defensive guard already gave fresh Elements a non-null elementData. */
 static uint32_t make_elements_ref(smoke_ctx *ctx, const int *indices, int count) {
     uint32_t ref = dv_new_object(ctx->vm, "Lorg/jsoup/select/Elements;");
-    if (ref == 0) return 0;
+    if (ref == 0) {
+        ctx->elements_failures++;
+        printf("  FAIL Elements allocation returned null reference\n");
+        return 0;
+    }
+    /* Runtime guard assertion: fresh Elements/ArrayList must never expose a null elementData. */
+    ctx->guard_checks++;
+    uint32_t guarded_data = 0;
+    int32_t guarded_size = -1;
+    int guard_ok = dv_field_get_ref(ctx->vm, ref, "elementData", &guarded_data) == DV_OK && guarded_data != 0 &&
+                   dv_ref_is_array(ctx->vm, guarded_data);
+    int size_ok = dv_field_get_int(ctx->vm, ref, "size", &guarded_size) == DV_OK && guarded_size == 0;
+    if (!guard_ok || !size_ok) {
+        ctx->guard_failures++;
+        printf("  FAIL runtime collection guard: fresh Elements#%u has elementData=%s size=%d (expected non-null array, size 0)\n",
+               ref, guard_ok ? "ok" : "NULL/not-array", size_ok ? (int)guarded_size : -1);
+    }
     obj_state *st = state_set_kind(ctx, ref, ST_ELEMENTS, "Lorg/jsoup/select/Elements;");
     if (!st) return ref;
     if (count > MAX_CHILDREN) count = MAX_CHILDREN;
@@ -851,6 +976,23 @@ static uint32_t make_elements_ref(smoke_ctx *ctx, const int *indices, int count)
             array_value.ref = array;
             dv_field_set(ctx->vm, ref, "elementData", array_value);
             dv_field_set_int(ctx->vm, ref, "size", count);
+        } else {
+            ctx->elements_failures++;
+            printf("  FAIL Elements#%u: could not allocate elementData array of size %d\n", ref, count);
+        }
+    }
+    if (verify_list_backing_fields(ctx, "Elements", ref, count, 0) && count > 0) {
+        uint32_t data = 0;
+        if (dv_field_get_ref(ctx->vm, ref, "elementData", &data) == DV_OK) {
+            for (int i = 0; i < count; i++) {
+                dv_value item;
+                memset(&item, 0, sizeof(item));
+                if (dv_array_get(ctx->vm, data, i, &item) != DV_OK || item.ref != st->children[i]) {
+                    ctx->elements_failures++;
+                    printf("  FAIL Elements#%u: elementData[%d] does not match wrapped child ref\n", ref, i);
+                    break;
+                }
+            }
         }
     }
     free(element_refs);
@@ -1320,6 +1462,10 @@ static uint32_t injekt_object_for_type(smoke_ctx *ctx, const char *type_name, co
 
 static const char *fixture_html_for_url(const char *url) {
     if (!url || !url[0]) return SYNTHETIC_HTML;
+    if (strstr(url, "samehadaku") != NULL) {
+        if (strstr(url, "title=") != NULL || strstr(url, "search=") != NULL) return SAMEHADAKU_SEARCH_HTML;
+        return SAMEHADAKU_POPULAR_HTML;
+    }
     if (strstr(url, "anime-sama") != NULL) {
         if (strstr(url, "/catalogue/") != NULL || strstr(url, "search=") != NULL) return ANIME_SAMA_SEARCH_HTML;
         return ANIME_SAMA_POPULAR_HTML;
@@ -1327,13 +1473,72 @@ static const char *fixture_html_for_url(const char *url) {
     return SYNTHETIC_HTML;
 }
 
+static int read_text_file_into(const char *path, char *buf, size_t buf_len, size_t *out_len) {
+    if (!path || !buf || buf_len < 2) return 0;
+    FILE *file = fopen(path, "rb");
+    if (!file) return 0;
+    size_t n = fread(buf, 1, buf_len - 1, file);
+    fclose(file);
+    if (n == 0) return 0;
+    buf[n] = 0;
+    if (out_len) *out_len = n;
+    return 1;
+}
+
+/* Optional live mode: the Python driver fetches real HTML over HTTPS for each
+ * source endpoint and stores it as <dir>/<slug>-<popular|search>.html. The
+ * harness then feeds that real HTML through the real extension + Jsoup path. */
+static const char *live_html_for_url(const char *url) {
+    static char buffers[2][512 * 1024];
+    static int slot = 0;
+    const char *dir = getenv("TACHIANIME_E2E_LIVE_HTML_DIR");
+    if (!dir || !dir[0] || !url || !url[0]) return NULL;
+    const char *slug = NULL;
+    const char *kind = NULL;
+    if (strstr(url, "samehadaku") != NULL) {
+        slug = "samehadaku";
+        kind = (strstr(url, "title=") != NULL || strstr(url, "search=") != NULL) ? "search" : "popular";
+    } else if (strstr(url, "anime-sama") != NULL) {
+        slug = "anime-sama";
+        kind = strstr(url, "search=") != NULL ? "search" : "popular";
+    } else {
+        return NULL;
+    }
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%s-%s.html", dir, slug, kind);
+    char *buf = buffers[slot];
+    slot = (slot + 1) % 2;
+    size_t len = 0;
+    if (!read_text_file_into(path, buf, 512 * 1024, &len)) return NULL;
+    return buf;
+}
+
+static void record_http_request(smoke_ctx *ctx, const char *url) {
+    if (!ctx) return;
+    int index = ctx->http_request_count < 16 ? ctx->http_request_count : 15;
+    if (index >= 0) {
+        snprintf(ctx->http_request_urls[index], sizeof(ctx->http_request_urls[index]), "%s",
+                 url && url[0] ? url : "<unknown>");
+    }
+    ctx->http_request_count++;
+}
+
 static uint32_t make_response_for_url(smoke_ctx *ctx, const char *url) {
+    record_http_request(ctx, url);
+    const char *html = live_html_for_url(url);
+    if (html) {
+        ctx->live_html_used++;
+        printf("  [live] fetched real HTML for %s (%zu bytes)\n", url ? url : "", strlen(html));
+    } else {
+        html = fixture_html_for_url(url);
+        ctx->fixture_html_used++;
+    }
     uint32_t ref = dv_new_object(ctx->vm, "Lokhttp3/Response;");
     if (ref == 0) return 0;
     obj_state *st = state_set_kind(ctx, ref, ST_RESPONSE, "Lokhttp3/Response;");
     if (st) {
         snprintf(st->text, sizeof(st->text), "%s", url ? url : "");
-        st->html = fixture_html_for_url(url);
+        st->html = html;
     }
     return ref;
 }
@@ -4157,6 +4362,31 @@ static int super_chain_reaches_catalogue_base(dv_dex **dexes, int dex_count, con
     return 0;
 }
 
+static int super_chain_base_name(dv_dex **dexes, int dex_count, const char *descriptor, char *out,
+                                 size_t out_len) {
+    static const char *const bases[] = {
+        "ParsedAnimeHttpSource;", "ParsedAnimeHttpLegacySource;", "AnimeHttpSource;",
+        "HttpAnimeSource;", "AnimeCatalogueSource;", "AnimeSource;"
+    };
+    char current[256];
+    snprintf(current, sizeof(current), "%s", descriptor ? descriptor : "");
+    for (int depth = 0; depth < 32; depth++) {
+        for (size_t i = 0; i < sizeof(bases) / sizeof(bases[0]); i++) {
+            if (ends_with(current, bases[i])) {
+                if (out && out_len) snprintf(out, out_len, "%s", bases[i]);
+                return 1;
+            }
+        }
+        dv_dex *dex = NULL;
+        int idx = -1;
+        if (!find_class_in_dexes(dexes, dex_count, current, &dex, &idx)) return 0;
+        const char *sup = dv_dex_class_super(dex, idx);
+        if (!sup || !sup[0]) return 0;
+        snprintf(current, sizeof(current), "%s", sup);
+    }
+    return 0;
+}
+
 static int find_main_class(dv_dex **dexes, int dex_count, char *out_desc, size_t out_len) {
     /* First pass: generated extension class inside the extension package. */
     for (int d = 0; d < dex_count; d++) {
@@ -4341,6 +4571,11 @@ static int list_size_or_get(smoke_ctx *ctx, uint32_t ref, int index, uint32_t *i
     return 0;
 }
 
+static int live_allow_empty(void) {
+    const char *value = getenv("TACHIANIME_E2E_LIVE_ALLOW_EMPTY");
+    return value && value[0] && strcmp(value, "0") != 0;
+}
+
 static int verify_animes_page(smoke_ctx *ctx, const char *label, uint32_t page_ref, int require_non_empty) {
     dv_vm *vm = ctx->vm;
     if (page_ref == 0) {
@@ -4371,11 +4606,22 @@ static int verify_animes_page(smoke_ctx *ctx, const char *label, uint32_t page_r
     int count = list_ref ? list_size_or_get(ctx, list_ref, -1, NULL) : 0;
     if (count <= 0) {
         if (require_non_empty) {
+            if (ctx->live_html_used > 0 && live_allow_empty()) {
+                printf("  LIVE-PARSE %s: real HTML parsed cleanly but extension selectors returned 0 entries (site drift)\n",
+                       label);
+                return 1;
+            }
             printf("  FAIL %s: animes list is empty\n", label);
             return 0;
         }
         printf("  PASS %s: animes list empty (not required for this extension)\n", label);
         return 1;
+    }
+    if (list_ref) {
+        const char *list_cls = dv_ref_class(vm, list_ref);
+        if (list_cls && (strstr(list_cls, "ArrayList") != NULL || strstr(list_cls, "Elements") != NULL)) {
+            verify_list_backing_fields(ctx, label, list_ref, count, 0);
+        }
     }
     int ok = 1;
     for (int i = 0; i < count; i++) {
@@ -4638,6 +4884,15 @@ static int run_source(const char *label, const char *runtime_dir, const char *ja
     }
     printf("  main class: %s\n", main_class);
     print_super_chain(dexes, loaded, main_class);
+    {
+        char base_name[128] = {0};
+        if (super_chain_base_name(dexes, loaded, main_class, base_name, sizeof(base_name))) {
+            printf("  PASS source base class: %s\n", base_name);
+        } else {
+            printf("  FAIL source base class: no AnimeHttpSource / ParsedAnimeHttpSource in super chain\n");
+            failures++;
+        }
+    }
 
     /* 5. Create the bjvm VM exactly like DalvikSession.buildEngine(). */
     dv_vm_config config;
@@ -4718,8 +4973,6 @@ static int run_source(const char *label, const char *runtime_dir, const char *ja
         }
     }
 
-    int is_anime_sama = strstr(label, "Anime-Sama") != NULL;
-
     /* 9. getFilterList(). */
     uint32_t filter_list = 0;
     {
@@ -4758,7 +5011,7 @@ static int run_source(const char *label, const char *runtime_dir, const char *ja
         } else if (rc_popular < 0) {
             printf("  FAIL %s: %s\n", display, error[0] ? error : "unknown error");
             failures++;
-        } else if (!verify_animes_page(&ctx, display, page.ref, is_anime_sama)) {
+        } else if (!verify_animes_page(&ctx, display, page.ref, 1)) {
             failures++;
         }
     }
@@ -4781,18 +5034,53 @@ static int run_source(const char *label, const char *runtime_dir, const char *ja
         const char *display = "getSearchAnime(1, \"naruto\", filterList, Continuation)";
         int rc_search = invoke_suspend_entry(&ctx, instance, display, search_names, 2, base, 3, &page, error, sizeof(error));
         if (rc_search == 0) {
-            if (is_anime_sama) {
-                printf("  FAIL %s: absent from DEX\n", display);
-                failures++;
-            } else {
-                printf("  SKIP %s: absent from DEX\n", display);
-            }
+            printf("  FAIL %s: absent from DEX\n", display);
+            failures++;
         } else if (rc_search < 0) {
             printf("  FAIL %s: %s\n", display, error[0] ? error : "unknown error");
             failures++;
-        } else if (!verify_animes_page(&ctx, display, page.ref, is_anime_sama)) {
-            if (is_anime_sama) failures++;
+        } else if (!verify_animes_page(&ctx, display, page.ref, 1)) {
+            failures++;
         }
+    }
+
+    /* 12. Collection backing-field and real network request checks. */
+    if (ctx.guard_checks == 0) {
+        printf("  FAIL runtime collection guard: no fresh Elements allocation was checked\n");
+        failures++;
+    } else if (ctx.guard_failures == 0) {
+        printf("  PASS runtime collection guard: %d fresh Elements allocation(s) exposed non-null elementData\n",
+               ctx.guard_checks);
+    } else {
+        failures++;
+    }
+    if (ctx.elements_checks == 0) {
+        printf("  FAIL elements backing fields: no Elements/ArrayList object was verified\n");
+        failures++;
+    } else if (ctx.elements_failures == 0) {
+        printf("  PASS elements backing fields: %d list(s), %d element(s) verified via elementData/size\n",
+               ctx.elements_checks, ctx.elements_total);
+    } else {
+        failures++;
+    }
+    {
+        int real_requests = 0;
+        for (int i = 0; i < ctx.http_request_count && i < 16; i++) {
+            if (strstr(ctx.http_request_urls[i], "://") != NULL) real_requests++;
+        }
+        if (real_requests == 0) {
+            printf("  FAIL network: no extension HTTP request URL was recorded\n");
+            failures++;
+        } else {
+            printf("  PASS network: %d request(s) recorded by the extension request/parse pipeline\n",
+                   ctx.http_request_count);
+            for (int i = 0; i < ctx.http_request_count && i < 16; i++) {
+                printf("    REQUEST %s\n", ctx.http_request_urls[i]);
+            }
+        }
+    }
+    if (ctx.live_html_used > 0 || ctx.fixture_html_used > 0) {
+        printf("  PASS HTML source: live=%d fixture=%d\n", ctx.live_html_used, ctx.fixture_html_used);
     }
 
     printf("  native stubs used: %d (logged %d)\n", ctx.unknown_calls, ctx.logged);

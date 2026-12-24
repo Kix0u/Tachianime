@@ -4,6 +4,8 @@
 
 #include <arrays.h>
 #include <bjvm.h>
+#include <linkage.h>
+#include <util.h>
 
 // https://github.com/openjdk/jdk11u-dev/blob/be6956b15653f0d870efae89fc1b5df657cca45f/src/java.base/share/classes/java/lang/StringLatin1.java#L52
 static bool do_latin1(const u16 *chars, size_t len) {
@@ -232,3 +234,134 @@ u64 ObjNextHashCode() {
 }
 
 obj_header *MakeJavaString(vm_thread *thread, slice slice) { return make_jstring_modified_utf8(thread, slice); }
+
+// ---------------------------------------------------------------------------
+// Defensive collection defaults
+// ---------------------------------------------------------------------------
+
+static cp_field *collection_instance_field(classdesc *cd, const char *name, const char *descriptor) {
+  cp_field *field = field_lookup(cd, str_to_utf8(name), str_to_utf8(descriptor));
+  if (!field || (field->access_flags & ACCESS_STATIC))
+    return nullptr;
+  return field;
+}
+
+// java.util.ArrayList and every subclass (e.g. the generated host stub
+// org/jsoup/select/Elements or AnimeFilterList): elementData must never be null.
+static obj_header *initialize_arraylist_defaults(vm_thread *thread, obj_header *obj) {
+  cp_field *element_data = collection_instance_field(obj->descriptor, "elementData", "[Ljava/lang/Object;");
+  if (!element_data || get_field(obj, element_data).obj != nullptr)
+    return obj;
+
+  handle *keep = make_handle(thread, obj);
+  obj_header *empty = CreateObjectArray1D(thread, cached_classes(thread->vm)->object, 0);
+  obj = keep->obj;
+  if (empty) {
+    set_field(obj, element_data, (stack_value){.obj = empty});
+    cp_field *size = collection_instance_field(obj->descriptor, "size", "I");
+    if (size)
+      set_field(obj, size, (stack_value){.i = 0});
+    cp_field *mod_count = collection_instance_field(obj->descriptor, "modCount", "I");
+    if (mod_count)
+      set_field(obj, mod_count, (stack_value){.i = 0});
+  }
+  drop_handle(thread, keep);
+  return obj;
+}
+
+// java.util.ArrayDeque: elements must point at a power-of-two sized Object[] so
+// inherited JDK methods (add/offer/poll/iterator) do not dereference null.
+static obj_header *initialize_arraydeque_defaults(vm_thread *thread, obj_header *obj) {
+  cp_field *elements = collection_instance_field(obj->descriptor, "elements", "[Ljava/lang/Object;");
+  if (!elements || get_field(obj, elements).obj != nullptr)
+    return obj;
+
+  handle *keep = make_handle(thread, obj);
+  obj_header *array = CreateObjectArray1D(thread, cached_classes(thread->vm)->object, 16);
+  obj = keep->obj;
+  if (array) {
+    set_field(obj, elements, (stack_value){.obj = array});
+    cp_field *head = collection_instance_field(obj->descriptor, "head", "I");
+    if (head)
+      set_field(obj, head, (stack_value){.i = 0});
+    cp_field *tail = collection_instance_field(obj->descriptor, "tail", "I");
+    if (tail)
+      set_field(obj, tail, (stack_value){.i = 0});
+  }
+  drop_handle(thread, keep);
+  return obj;
+}
+
+// java.util.HashMap and java.util.LinkedHashMap: table is lazily allocated by
+// the JDK methods, but loadFactor must not stay 0.0f when the constructor was
+// skipped.
+static obj_header *initialize_hashmap_defaults(vm_thread *thread, obj_header *obj) {
+  (void)thread;
+  cp_field *load_factor = collection_instance_field(obj->descriptor, "loadFactor", "F");
+  if (load_factor && get_field(obj, load_factor).f == 0.0f) {
+    set_field(obj, load_factor, (stack_value){.f = 0.75f});
+  }
+  return obj;
+}
+
+// java.util.HashSet / java.util.LinkedHashSet: map must not be null when the
+// constructor was skipped. The backing map is allocated here (without running
+// its constructor) and receives the HashMap defaults from the guard above.
+static obj_header *initialize_hashset_defaults(vm_thread *thread, obj_header *obj) {
+  cp_field *map_field = collection_instance_field(obj->descriptor, "map", "Ljava/util/HashMap;");
+  if (!map_field || get_field(obj, map_field).obj != nullptr)
+    return obj;
+
+  bool linked = false;
+  for (classdesc *cur = obj->descriptor; cur && cur->kind == CD_KIND_ORDINARY;
+       cur = cur->super_class ? cur->super_class->classdesc : nullptr) {
+    if (utf8_equals(cur->name, "java/util/LinkedHashSet")) {
+      linked = true;
+      break;
+    }
+    if (utf8_equals(cur->name, "java/lang/Object"))
+      break;
+  }
+  const char *map_name = linked ? "java/util/LinkedHashMap" : "java/util/HashMap";
+  classdesc *map_cd = bootstrap_lookup_class_impl(thread, str_to_utf8(map_name), false);
+  if (!map_cd || map_cd->kind != CD_KIND_ORDINARY)
+    return obj;
+  if (map_cd->state < CD_STATE_LINKED && link_class(thread, map_cd) != 0)
+    return obj;
+  if (map_cd->state < CD_STATE_LINKED)
+    return obj;
+
+  handle *keep = make_handle(thread, obj);
+  obj_header *map_obj = new_object(thread, map_cd);
+  obj = keep->obj;
+  if (map_obj)
+    set_field(obj, map_field, (stack_value){.obj = map_obj});
+  drop_handle(thread, keep);
+  return obj;
+}
+
+obj_header *InitializeCollectionDefaults(vm_thread *thread, obj_header *obj) {
+  if (!thread || !obj || !obj->descriptor)
+    return obj;
+  vm *vm = thread->vm;
+  if (!vm || !vm->_cached_classdescs)
+    return obj;
+  classdesc *cd = obj->descriptor;
+  if (cd->kind != CD_KIND_ORDINARY || cd->state < CD_STATE_LINKED)
+    return obj;
+
+  for (classdesc *cur = cd; cur && cur->kind == CD_KIND_ORDINARY;
+       cur = cur->super_class ? cur->super_class->classdesc : nullptr) {
+    if (utf8_equals(cur->name, "java/util/ArrayList"))
+      return initialize_arraylist_defaults(thread, obj);
+    if (utf8_equals(cur->name, "java/util/ArrayDeque"))
+      return initialize_arraydeque_defaults(thread, obj);
+    if (utf8_equals(cur->name, "java/util/HashMap"))
+      return initialize_hashmap_defaults(thread, obj);
+    if (utf8_equals(cur->name, "java/util/HashSet"))
+      return initialize_hashset_defaults(thread, obj);
+    if (utf8_equals(cur->name, "java/lang/Object"))
+      break;
+  }
+  return obj;
+}

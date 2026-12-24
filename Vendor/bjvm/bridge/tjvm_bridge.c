@@ -598,6 +598,34 @@ tjvm_vm *tjvm_vm_create(const char *classpath, const char *runtime_classpath, si
         return NULL;
     }
     bvm->thread = thread;
+
+    /* java.util.ArrayList.<clinit> creates EMPTY_ELEMENTDATA and
+     * DEFAULTCAPACITY_EMPTY_ELEMENTDATA (Object[0]). Run it before any native
+     * shim can allocate an ArrayList/subclass without invoking its constructor,
+     * so those static arrays are never observed as null. */
+    pthread_mutex_lock(&bvm->lock);
+    int init_status = TJVM_OK;
+    char init_err[256] = {0};
+    classdesc *array_list = tjvm_lookup_initialized(bvm, "java/util/ArrayList", &init_status, init_err,
+                                                    sizeof(init_err));
+    if (array_list && bvm->thread->current_exception)
+        tjvm_take_exception(bvm, init_err, sizeof(init_err));
+    pthread_mutex_unlock(&bvm->lock);
+    if (!array_list) {
+        tjvm_set_err(err, err_len, "initialisation de java/util/ArrayList impossible : %s",
+                     init_err[0] ? init_err : "erreur");
+        tjvm_registry_remove(bvm);
+        rr_scheduler_uninit(scheduler);
+        free(scheduler);
+        free_thread(thread);
+        bvm->thread = NULL;
+        bvm->scheduler = NULL;
+        bvm->jvm = NULL;
+        free_vm(jvm);
+        pthread_mutex_destroy(&bvm->lock);
+        free(bvm);
+        return NULL;
+    }
     return bvm;
 }
 

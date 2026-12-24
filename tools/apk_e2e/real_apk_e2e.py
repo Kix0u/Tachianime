@@ -16,11 +16,22 @@ Steps:
      ``getFilterList()``, ``getPopularAnime(1, Continuation)`` and
      ``getSearchAnime(1, "naruto", filterList, Continuation)`` through the
      TachianimeContinuation bridge (direct result or COROUTINE_SUSPENDED);
-     for Anime-Sama v16.39 the returned AnimesPage must contain a non-empty
-     list of SAnime with non-empty title, url and thumbnail_url values;
-  4. verify with ``zipfile`` that the translated JAR contains every class
+     realistic deterministic HTML fixtures (Anime-Sama and Samehadaku, popular
+     and search pages) drive the real Jsoup.parse -> document.select(...) ->
+     Elements iteration path; every returned AnimesPage must contain a
+     non-empty list of SAnime with non-empty title, url and thumbnail_url;
+  4. verify the ArrayList/Jsoup Elements backing fields (non-null Object[]
+     elementData and matching size) and that the runtime guard initializes
+     fresh Elements/ArrayList instances; record the extension HTTP request
+     URLs; require the AnimeHttpSource / ParsedAnimeHttpSource base class;
+  5. verify with ``zipfile`` that the translated JAR contains every class
      declared by every DEX image, including the main extension class and its
      DEX-declared superclass chain.
+
+With ``--live`` (or ``TACHIANIME_E2E_LIVE=1``) the driver also fetches the
+real public HTML pages over HTTPS (short timeout, fixture fallback) and runs
+the extension + Jsoup pipeline against that real HTML in a second pass; the
+default CI run stays deterministic with fixtures.
 
 Exit code 0 only when every extension passes every required step.
 """
@@ -29,11 +40,13 @@ import argparse
 import glob
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import urllib.request
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -73,9 +86,79 @@ def run(command, cwd=ROOT, capture=True, env=None):
         cwd=cwd,
         stdout=subprocess.PIPE if capture else None,
         stderr=subprocess.PIPE if capture else None,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         env=env,
     )
+
+
+LIVE_HTML_TARGETS = {
+    "fr-source-a": {
+        "name": "anime-sama",
+        "popular": "https://anime-sama.to/catalogue/",
+        "search": "https://anime-sama.to/catalogue/?search=naruto&page=1",
+    },
+    "id-source-b": {
+        "name": "samehadaku",
+        "popular": "https://v2.samehadaku.how/daftar-anime-2/page/1/?order=popular",
+        "search": "https://v2.samehadaku.how/daftar-anime-2/?title=naruto&type=&status=&order=title",
+    },
+}
+LIVE_UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+
+
+def fetch_live_html(work_dir, label_log=log):
+    """Fetches real HTML pages over HTTPS for the live second pass."""
+    live_dir = os.path.join(work_dir, "live")
+    os.makedirs(live_dir, exist_ok=True)
+    fetched = {}
+    for slug, entry in LIVE_HTML_TARGETS.items():
+        for kind in ("popular", "search"):
+            url = entry[kind]
+            path = os.path.join(live_dir, "%s-%s.html" % (entry["name"], kind))
+            try:
+                request = urllib.request.Request(url, headers={"User-Agent": LIVE_UA})
+                with urllib.request.urlopen(request, timeout=20) as response:
+                    raw = response.read()
+                if not raw:
+                    raise RuntimeError("empty response")
+                with open(path, "wb") as handle:
+                    handle.write(raw)
+                fetched[(slug, kind)] = (url, len(raw), path)
+                label_log("live HTML fetched: %s (%d bytes) -> %s" % (url, len(raw), os.path.basename(path)))
+            except Exception as exc:  # noqa: BLE001 - live network is optional / best effort
+                label_log("live HTML unavailable for %s (%s); fixture fallback will be used" % (url, exc))
+    return live_dir, fetched
+
+
+def verify_harness_output(label, stdout_text):
+    """Checks the mandatory PASS markers printed by the C harness."""
+    problems = []
+    required_markers = [
+        "PASS source base class:",
+        "PASS runtime collection guard:",
+        "PASS elements backing fields:",
+        "PASS network:",
+        "PASS getPopularAnime(1, Continuation):",
+        "PASS getSearchAnime(1, \"naruto\", filterList, Continuation):",
+    ]
+    for marker in required_markers:
+        if marker not in stdout_text:
+            problems.append("missing harness marker: %s" % marker)
+    popular = re.search(r"PASS getPopularAnime\(1, Continuation\): (\d+) SAnime\(s\) returned", stdout_text)
+    search = re.search(r"PASS getSearchAnime\(1, \"naruto\", filterList, Continuation\): (\d+) SAnime\(s\) returned", stdout_text)
+    if not popular or int(popular.group(1)) <= 0:
+        problems.append("getPopularAnime(1) returned no SAnime")
+    if not search or int(search.group(1)) <= 0:
+        problems.append("getSearchAnime(1, naruto) returned no SAnime")
+    if "PASS elements backing fields:" in stdout_text:
+        backing = re.search(r"PASS elements backing fields: (\d+) list\(s\), (\d+) element\(s\)", stdout_text)
+        if not backing or int(backing.group(1)) <= 0 or int(backing.group(2)) <= 0:
+            problems.append("elements backing-field verification count is zero")
+    if problems:
+        for problem in problems:
+            log("%s: FAIL (%s)" % (label, problem))
+    return not problems
 
 
 def bjvm_link_inputs(log_fn):
@@ -310,7 +393,10 @@ def main(argv=None):
     parser.add_argument("--offline", action="store_true", help="reuse cached APK archives only")
     parser.add_argument("--verbose", action="store_true", help="always print harness stderr and compiler warnings")
     parser.add_argument("--skip-fetch", action="store_true", help="reuse <work-dir>/manifest.json and extracted DEX")
+    parser.add_argument("--live", action="store_true",
+                        help="also fetch real public HTML over HTTPS and run the parse pipeline on it (env TACHIANIME_E2E_LIVE=1)")
     args = parser.parse_args(argv)
+    live_enabled = args.live or str(os.environ.get("TACHIANIME_E2E_LIVE", "")).lower() in ("1", "true", "yes")
 
     work_dir = os.path.abspath(args.work_dir)
     os.makedirs(work_dir, exist_ok=True)
@@ -372,6 +458,12 @@ def main(argv=None):
     if args.verbose and (proc.stderr or "").strip():
         print(proc.stderr, file=sys.stderr)
 
+    live_dir = None
+    live_fetched = {}
+    if live_enabled:
+        log("live network mode enabled: fetching real HTML pages for both sources")
+        live_dir, live_fetched = fetch_live_html(work_dir)
+
     jar_dir = os.path.join(work_dir, "jars")
     os.makedirs(jar_dir, exist_ok=True)
     synthetic_second_dex = make_synthetic_second_dex(work_dir)
@@ -420,6 +512,9 @@ def main(argv=None):
             log("%s: FAIL (harness exit %d)" % (label, proc.returncode))
             failures.append(label)
             continue
+        if not verify_harness_output(label, proc.stdout or ""):
+            failures.append(label)
+            continue
         jar_failures, _main_class, _declared_count = verify_translated_jar(jar_path, harness_dex_files, label)
         if jar_failures:
             for message in jar_failures:
@@ -427,8 +522,44 @@ def main(argv=None):
             failures.append(label)
             continue
         log("%s: PASS (multi-DEX translation, ExtensionGenerated, setupPreferenceScreen, getFilterList, "
-            "getPopularAnime(1) + TachianimeContinuation, getSearchAnime(1, naruto))"
+            "getPopularAnime(1) + TachianimeContinuation, getSearchAnime(1, naruto), "
+            "Elements/ArrayList backing fields, network requests)"
             % label)
+
+        source_live = [(kind, info) for (live_slug, kind), info in live_fetched.items() if live_slug == slug]
+        if live_enabled and live_dir and source_live:
+            live_jar_path = os.path.join(jar_dir, "%s.live.jar" % slug)
+            if os.path.exists(live_jar_path):
+                os.remove(live_jar_path)
+            live_env = run_env.copy()
+            live_env["TACHIANIME_E2E_LIVE_HTML_DIR"] = live_dir
+            live_env["TACHIANIME_E2E_LIVE_ALLOW_EMPTY"] = "1"
+            live_proc = run([binary, label + " [live]", runtime_dir, live_jar_path] + harness_dex_files,
+                            capture=True, env=live_env)
+            live_out = live_proc.stdout or ""
+            for line in live_out.splitlines():
+                print("  [live-run] " + line, flush=True)
+            if live_proc.returncode != 0:
+                error_lines = (live_proc.stderr or "").splitlines()
+                for line in error_lines[:15] + error_lines[-12:]:
+                    print("  [live-run] " + line, file=sys.stderr)
+                log("%s: FAIL live real-HTML pass (harness exit %d)" % (label, live_proc.returncode))
+                failures.append(label + " [live]")
+                continue
+            if "[live] fetched real HTML" not in live_out:
+                log("%s: FAIL live pass did not consume any fetched real HTML" % label)
+                failures.append(label + " [live]")
+                continue
+            if ("PASS runtime collection guard:" not in live_out or
+                    "PASS elements backing fields:" not in live_out or
+                    "PASS network:" not in live_out or
+                    "PASS source base class:" not in live_out):
+                log("%s: FAIL live pass missing collection/network/base-class checks" % label)
+                failures.append(label + " [live]")
+                continue
+            live_urls = [info[0] for _kind, info in source_live]
+            log("%s: PASS live real-HTML parse pipeline (%d fetched page(s): %s)"
+                % (label, len(source_live), ", ".join(live_urls)))
 
     if failures:
         log("FAILED: %s" % ", ".join(failures))

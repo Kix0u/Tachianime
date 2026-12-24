@@ -40,10 +40,37 @@ private func dvlWrapNode(_ vm: DalvikVM, _ node: Node) -> UInt32 {
     return ref
 }
 
-private func dvlWrapElements(_ vm: DalvikVM, _ elements: Elements) -> UInt32 {
+/// Allocates `org.jsoup.select.Elements` (a stub subclass of `java.util.ArrayList`)
+/// and mirrors its children into the real `elementData`/`size` backing fields so
+/// inherited JDK bytecode (`size()`, `get(i)`, `iterator()`, Kotlin `map` loops...)
+/// never observes a null `elementData` array.
+private func makeJsoupElements(_ vm: DalvikVM, _ elements: Elements) -> UInt32 {
     let ref = vm.newObject("Lorg/jsoup/select/Elements;")
+    guard ref != 0 else { return 0 }
     vm.setNativeObject(DVLJsoupElementsState(elements), for: ref)
+    let children = elements.array()
+    let array = vm.newObjectArray(children.count)
+    if array != 0 {
+        for (index, element) in children.enumerated() {
+            vm.setArrayRef(array, index, dvlWrapElement(vm, element))
+        }
+        vm.setFieldRef(ref, "elementData", array)
+        vm.setFieldInt(ref, "size", Int32(children.count))
+    }
+    // Internal assertion: the returned Elements must never carry a null
+    // elementData array. Fall back to an explicit empty Object[].
+    if vm.fieldRef(ref, "elementData") == 0 {
+        let empty = vm.newObjectArray(0)
+        if empty != 0 {
+            vm.setFieldRef(ref, "elementData", empty)
+            vm.setFieldInt(ref, "size", 0)
+        }
+    }
     return ref
+}
+
+private func dvlWrapElements(_ vm: DalvikVM, _ elements: Elements) -> UInt32 {
+    makeJsoupElements(vm, elements)
 }
 
 private func dvlWrapAttributes(_ vm: DalvikVM, _ attributes: Attributes) -> UInt32 {

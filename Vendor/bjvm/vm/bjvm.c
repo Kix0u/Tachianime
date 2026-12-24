@@ -2054,7 +2054,10 @@ stack_value load_stack_value(void *field_location, type_kind kind) {
 }
 
 obj_header *new_object(vm_thread *thread, classdesc *classdesc) {
-  return AllocateObject(thread, classdesc, classdesc->instance_bytes);
+  obj_header *obj = AllocateObject(thread, classdesc, classdesc->instance_bytes);
+  if (!obj)
+    return nullptr;
+  return InitializeCollectionDefaults(thread, obj);
 }
 
 bool is_instanceof_name(const obj_header *mirror, const slice name) {

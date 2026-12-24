@@ -1099,8 +1099,10 @@ func dvlHandleCollectionsKt(_ vm: DalvikVM, _ classDesc: String, _ method: Strin
             let key = try call1(firstFn, item)
             let value = valueFn != 0 ? try call1(valueFn, item) : item
             if let existing = DVLCollections.lookup(vm, mapRef, key: key), DVLSupport.asRef(existing) != 0 {
-                let list = DVLCollections.listState(vm, DVLSupport.asRef(existing))
+                let listRef = DVLSupport.asRef(existing)
+                let list = DVLCollections.listState(vm, listRef)
                 list.items.append(value)
+                DVLCollections.syncJvmListBacking(vm, listRef, list.items)
             } else {
                 DVLCollections.setEntry(vm, mapRef, key: key, value: .object(DVLCollections.newList(vm, [value])))
             }
@@ -1256,6 +1258,9 @@ func dvlHandleCollectionsKt(_ vm: DalvikVM, _ classDesc: String, _ method: Strin
             if state.isSet, state.items.contains(where: { DVLSupport.valuesEqual(vm, $0, item) }) { continue }
             state.items.append(item)
         }
+        if state.items.count != before, !state.isSet {
+            DVLCollections.syncJvmListBacking(vm, targetRef, state.items)
+        }
         return .bool(state.items.count != before)
     case "collectionSizeOrDefault":
         if let state: DVLListState = vm.nativeObject(for: targetRef) { return .int32(Int32(state.items.count)) }
@@ -1300,16 +1305,22 @@ func dvlHandleCollectionsKt(_ vm: DalvikVM, _ classDesc: String, _ method: Strin
     case "removeFirstOrNull":
         let state = DVLCollections.listState(vm, targetRef)
         if state.items.isEmpty { return .nullObject }
-        return state.items.removeFirst()
+        let removed = state.items.removeFirst()
+        if !state.isSet { DVLCollections.syncJvmListBacking(vm, targetRef, state.items) }
+        return removed
     case "removeLastOrNull":
         let state = DVLCollections.listState(vm, targetRef)
         if state.items.isEmpty { return .nullObject }
-        return state.items.removeLast()
+        let removed = state.items.removeLast()
+        if !state.isSet { DVLCollections.syncJvmListBacking(vm, targetRef, state.items) }
+        return removed
     case "removeAt":
         let state = DVLCollections.listState(vm, targetRef)
         let index = dvlParamInt(params, 0)
         guard index >= 0, index < state.items.count else { throw DalvikError.runtime("Index hors limites.") }
-        return state.items.remove(at: index)
+        let removed = state.items.remove(at: index)
+        if !state.isSet { DVLCollections.syncJvmListBacking(vm, targetRef, state.items) }
+        return removed
     default:
         throw DalvikError.methodNotFound("CollectionsKt->\(method)\(signature)")
     }
