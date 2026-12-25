@@ -501,6 +501,7 @@ typedef struct module {
 } module;
 
 int define_module(vm *vm, slice module_name, obj_header *module);
+module *get_module(vm *vm, slice module_name);
 
 typedef struct {
   // Overrides for stdio (if nullptr, uses the default implementation)
