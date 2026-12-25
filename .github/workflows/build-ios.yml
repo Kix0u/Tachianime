@@ -110,7 +110,23 @@ jobs:
           fi
 
       - name: Install XcodeGen
-        run: HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
+        run: |
+          set -euo pipefail
+          # Prefer a pinned official release archive: Homebrew can stall for tens of
+          # minutes on the intel runner while fetching formula metadata/bottles.
+          XCODEGEN_VERSION="2.49.1"
+          XCODEGEN_ROOT="$RUNNER_TEMP/xcodegen"
+          mkdir -p "$XCODEGEN_ROOT"
+          if curl -fsSL --retry 5 --retry-delay 2 --connect-timeout 20 --max-time 180 \
+               -o "$RUNNER_TEMP/xcodegen.zip" \
+               "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip" \
+             && unzip -q -o "$RUNNER_TEMP/xcodegen.zip" -d "$XCODEGEN_ROOT"; then
+            echo "$XCODEGEN_ROOT/xcodegen/bin" >> "$GITHUB_PATH"
+            "$XCODEGEN_ROOT/xcodegen/bin/xcodegen" --version
+          else
+            # Fallback when the pinned archive cannot be downloaded.
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
+          fi
 
       - name: Generate Xcode project
         run: |
