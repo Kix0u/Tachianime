@@ -64,7 +64,33 @@ jobs:
       - name: Real APK extension smoke test
         run: |
           set -euo pipefail
-          python3 tools/apk_e2e/real_apk_e2e.py
+          if ! python3 tools/apk_e2e/real_apk_e2e.py > apk-e2e.log 2>&1; then
+            python3 - <<'PY'
+          import os
+          import re
+
+          lines = open('apk-e2e.log', errors='replace').read().splitlines()
+          picked = [line for line in lines if re.search(r'FAIL|error|exception|traceback|failed|unavailable', line, re.I)]
+          picked += lines[-12:]
+          seen = set()
+          count = 0
+          for raw in picked:
+              msg = raw.strip().replace('%', '%25').replace('\r', ' ')[:900]
+              if not msg or msg in seen:
+                  continue
+              seen.add(msg)
+              print('::error title=APK E2E::' + msg)
+              count += 1
+              if count >= 20:
+                  break
+          summary_path = os.environ.get('GITHUB_STEP_SUMMARY')
+          if summary_path:
+              with open(summary_path, 'a') as f:
+                  f.write('### APK E2E log tail\n```\n' + '\n'.join(lines[-120:])[-12000:] + '\n```\n')
+          PY
+            exit 1
+          fi
+          cat apk-e2e.log
 
   build:
     name: Build unsigned IPA
