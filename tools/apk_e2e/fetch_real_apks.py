@@ -27,6 +27,8 @@ import re
 import shutil
 import struct
 import sys
+import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -62,10 +64,36 @@ def dex_sort_key(name):
     return (1 if not number else int(number), name)
 
 
-def http_get(url, timeout=45):
+TRANSIENT_HTTP_CODES = (408, 425, 429, 500, 502, 503, 504)
+
+
+def http_get(url, timeout=45, attempts=5):
+    """Downloads `url`, retrying transient network/5xx errors with backoff.
+
+    Shared raw-content hosts regularly answer 503 (for example
+    "Backend.max_conn reached") to CI runners; a short exponential backoff keeps
+    the bench deterministic without hiding real 4xx errors.
+    """
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return response.read()
+    last_error = None
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.read()
+        except urllib.error.HTTPError as exc:
+            last_error = exc
+            if exc.code not in TRANSIENT_HTTP_CODES or attempt >= attempts:
+                raise
+            reason = "HTTP %d" % exc.code
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_error = exc
+            if attempt >= attempts:
+                raise
+            reason = str(exc)
+        delay = min(8.0, float(2 ** (attempt - 1)))
+        log("GET %s failed (%s); retry %d/%d in %.0fs" % (url, reason, attempt + 1, attempts, delay))
+        time.sleep(delay)
+    raise last_error  # pragma: no cover - loop either returns or raises
 
 
 def select_entries(index):
