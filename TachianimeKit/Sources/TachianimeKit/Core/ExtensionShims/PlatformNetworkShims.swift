@@ -70,8 +70,23 @@ private func platformNetworkCallRef(_ vm: DalvikVM, args: [DVValue]) -> UInt32 {
     return 0
 }
 
+/// Executes a Call at most once through the indexed interceptor chain. Native Calls go
+/// straight to `executePlatformCallOnce` (which runs the chain once and returns the stored
+/// response on later calls); plain JVM Call objects fall back to a single `execute` dispatch.
 private func platformNetworkExecute(_ vm: DalvikVM, callRef: UInt32) throws -> UInt32 {
-    let value = try vm.invokeRef(receiver: callRef, method: "execute", signature: "()Lokhttp3/Response;")
+    guard callRef != 0 else {
+        throw DalvikError.runtime("Appel HTTP absent.")
+    }
+    if let state: PlatformCallState = vm.nativeObject(for: callRef) {
+        let responseRef = try executePlatformCallOnce(vm, state: state, callRef: callRef)
+        guard responseRef != 0 else {
+            throw DalvikError.runtime("Réponse HTTP absente.")
+        }
+        return responseRef
+    }
+    let value = try PlatformOkHttpRecursion.withGuard("await.execute") {
+        try vm.invokeRef(receiver: callRef, method: "execute", signature: "()Lokhttp3/Response;")
+    }
     guard value.kind == DVKind.object, value.ref != 0 else {
         throw DalvikError.runtime("Réponse HTTP absente.")
     }

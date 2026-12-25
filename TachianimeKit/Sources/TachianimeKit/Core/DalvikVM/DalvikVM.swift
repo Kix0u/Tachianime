@@ -1,6 +1,45 @@
 import CDalvikVM
 import Foundation
 
+// MARK: - Recursion guard
+
+/// Bounds nested Swift <-> JVM entries on one thread. Extension bytecode can call a
+/// host shim synchronously and that shim can call back into extension bytecode; an
+/// unbounded cycle would exhaust the native stack (SIGBUS on iOS). The guard turns
+/// any cycle deeper than `maxDepth` into a regular Swift error instead of a crash.
+enum DalvikRecursionGuard {
+    static let maxDepth = 64
+    private static let depthKey = "app.tachianime.bridgeRecursionDepth"
+
+    static var currentDepth: Int {
+        guard let stored = Thread.current.threadDictionary[depthKey] else { return 0 }
+        if let number = stored as? NSNumber { return number.intValue }
+        if let value = stored as? Int { return value }
+        return 0
+    }
+
+    /// Runs `body` with the per-thread nesting counter incremented. The counter is
+    /// always restored, including when `body` throws or the limit is exceeded.
+    static func withGuard<T>(_ context: @autoclosure () -> String, _ body: () throws -> T) throws -> T {
+        let dictionary = Thread.current.threadDictionary
+        let nextDepth = currentDepth + 1
+        guard nextDepth <= maxDepth else {
+            throw DalvikError.runtime(
+                "Récursion Swift/JVM excessive (\(maxDepth) niveaux imbriqués) lors de l'appel \(context())."
+            )
+        }
+        dictionary[depthKey] = NSNumber(value: nextDepth)
+        defer {
+            if nextDepth <= 1 {
+                dictionary.removeObject(forKey: depthKey)
+            } else {
+                dictionary[depthKey] = NSNumber(value: nextDepth - 1)
+            }
+        }
+        return try body()
+    }
+}
+
 // MARK: - Native shim registry
 
 typealias DalvikShimHandler = (_ vm: DalvikVM, _ classDesc: String, _ method: String, _ signature: String, _ receiver: UInt32, _ args: [DVValue]) throws -> DVValue
@@ -120,7 +159,9 @@ let dalvikNativeTrampoline: @convention(c) (
         }
     }
     do {
-        let result = try registry.dispatch(vm, classDesc: classDesc, method: method, signature: signature, receiver: receiver, args: args)
+        let result = try DalvikRecursionGuard.withGuard("\(classDesc)->\(method)\(signature)") {
+            try registry.dispatch(vm, classDesc: classDesc, method: method, signature: signature, receiver: receiver, args: args)
+        }
         if let outPointer {
             outPointer.pointee = result.cValue
         }
@@ -289,7 +330,9 @@ final class DalvikVM: @unchecked Sendable {
         receiver: UInt32 = 0,
         args: [DVValue] = []
     ) throws -> DVValue {
-        try registry.dispatch(self, classDesc: classDesc, method: method, signature: signature, receiver: receiver, args: args)
+        return try DalvikRecursionGuard.withGuard("\(classDesc)->\(method)\(signature)") {
+            try registry.dispatch(self, classDesc: classDesc, method: method, signature: signature, receiver: receiver, args: args)
+        }
     }
 
     func invokeRef(
@@ -298,32 +341,34 @@ final class DalvikVM: @unchecked Sendable {
         signature: String,
         args: [DVValue] = []
     ) throws -> DVValue {
-        var out = dv_value()
-        var errorBuffer = [CChar](repeating: 0, count: 1024)
-        let rawArgs = args.map { $0.cValue }
-        let status = errorBuffer.withUnsafeMutableBufferPointer { buffer -> Int32 in
-            method.withCString { methodPtr in
-                signature.withCString { signaturePtr in
-                    rawArgs.withUnsafeBufferPointer { argsBuffer in
-                        dv_vm_invoke_ref(
-                            handle,
-                            receiver,
-                            methodPtr,
-                            signaturePtr,
-                            argsBuffer.baseAddress,
-                            Int32(rawArgs.count),
-                            &out,
-                            buffer.baseAddress,
-                            buffer.count
-                        )
+        return try DalvikRecursionGuard.withGuard("\(method)\(signature)") {
+            var out = dv_value()
+            var errorBuffer = [CChar](repeating: 0, count: 1024)
+            let rawArgs = args.map { $0.cValue }
+            let status = errorBuffer.withUnsafeMutableBufferPointer { buffer -> Int32 in
+                method.withCString { methodPtr in
+                    signature.withCString { signaturePtr in
+                        rawArgs.withUnsafeBufferPointer { argsBuffer in
+                            dv_vm_invoke_ref(
+                                handle,
+                                receiver,
+                                methodPtr,
+                                signaturePtr,
+                                argsBuffer.baseAddress,
+                                Int32(rawArgs.count),
+                                &out,
+                                buffer.baseAddress,
+                                buffer.count
+                            )
+                        }
                     }
                 }
             }
+            guard status == 0 else {
+                throw DalvikError.runtime(Self.errorMessage(errorBuffer))
+            }
+            return DVValue(out)
         }
-        guard status == 0 else {
-            throw DalvikError.runtime(Self.errorMessage(errorBuffer))
-        }
-        return DVValue(out)
     }
 
     /// Asks the engine for the concrete descriptor of `method` with `argumentCount` parameters
@@ -352,34 +397,36 @@ final class DalvikVM: @unchecked Sendable {
         signature: String,
         args: [DVValue] = []
     ) throws -> DVValue {
-        var out = dv_value()
-        var errorBuffer = [CChar](repeating: 0, count: 1024)
-        let rawArgs = args.map { $0.cValue }
-        let status = errorBuffer.withUnsafeMutableBufferPointer { buffer -> Int32 in
-            classDesc.withCString { classPtr in
-                method.withCString { methodPtr in
-                    signature.withCString { signaturePtr in
-                        rawArgs.withUnsafeBufferPointer { argsBuffer in
-                            dv_vm_static_invoke(
-                                handle,
-                                classPtr,
-                                methodPtr,
-                                signaturePtr,
-                                argsBuffer.baseAddress,
-                                Int32(rawArgs.count),
-                                &out,
-                                buffer.baseAddress,
-                                buffer.count
-                            )
+        return try DalvikRecursionGuard.withGuard("\(classDesc)->\(method)\(signature)") {
+            var out = dv_value()
+            var errorBuffer = [CChar](repeating: 0, count: 1024)
+            let rawArgs = args.map { $0.cValue }
+            let status = errorBuffer.withUnsafeMutableBufferPointer { buffer -> Int32 in
+                classDesc.withCString { classPtr in
+                    method.withCString { methodPtr in
+                        signature.withCString { signaturePtr in
+                            rawArgs.withUnsafeBufferPointer { argsBuffer in
+                                dv_vm_static_invoke(
+                                    handle,
+                                    classPtr,
+                                    methodPtr,
+                                    signaturePtr,
+                                    argsBuffer.baseAddress,
+                                    Int32(rawArgs.count),
+                                    &out,
+                                    buffer.baseAddress,
+                                    buffer.count
+                                )
+                            }
                         }
                     }
                 }
             }
+            guard status == 0 else {
+                throw DalvikError.runtime(Self.errorMessage(errorBuffer))
+            }
+            return DVValue(out)
         }
-        guard status == 0 else {
-            throw DalvikError.runtime(Self.errorMessage(errorBuffer))
-        }
-        return DVValue(out)
     }
 
     func invoke(
@@ -389,35 +436,37 @@ final class DalvikVM: @unchecked Sendable {
         receiver: UInt32 = 0,
         args: [DVValue] = []
     ) throws -> DVValue {
-        var out = dv_value()
-        var errorBuffer = [CChar](repeating: 0, count: 1024)
-        let rawArgs = args.map { $0.cValue }
-        let status = errorBuffer.withUnsafeMutableBufferPointer { buffer -> Int32 in
-            classDesc.withCString { classPtr in
-                method.withCString { methodPtr in
-                    signature.withCString { signaturePtr in
-                        rawArgs.withUnsafeBufferPointer { argsBuffer in
-                            dv_vm_invoke(
-                                handle,
-                                classPtr,
-                                methodPtr,
-                                signaturePtr,
-                                receiver,
-                                argsBuffer.baseAddress,
-                                Int32(rawArgs.count),
-                                &out,
-                                buffer.baseAddress,
-                                buffer.count
-                            )
+        return try DalvikRecursionGuard.withGuard("invoke \(method)\(signature)") {
+            var out = dv_value()
+            var errorBuffer = [CChar](repeating: 0, count: 1024)
+            let rawArgs = args.map { $0.cValue }
+            let status = errorBuffer.withUnsafeMutableBufferPointer { buffer -> Int32 in
+                classDesc.withCString { classPtr in
+                    method.withCString { methodPtr in
+                        signature.withCString { signaturePtr in
+                            rawArgs.withUnsafeBufferPointer { argsBuffer in
+                                dv_vm_invoke(
+                                    handle,
+                                    classPtr,
+                                    methodPtr,
+                                    signaturePtr,
+                                    receiver,
+                                    argsBuffer.baseAddress,
+                                    Int32(rawArgs.count),
+                                    &out,
+                                    buffer.baseAddress,
+                                    buffer.count
+                                )
+                            }
                         }
                     }
                 }
             }
+            guard status == 0 else {
+                throw DalvikError.runtime(Self.errorMessage(errorBuffer))
+            }
+            return DVValue(out)
         }
-        guard status == 0 else {
-            throw DalvikError.runtime(Self.errorMessage(errorBuffer))
-        }
-        return DVValue(out)
     }
 
     func newInstance(_ classDesc: String) throws -> UInt32 {
@@ -467,12 +516,14 @@ final class DalvikVM: @unchecked Sendable {
         args: [DVValue] = [],
         native: AnyObject? = nil
     ) throws -> UInt32 {
-        let ref = try newObjectChecked(classDesc)
-        if let native {
-            setNativeObject(native, for: ref)
+        return try DalvikRecursionGuard.withGuard("construct \(classDesc)\(signature)") {
+            let ref = try newObjectChecked(classDesc)
+            if let native {
+                setNativeObject(native, for: ref)
+            }
+            _ = try invoke(classDesc: classDesc, method: "<init>", signature: signature, receiver: ref, args: args)
+            return ref
         }
-        _ = try invoke(classDesc: classDesc, method: "<init>", signature: signature, receiver: ref, args: args)
-        return ref
     }
 
     // MARK: Heap helpers

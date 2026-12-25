@@ -25,6 +25,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import sys
 import urllib.request
 import zipfile
@@ -32,9 +33,14 @@ import zipfile
 DEFAULT_INDEX_URL = "https://raw.githubusercontent.com/yuzono/anime-repo/repo/index.min.json"
 
 # (key matched against the package suffix, neutral directory slug, display label)
+# A varied batch: multiple OkHttp interceptors, overridden headersBuilder()/getHeaders(),
+# and suspend AnimeHttpSource catalogue/search entry points.
 SOURCES = [
     ("animesama", "fr-source-a", "Anime-Sama"),
     ("samehadaku", "id-source-b", "Samehadaku"),
+    ("voiranime", "fr-source-c", "Voiranime"),
+    ("anime4up", "ar-source-d", "Anime4Up"),
+    ("animegg", "en-source-e", "AnimeGG"),
 ]
 
 MAX_ARCHIVE_BYTES = 40 * 1024 * 1024
@@ -132,7 +138,145 @@ def sha256_of(path):
     return digest.hexdigest()[:16]
 
 
+def _uleb128(data, offset):
+    result = 0
+    shift = 0
+    while offset < len(data):
+        byte = data[offset]
+        offset += 1
+        result |= (byte & 0x7F) << shift
+        if not (byte & 0x80):
+            break
+        shift += 7
+    return result, offset
+
+
+def dex_traits(dex_paths):
+    """Summarizes the DEX-declared OkHttp/headers/suspend variety of one extension."""
+    traits = {
+        "source_base": None,
+        "interceptor_classes": 0,
+        "add_interceptor_refs": False,
+        "add_network_interceptor_refs": False,
+        "headers_builder_override": False,
+        "get_headers_override": False,
+        "suspend_entries": False,
+    }
+    declared = {}
+    external_supers = {}
+    for path in dex_paths:
+        try:
+            with open(path, "rb") as handle:
+                data = handle.read()
+        except OSError:
+            continue
+        if len(data) < 0x70 or data[:4] != b"dex\n":
+            continue
+        string_count, string_off = struct.unpack_from("<II", data, 0x38)
+        type_count, type_off = struct.unpack_from("<II", data, 0x40)
+        proto_count, proto_off = struct.unpack_from("<II", data, 0x48)
+        method_count, method_off = struct.unpack_from("<II", data, 0x58)
+        class_count, class_off = struct.unpack_from("<II", data, 0x60)
+
+        def string_at(index):
+            entry = struct.unpack_from("<I", data, string_off + index * 4)[0]
+            _, entry = _uleb128(data, entry)
+            end = data.find(b"\x00", entry)
+            return data[entry:end].decode("utf-8", errors="replace") if end >= 0 else ""
+
+        def type_at(index):
+            if index >= type_count:
+                return "?"
+            return string_at(struct.unpack_from("<I", data, type_off + index * 4)[0])
+
+        def method_sig(proto_index):
+            if proto_index >= proto_count:
+                return ""
+            base = proto_off + proto_index * 12
+            result = type_at(struct.unpack_from("<I", data, base + 4)[0])
+            params_off = struct.unpack_from("<I", data, base + 8)[0]
+            params = []
+            if params_off and params_off + 4 <= len(data):
+                count = struct.unpack_from("<I", data, params_off)[0]
+                if count <= 64 and params_off + 4 + count * 2 <= len(data):
+                    params = [type_at(struct.unpack_from("<H", data, params_off + 4 + j * 2)[0])
+                              for j in range(count)]
+            return "(" + "".join(params) + ")" + result
+
+        methods = []
+        for index in range(method_count):
+            _cls, proto, name_idx = struct.unpack_from("<HHI", data, method_off + index * 8)
+            name = string_at(name_idx)
+            if name in ("addInterceptor", "addNetworkInterceptor"):
+                if name == "addInterceptor":
+                    traits["add_interceptor_refs"] = True
+                else:
+                    traits["add_network_interceptor_refs"] = True
+            methods.append((name, method_sig(proto) if name else ""))
+
+        for index in range(class_count):
+            base = class_off + index * 32
+            class_idx, _flags, super_idx, interfaces_off, _src, _ann, data_off, _cv = struct.unpack_from(
+                "<IIIIIIII", data, base
+            )
+            descriptor = type_at(class_idx)
+            superclass = type_at(super_idx) if super_idx != 0xFFFFFFFF else None
+            if interfaces_off and interfaces_off + 4 <= len(data):
+                count = struct.unpack_from("<I", data, interfaces_off)[0]
+                if count <= 128 and interfaces_off + 4 + count * 2 <= len(data):
+                    for j in range(count):
+                        iface = type_at(struct.unpack_from("<H", data, interfaces_off + 4 + j * 2)[0])
+                        if "okhttp3/Interceptor" in iface:
+                            traits["interceptor_classes"] += 1
+                            break
+            if superclass and superclass not in declared:
+                external_supers[descriptor] = superclass
+            declared[descriptor] = superclass
+            if not data_off or data_off >= len(data):
+                continue
+            off = data_off
+            try:
+                static_fields, off = _uleb128(data, off)
+                instance_fields, off = _uleb128(data, off)
+                direct_methods, off = _uleb128(data, off)
+                virtual_methods, off = _uleb128(data, off)
+                for _ in range(static_fields + instance_fields):
+                    _, off = _uleb128(data, off)
+                    _, off = _uleb128(data, off)
+                for count in (direct_methods, virtual_methods):
+                    method_index = 0
+                    for i in range(count):
+                        diff, off = _uleb128(data, off)
+                        method_index += diff
+                        _access, off = _uleb128(data, off)
+                        _code, off = _uleb128(data, off)
+                        if method_index >= len(methods):
+                            continue
+                        name, signature = methods[method_index]
+                        if name == "headersBuilder":
+                            traits["headers_builder_override"] = True
+                        if name == "getHeaders":
+                            traits["get_headers_override"] = True
+                        if name in ("getPopularAnime", "getSearchAnime", "fetchPopularAnime", "fetchSearchAnime") \
+                                and "Continuation" in signature:
+                            traits["suspend_entries"] = True
+            except (IndexError, struct.error):
+                continue
+    main = next((d for d in declared if d.endswith("/ExtensionGenerated;")), None)
+    if main:
+        current = declared.get(main)
+        seen = set()
+        while current and current in declared and current not in seen:
+            seen.add(current)
+            current = declared.get(current)
+        traits["source_base"] = current
+    else:
+        traits["source_base"] = next((s for s in external_supers.values() if "HttpSource" in s), None)
+    return traits
+
+
 def manifest_entry(key, slug, label, entry, dex_paths, apk_path=None):
+    sorted_dex = sorted(dex_paths, key=lambda p: dex_sort_key(os.path.basename(p)))
     return {
         "key": key,
         "slug": slug,
@@ -144,7 +288,8 @@ def manifest_entry(key, slug, label, entry, dex_paths, apk_path=None):
         "dex": [os.path.abspath(path) for path in dex_paths],
         "dex_names": [os.path.basename(path) for path in sorted(dex_paths, key=lambda p: dex_sort_key(os.path.basename(p)))],
         "sha256": [sha256_of(path) for path in sorted(dex_paths, key=lambda p: dex_sort_key(os.path.basename(p)))],
-        "bytes": [os.path.getsize(path) for path in sorted(dex_paths, key=lambda p: dex_sort_key(os.path.basename(p)))],
+        "bytes": [os.path.getsize(path) for path in sorted_dex],
+        "traits": dex_traits(sorted_dex),
     }
 
 

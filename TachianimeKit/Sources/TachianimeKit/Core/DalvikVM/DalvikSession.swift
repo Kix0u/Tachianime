@@ -65,11 +65,82 @@ private enum DalvikPageKind {
     case search
 }
 
+/// Serial executor used by one extension session. Work runs on a dedicated Foundation
+/// thread whose stack is explicitly raised to 4 MiB: GCD worker threads on iOS default to
+/// about 512 KiB, which is too small for deep Kotlin coroutine state machines crossed with
+/// the Swift <-> JVM shim bridge and causes a stack overflow (SIGBUS).
+final class ExtensionSerialQueue: @unchecked Sendable {
+    static let workerStackSize = 4 * 1024 * 1024
+
+    private let condition = NSCondition()
+    private var pending: [() -> Void] = []
+    private var head = 0
+    private var stopped = false
+
+    init(label: String) {
+        let worker = Thread { [weak self] in
+            self?.run()
+        }
+        worker.name = label
+        worker.qualityOfService = .userInitiated
+        worker.stackSize = Self.workerStackSize
+        worker.start()
+    }
+
+    deinit {
+        shutdown()
+    }
+
+    /// Stops the worker after its current job. Does not join, so it is safe to call from
+    /// any thread (including the worker itself) and never blocks teardown.
+    func shutdown() {
+        condition.lock()
+        stopped = true
+        pending.removeAll()
+        head = 0
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    /// Enqueues a job in FIFO order. The job runs later on the dedicated worker thread.
+    func submit(_ work: @escaping () -> Void) {
+        condition.lock()
+        if stopped {
+            condition.unlock()
+            return
+        }
+        pending.append(work)
+        condition.signal()
+        condition.unlock()
+    }
+
+    private func run() {
+        while true {
+            condition.lock()
+            while head >= pending.count && !stopped {
+                condition.wait()
+            }
+            if stopped {
+                condition.unlock()
+                return
+            }
+            let work = pending[head]
+            head += 1
+            if head > 64 && head * 2 >= pending.count {
+                pending.removeFirst(head)
+                head = 0
+            }
+            condition.unlock()
+            work()
+        }
+    }
+}
+
 /// One isolated bjvm VM session bound to one installed APK extension. All work runs on `queue`.
 final class DalvikSession: @unchecked Sendable {
     let extensionId: String
     let signature: String
-    let queue: DispatchQueue
+    let queue: ExtensionSerialQueue
 
     private let database: AppDatabase
     private let expectedPackage: String?
@@ -111,10 +182,11 @@ final class DalvikSession: @unchecked Sendable {
         let safeLabel = String(extensionId.map { character in
             character.isLetter || character.isNumber ? character : "_"
         })
-        self.queue = DispatchQueue(label: "app.tachianime.dalvik.\(safeLabel)", qos: .userInitiated)
+        self.queue = ExtensionSerialQueue(label: "app.tachianime.dalvik.\(safeLabel)")
     }
 
     deinit {
+        queue.shutdown()
         for item in inspectDexes {
             dv_dex_free(item.dex)
             item.buffer.deallocate()

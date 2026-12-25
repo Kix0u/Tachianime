@@ -106,8 +106,13 @@ final class PlatformCallState: @unchecked Sendable {
     var responseRef: UInt32?
     var canceled = false
     var clientRef: UInt32 = 0
+    /// Application interceptors registered with `addInterceptor`.
     var interceptors: [UInt32] = []
+    /// Network interceptors registered with `addNetworkInterceptor`.
+    var networkInterceptors: [UInt32] = []
     var timeout: TimeInterval = 30
+    /// Prevents a Call from re-entering its own interceptor chain.
+    var isExecuting = false
 }
 
 final class PlatformOkHttpClientState: @unchecked Sendable {
@@ -115,15 +120,75 @@ final class PlatformOkHttpClientState: @unchecked Sendable {
     var followRedirects = true
     var retryOnConnectionFailure = true
     var timeout: TimeInterval = 30
+    /// Application interceptors registered with `addInterceptor`.
     var interceptors: [UInt32] = []
+    /// Network interceptors registered with `addNetworkInterceptor`.
+    var networkInterceptors: [UInt32] = []
 }
 
+/// Indexed interceptor chain: application interceptors run first, then network interceptors,
+/// then the real HTTP transport. Every `proceed` advances `index` by exactly one.
 final class PlatformInterceptorChainState: @unchecked Sendable {
     var callRef: UInt32 = 0
     var requestRef: UInt32 = 0
-    var interceptors: [UInt32] = []
+    var clientRef: UInt32 = 0
+    var clientState: PlatformOkHttpClientState?
+    var applicationInterceptors: [UInt32] = []
+    var networkInterceptors: [UInt32] = []
     var index: Int = 0
+    var depth: Int = 0
     var timeout: TimeInterval = 30
+
+    var totalInterceptorCount: Int { applicationInterceptors.count + networkInterceptors.count }
+
+    /// Combined order used by the chain: application interceptors before network interceptors.
+    var interceptors: [UInt32] { applicationInterceptors + networkInterceptors }
+
+    func interceptor(at position: Int) -> UInt32? {
+        guard position >= 0 else { return nil }
+        if position < applicationInterceptors.count {
+            return applicationInterceptors[position]
+        }
+        let networkIndex = position - applicationInterceptors.count
+        if networkIndex < networkInterceptors.count {
+            return networkInterceptors[networkIndex]
+        }
+        return nil
+    }
+}
+
+/// Per-thread recursion guard shared by the OkHttp call entry points. It cuts nested calls
+/// (`execute -> intercept -> newCall().execute() -> ...`) before the iOS stack overflows.
+enum PlatformOkHttpRecursion {
+    static let maxChainDepth = 32
+    static let threadDepthKey = "app.tachianime.okhttp.chainDepth"
+
+    static func currentDepth() -> Int {
+        (Thread.current.threadDictionary[threadDepthKey] as? NSNumber)?.intValue ?? 0
+    }
+
+    static func enter(_ context: String) throws {
+        let depth = currentDepth()
+        guard depth < maxChainDepth else {
+            throw DalvikError.runtime("Profondeur d'exécution HTTP excessive (> \(maxChainDepth)) : \(context).")
+        }
+        Thread.current.threadDictionary[threadDepthKey] = NSNumber(value: depth + 1)
+    }
+
+    static func leave() {
+        let depth = currentDepth()
+        if depth <= 1 {
+            Thread.current.threadDictionary.removeObject(forKey: threadDepthKey)
+        } else {
+            Thread.current.threadDictionary[threadDepthKey] = NSNumber(value: depth - 1)
+        }
+    }
+
+    static func withGuard<T>(_ context: String, _ body: () throws -> T) throws -> T {
+        try enter(context)
+        defer { leave() }
+        return try body()
+    }
 }
 
 final class PlatformHttpUrlState: @unchecked Sendable {
@@ -703,6 +768,7 @@ private func handleOkHttpCall(
             copy.retryOnConnectionFailure = source.retryOnConnectionFailure
             copy.timeout = source.timeout
             copy.interceptors = source.interceptors
+            copy.networkInterceptors = source.networkInterceptors
             vm.setNativeObject(copy, for: ref)
             return .object(ref)
         }
@@ -818,6 +884,7 @@ private func handleOkHttpCall(
             copy.retryOnConnectionFailure = source.retryOnConnectionFailure
             copy.timeout = source.timeout
             copy.interceptors = source.interceptors
+            copy.networkInterceptors = source.networkInterceptors
             vm.setNativeObject(copy, for: ref)
             return .object(ref)
         }
@@ -1572,9 +1639,14 @@ private func handleOkHttpCall(
             callState.requestRef = pRef(args, 0)
             callState.clientRef = receiver
             callState.interceptors = state.interceptors
+            callState.networkInterceptors = state.networkInterceptors
             callState.timeout = state.timeout
             vm.setNativeObject(callState, for: callRef)
             return .object(callRef)
+        case "interceptors":
+            return .object(DVLCollections.newList(vm, state.interceptors.map { DVValue.object($0) }))
+        case "networkInterceptors":
+            return .object(DVLCollections.newList(vm, state.networkInterceptors.map { DVValue.object($0) }))
         case "cookieJar":
             return .nullObject
         case "dispatcher", "connectionPool", "cache":
@@ -1587,9 +1659,13 @@ private func handleOkHttpCall(
     if classDesc.contains("OkHttpClient$Builder") {
         let state = platformClientState(vm, receiver)
         switch method {
-        case "addInterceptor", "addNetworkInterceptor":
+        case "addInterceptor":
             let ref = pRef(args, 0)
             if ref != 0 { state.interceptors.append(ref) }
+            return .object(receiver)
+        case "addNetworkInterceptor":
+            let ref = pRef(args, 0)
+            if ref != 0 { state.networkInterceptors.append(ref) }
             return .object(receiver)
         case "cookieJar":
             return .object(receiver)
@@ -1607,6 +1683,8 @@ private func handleOkHttpCall(
             return .object(receiver)
         case "interceptors":
             return .object(DVLCollections.newList(vm, state.interceptors.map { DVValue.object($0) }))
+        case "networkInterceptors":
+            return .object(DVLCollections.newList(vm, state.networkInterceptors.map { DVValue.object($0) }))
         case "cache", "proxy", "sslSocketFactory", "hostnameVerifier", "authenticator", "proxyAuthenticator", "connectionSpecs", "protocols", "eventListener", "dns", "connectionPool", "dispatcher", "certificatePinner":
             return .object(receiver)
         default:
@@ -1649,11 +1727,7 @@ private func handleOkHttpCall(
         }
         switch method {
         case "execute":
-            if let responseRef = state.responseRef { return .object(responseRef) }
-            if state.canceled { throw DalvikError.runtime("Appel HTTP annulé.") }
-            let responseRef = try executeCall(vm, state: state, callRef: receiver)
-            state.responseRef = responseRef
-            return .object(responseRef)
+            return .object(try executePlatformCallOnce(vm, state: state, callRef: receiver))
         case "cancel":
             state.canceled = true
             return .void
@@ -1666,8 +1740,7 @@ private func handleOkHttpCall(
         case "enqueue":
             let callbackRef = pRef(args, 0)
             do {
-                let responseRef = try executeCall(vm, state: state, callRef: receiver)
-                state.responseRef = responseRef
+                let responseRef = try executePlatformCallOnce(vm, state: state, callRef: receiver)
                 if callbackRef != 0 {
                     _ = try? invokeCallback(vm, callbackRef, method: "onResponse", signatures: ["(Lokhttp3/Call;Lokhttp3/Response;)V", "(Ljava/lang/Object;Ljava/lang/Object;)V"], args: [.object(receiver), .object(responseRef)])
                 }
@@ -1740,15 +1813,40 @@ private func handleOkHttpCall(
     throw DalvikError.methodNotFound("\(classDesc)->\(method)\(signature)")
 }
 
+/// Executes one OkHttp `Call` exactly once. Reuses the stored response, rejects cancellation
+/// and re-entrance from inside the same call, and applies the per-thread recursion guard.
+func executePlatformCallOnce(_ vm: DalvikVM, state: PlatformCallState, callRef: UInt32) throws -> UInt32 {
+    if let responseRef = state.responseRef { return responseRef }
+    if state.canceled { throw DalvikError.runtime("Appel HTTP annulé.") }
+    guard !state.isExecuting else {
+        throw DalvikError.runtime("Réentrance de l'appel HTTP interdite : l'appel est déjà en cours d'exécution.")
+    }
+    return try PlatformOkHttpRecursion.withGuard("execute") {
+        state.isExecuting = true
+        defer { state.isExecuting = false }
+        let responseRef = try executeCall(vm, state: state, callRef: callRef)
+        guard responseRef != 0 else {
+            throw DalvikError.runtime("Réponse HTTP absente.")
+        }
+        state.responseRef = responseRef
+        return responseRef
+    }
+}
+
 private func executeCall(_ vm: DalvikVM, state: PlatformCallState, callRef: UInt32) throws -> UInt32 {
-    if state.interceptors.isEmpty {
+    let applicationInterceptors = state.interceptors
+    let networkInterceptors = state.networkInterceptors
+    if applicationInterceptors.isEmpty && networkInterceptors.isEmpty {
         return try DalvikPlatformSupport.executeRequest(vm, requestRef: state.requestRef)
     }
     let chainRef = vm.newObject("Lokhttp3/Interceptor$Chain;")
     let chain = PlatformInterceptorChainState()
     chain.callRef = callRef
     chain.requestRef = state.requestRef
-    chain.interceptors = state.interceptors
+    chain.clientRef = state.clientRef
+    chain.clientState = vm.nativeObject(for: state.clientRef, as: PlatformOkHttpClientState.self)
+    chain.applicationInterceptors = applicationInterceptors
+    chain.networkInterceptors = networkInterceptors
     chain.timeout = state.timeout
     vm.setNativeObject(chain, for: chainRef)
     let responseRef = try runInterceptorChain(vm, chainRef: chainRef, chain: chain)
@@ -1756,10 +1854,22 @@ private func executeCall(_ vm: DalvikVM, state: PlatformCallState, callRef: UInt
     return responseRef
 }
 
+/// Runs the next step of the indexed chain. Application interceptors run first, then network
+/// interceptors. Once every interceptor has run, the real HTTP transport is called directly:
+/// `executeCall` and `platformNetworkExecute` are never re-entered from inside the chain.
 private func runInterceptorChain(_ vm: DalvikVM, chainRef: UInt32, chain: PlatformInterceptorChainState) throws -> UInt32 {
-    if chain.index < chain.interceptors.count {
-        let interceptorRef = chain.interceptors[chain.index]
+    chain.depth += 1
+    defer { chain.depth -= 1 }
+    guard chain.depth <= PlatformOkHttpRecursion.maxChainDepth else {
+        throw DalvikError.runtime("Profondeur de chaîne d'intercepteurs HTTP excessive (> \(PlatformOkHttpRecursion.maxChainDepth)).")
+    }
+    while chain.index < chain.totalInterceptorCount {
+        guard chain.index < PlatformOkHttpRecursion.maxChainDepth else {
+            throw DalvikError.runtime("Chaîne d'intercepteurs HTTP trop longue (> \(PlatformOkHttpRecursion.maxChainDepth)).")
+        }
+        let interceptorRef = chain.interceptor(at: chain.index) ?? 0
         chain.index += 1
+        if interceptorRef == 0 { continue }
         let result = try invokeCallback(
             vm,
             interceptorRef,
@@ -1775,6 +1885,22 @@ private func runInterceptorChain(_ vm: DalvikVM, chainRef: UInt32, chain: Platfo
     return try DalvikPlatformSupport.executeRequest(vm, requestRef: chain.requestRef)
 }
 
+/// True when the VM reported an absent method/signature (as opposed to a runtime failure).
+private func okHttpMissingImplementation(_ error: Error) -> Bool {
+    let message: String
+    if let localized = error as? LocalizedError, let description = localized.errorDescription {
+        message = description
+    } else {
+        message = error.localizedDescription
+    }
+    let lowered = message.lowercased()
+    return lowered.contains("non prise en charge")
+        || lowered.contains("introuvable")
+        || lowered.contains("not found")
+        || lowered.contains("no implementation")
+        || lowered.contains("unsupported method")
+}
+
 private func invokeCallback(_ vm: DalvikVM, _ receiver: UInt32, method: String, signatures: [String], args: [DVValue]) throws -> DVValue {
     var lastError: Error = DalvikError.methodNotFound("\(method)")
     for signature in signatures {
@@ -1782,6 +1908,10 @@ private func invokeCallback(_ vm: DalvikVM, _ receiver: UInt32, method: String, 
             return try vm.invokeRef(receiver: receiver, method: method, signature: signature, args: args)
         } catch {
             lastError = error
+            // Only retry the alternate descriptor when the method signature is absent. A runtime
+            // error (HTTP failure, recursion guard, ...) must propagate without invoking the
+            // interceptor a second time.
+            if !okHttpMissingImplementation(error) { throw error }
         }
     }
     throw lastError
@@ -1920,6 +2050,23 @@ private func networkRequestRef(vm: DalvikVM, method: String, args: [DVValue]) ->
     return DalvikPlatformSupport.makeRequest(vm, method: method, url: url, headersRef: headersRef, body: bodyRef)
 }
 
+/// Resolves a Call receiver/argument through the single indexed execution path. Returns nil
+/// when the reference is not a Call (for example an already-built Response).
+private func platformResolveCallResponseRef(_ vm: DalvikVM, ref: UInt32) throws -> UInt32? {
+    guard ref != 0 else { return nil }
+    if let state: PlatformCallState = vm.nativeObject(for: ref) {
+        return try executePlatformCallOnce(vm, state: state, callRef: ref)
+    }
+    guard (vm.className(ref) ?? "").contains("Call;") else { return nil }
+    let response = try PlatformOkHttpRecursion.withGuard("await") {
+        try vm.invokeRef(receiver: ref, method: "execute", signature: "()Lokhttp3/Response;")
+    }
+    guard response.kind == DVKind.object, response.ref != 0 else {
+        throw DalvikError.runtime("Réponse HTTP absente.")
+    }
+    return response.ref
+}
+
 private func handleNetworkCall(
     vm: DalvikVM,
     classDesc: String,
@@ -1956,14 +2103,19 @@ private func handleNetworkCall(
     case "await":
         for value in args where value.kind == DVKind.object && value.ref != 0 {
             if vm.nativeObject(for: value.ref, as: PlatformResponseState.self) != nil { return .object(value.ref) }
-            if vm.nativeObject(for: value.ref, as: PlatformCallState.self) != nil || (vm.className(value.ref) ?? "").contains("Call;") {
-                let response = try vm.invokeRef(receiver: value.ref, method: "execute", signature: "()Lokhttp3/Response;")
-                if response.kind == DVKind.object, response.ref != 0 { return .object(response.ref) }
+            if let responseRef = try platformResolveCallResponseRef(vm, ref: value.ref) {
+                return .object(responseRef)
             }
         }
         throw DalvikError.runtime("Appel HTTP absent pour await.")
     case "awaitSuccess":
-        let responseRef = pRef(args, 0) != 0 ? pRef(args, 0) : receiver
+        let candidateRef = pRef(args, 0) != 0 ? pRef(args, 0) : receiver
+        var responseRef = candidateRef
+        if vm.nativeObject(for: candidateRef, as: PlatformResponseState.self) == nil {
+            if let executed = try platformResolveCallResponseRef(vm, ref: candidateRef) {
+                responseRef = executed
+            }
+        }
         let status = DalvikPlatformSupport.responseStatus(vm, responseRef: responseRef)
         if status >= 200 && status <= 299 {
             return .object(responseRef)

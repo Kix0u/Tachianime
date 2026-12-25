@@ -258,9 +258,14 @@ private func handleSourceCall(
     // Shared HTTP source defaults.
     switch method {
     case "headersBuilder":
+        // Native base implementation: build the default builder directly. It never
+        // calls getHeaders() or headersBuilder() back on the receiver.
         return .object(makeHeadersBuilder(vm))
     case "getHeaders":
-        return .object(buildHeadersRef(vm, receiver: receiver))
+        if receiver != 0, isBuildingSourceHeaders(receiver: receiver) {
+            return .object(defaultSourceHeadersRef(vm))
+        }
+        return .object(try buildHeadersRef(vm, receiver: receiver))
     case "getNetwork":
         let descriptor = returnDescriptor(signature)
         let target = descriptor.hasPrefix("L") && descriptor.hasSuffix(";") ? descriptor : SourceABI.networkHelper
@@ -909,6 +914,77 @@ private func receiverBaseUrl(_ vm: DalvikVM, receiver: UInt32) -> String {
     return vm.fieldString(receiver, "baseUrl") ?? ""
 }
 
+private let sourceHeadersRecursionKey = "app.tachianime.sourceHeadersBuilding"
+
+private func headersGuardSet() -> NSMutableSet {
+    let dictionary = Thread.current.threadDictionary
+    if let existing = dictionary[sourceHeadersRecursionKey] as? NSMutableSet {
+        return existing
+    }
+    let set = NSMutableSet()
+    dictionary[sourceHeadersRecursionKey] = set
+    return set
+}
+
+private func isBuildingSourceHeaders(receiver: UInt32) -> Bool {
+    guard receiver != 0 else { return false }
+    let dictionary = Thread.current.threadDictionary
+    guard let set = dictionary[sourceHeadersRecursionKey] as? NSMutableSet else { return false }
+    return set.contains(NSNumber(value: receiver))
+}
+
+/// Returns false when the same receiver already entered header construction on this
+/// thread. Nested calls then use the native default headers instead of re-entering
+/// an extension override that delegates to `super` or `headers`, which would loop.
+private func enterSourceHeadersGuard(receiver: UInt32) -> Bool {
+    guard receiver != 0 else { return true }
+    let set = headersGuardSet()
+    let key = NSNumber(value: receiver)
+    if set.contains(key) { return false }
+    set.add(key)
+    return true
+}
+
+private func leaveSourceHeadersGuard(receiver: UInt32) {
+    guard receiver != 0 else { return }
+    guard let set = Thread.current.threadDictionary[sourceHeadersRecursionKey] as? NSMutableSet else { return }
+    set.remove(NSNumber(value: receiver))
+    if set.count == 0 {
+        Thread.current.threadDictionary.removeObject(forKey: sourceHeadersRecursionKey)
+    }
+}
+
+private func defaultSourceHeadersRef(_ vm: DalvikVM) -> UInt32 {
+    DalvikPlatformSupport.headersRef(vm, ["User-Agent": SourceABI.defaultUserAgent])
+}
+
+/// True for the native library base classes whose defaults are hosted by this shim.
+/// Extension subclasses are not matched: their bytecode overrides must still run once.
+private func isNativeSourceBaseClass(_ descriptor: String) -> Bool {
+    guard !descriptor.isEmpty else { return false }
+    if SourceABI.baseClasses.contains(descriptor) { return true }
+    let simple = descriptor.split(separator: "/").last.map(String.init) ?? descriptor
+    switch simple {
+    case "HttpSource;", "AnimeHttpSource;", "ParsedAnimeHttpSource;", "HttpAnimeSource;",
+         "ParsedAnimeHttpLegacySource;", "ResolvableAnimeSource;", "AnimeCatalogueSource;":
+        return true
+    default:
+        return false
+    }
+}
+
+private func isRecursionFailure(_ error: Error) -> Bool {
+    let message: String
+    if let localized = error as? LocalizedError, let description = localized.errorDescription {
+        message = description
+    } else {
+        message = error.localizedDescription
+    }
+    let lowered = message.lowercased()
+    return lowered.contains("récursion") || lowered.contains("recursion")
+        || lowered.contains("profondeur d'appel") || lowered.contains("niveaux imbriqués")
+}
+
 private func makeHeadersBuilder(_ vm: DalvikVM) -> UInt32 {
     let builder = vm.newObject(SourceABI.headersBuilder)
     _ = try? vm.callNative(classDesc: SourceABI.headersBuilder, method: "<init>", signature: "()V", receiver: builder)
@@ -922,15 +998,37 @@ private func makeHeadersBuilder(_ vm: DalvikVM) -> UInt32 {
     return builder
 }
 
-private func buildHeadersRef(_ vm: DalvikVM, receiver: UInt32) -> UInt32 {
-    if let builderValue = try? vm.invokeRef(receiver: receiver, method: "headersBuilder", signature: "()\(SourceABI.headersBuilder)"),
-       builderValue.kind == DVKind.object, builderValue.ref != 0 {
-        if let built = try? vm.invokeRef(receiver: builderValue.ref, method: "build", signature: "()\(SourceABI.headers)"),
-           built.kind == DVKind.object, built.ref != 0 {
-            return built.ref
-        }
+private func buildHeadersRef(_ vm: DalvikVM, receiver: UInt32) throws -> UInt32 {
+    guard receiver != 0 else { return defaultSourceHeadersRef(vm) }
+    let descriptor = vm.className(receiver) ?? ""
+    // Base library classes use the native default builder with the default User-Agent;
+    // no getHeaders()/headersBuilder() round-trip is needed for them.
+    if isNativeSourceBaseClass(descriptor) {
+        return defaultSourceHeadersRef(vm)
     }
-    return DalvikPlatformSupport.headersRef(vm, ["User-Agent": SourceABI.defaultUserAgent])
+    // A nested getHeaders()/headersBuilder() call on the same receiver (override
+    // delegating to super or `headers`) returns the default headers instead of looping.
+    guard enterSourceHeadersGuard(receiver: receiver) else {
+        return defaultSourceHeadersRef(vm)
+    }
+    defer { leaveSourceHeadersGuard(receiver: receiver) }
+    do {
+        let builderValue = try vm.invokeRef(receiver: receiver, method: "headersBuilder", signature: "()\(SourceABI.headersBuilder)")
+        guard builderValue.kind == DVKind.object, builderValue.ref != 0 else {
+            return defaultSourceHeadersRef(vm)
+        }
+        let built = try vm.invokeRef(receiver: builderValue.ref, method: "build", signature: "()\(SourceABI.headers)")
+        guard built.kind == DVKind.object, built.ref != 0 else {
+            return defaultSourceHeadersRef(vm)
+        }
+        return built.ref
+    } catch {
+        // Recursion guards must surface a readable error instead of being swallowed.
+        if isRecursionFailure(error) { throw error }
+        // Missing/unsupported overrides keep the historical default-header fallback.
+        if isDalvikMissingImplementation(error) { return defaultSourceHeadersRef(vm) }
+        return defaultSourceHeadersRef(vm)
+    }
 }
 
 private func makeDefaultClient(_ vm: DalvikVM) throws -> UInt32 {
@@ -958,7 +1056,7 @@ private func makeSourceRequest(vm: DalvikVM, receiver: UInt32, path: String) thr
 }
 
 private func makeSourceRequest(vm: DalvikVM, receiver: UInt32, absoluteURL: String) throws -> DVValue {
-    let headers = buildHeadersRef(vm, receiver: receiver)
+    let headers = try buildHeadersRef(vm, receiver: receiver)
     let requestRef = DalvikPlatformSupport.makeRequest(vm, method: "GET", url: absoluteURL, headersRef: headers, body: 0)
     guard requestRef != 0 else {
         throw DalvikError.runtime("Construction de la requête HTTP impossible.")

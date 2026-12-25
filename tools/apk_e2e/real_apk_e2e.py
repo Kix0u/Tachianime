@@ -28,10 +28,19 @@ Steps:
      declared by every DEX image, including the main extension class and its
      DEX-declared superclass chain.
 
+By default the harness performs real HTTP(S) requests end to end through the
+extension's indexed OkHttp interceptor chain (application then network
+interceptors then curl transport). When an extension's site refuses or serves
+an unusable challenge/transfer page, ``TACHIANIME_E2E_ALLOW_FIXTURE_FALLBACK``
+(default 1) falls back to deterministic fixture HTML so the parse pipeline
+stays exercised; the driver still requires at least one successful real HTTP
+response per extension. Set ``TACHIANIME_E2E_REAL_HTTP=0`` or pass
+``--no-real-http`` to disable the network.
+
 With ``--live`` (or ``TACHIANIME_E2E_LIVE=1``) the driver also fetches the
 real public HTML pages over HTTPS (short timeout, fixture fallback) and runs
 the extension + Jsoup pipeline against that real HTML in a second pass; the
-default CI run stays deterministic with fixtures.
+default CI run stays real-HTTP with deterministic fallback.
 
 Exit code 0 only when every extension passes every required step.
 """
@@ -103,6 +112,21 @@ LIVE_HTML_TARGETS = {
         "popular": "https://v2.samehadaku.how/daftar-anime-2/page/1/?order=popular",
         "search": "https://v2.samehadaku.how/daftar-anime-2/?title=naruto&type=&status=&order=title",
     },
+    "fr-source-c": {
+        "name": "voiranime",
+        "popular": "https://voiranime.cx/page/1/?s&post_type=wp-manga&m_orderby=trending",
+        "search": "https://voiranime.cx/page/1/?s=naruto&post_type=wp-manga",
+    },
+    "ar-source-d": {
+        "name": "anime4up",
+        "popular": "https://animee4up.com/%d9%82%d8%a7%d8%a6%d9%85%d8%a9-%d8%a7%d9%84%d8%a7%d9%86%d9%85%d9%8a/page/1/",
+        "search": "https://animee4up.com?search_param=animes&s=naruto",
+    },
+    "en-source-e": {
+        "name": "animegg",
+        "popular": "https://www.animegg.org/popular-series?sortBy=hits&sortDirection=DESC&ongoing&limit=50&start=0",
+        "search": "https://www.animegg.org/search/?q=naruto",
+    },
 }
 LIVE_UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
@@ -131,7 +155,7 @@ def fetch_live_html(work_dir, label_log=log):
     return live_dir, fetched
 
 
-def verify_harness_output(label, stdout_text):
+def verify_harness_output(label, stdout_text, real_http_enabled=True, traits=None):
     """Checks the mandatory PASS markers printed by the C harness."""
     problems = []
     required_markers = [
@@ -139,6 +163,8 @@ def verify_harness_output(label, stdout_text):
         "PASS runtime collection guard:",
         "PASS elements backing fields:",
         "PASS network:",
+        "PASS interceptor chain:",
+        "PASS headersBuilder:",
         "PASS getPopularAnime(1, Continuation):",
         "PASS getSearchAnime(1, \"naruto\", filterList, Continuation):",
     ]
@@ -151,14 +177,177 @@ def verify_harness_output(label, stdout_text):
         problems.append("getPopularAnime(1) returned no SAnime")
     if not search or int(search.group(1)) <= 0:
         problems.append("getSearchAnime(1, naruto) returned no SAnime")
+    chain = re.search(
+        r"PASS interceptor chain: runs=(\d+) appInterceptors=(\d+) networkInterceptors=(\d+) maxDepth=(\d+) errors=0",
+        stdout_text,
+    )
+    if not chain:
+        problems.append("interceptor chain PASS marker missing details")
+    else:
+        runs, app_steps, net_steps, max_depth = (int(group) for group in chain.groups())
+        if runs <= 0 or (app_steps + net_steps) <= 0:
+            problems.append("interceptor chain was not traversed (runs=%d steps=%d)" % (runs, app_steps + net_steps))
+        if max_depth <= 0 or max_depth > 32:
+            problems.append("interceptor chain depth out of range: %d" % max_depth)
+        if (traits or {}).get("add_interceptor_refs") and (app_steps + net_steps) <= 0:
+            problems.append("extension declares OkHttp interceptors but none were invoked")
+    headers_marker = re.search(r"PASS headersBuilder: ([^\n]+)", stdout_text)
+    if not headers_marker:
+        problems.append("headersBuilder PASS marker missing")
+    else:
+        if (traits or {}).get("headers_builder_override") and "override exercised" not in headers_marker.group(1):
+            problems.append("headersBuilder() override from DEX was not exercised")
+    if (traits or {}).get("suspend_entries"):
+        if "via TachianimeContinuation" not in stdout_text:
+            problems.append("suspend AnimeHttpSource entry did not use TachianimeContinuation")
+    if real_http_enabled:
+        real_http = re.search(
+            r"PASS real HTTP: successes=(\d+) attempts=(\d+) networkFailures=(\d+) fixtureFallbacks=(\d+)",
+            stdout_text,
+        )
+        if not real_http:
+            problems.append("real HTTP PASS marker missing")
+        else:
+            successes, attempts, failures, fallbacks = (int(group) for group in real_http.groups())
+            if successes <= 0 or attempts <= 0:
+                problems.append("no real HTTP response completed through the interceptor chain")
+            if successes > attempts:
+                problems.append("inconsistent real HTTP counters")
+            if fallbacks > 0:
+                log("%s: INFO %d request(s) parsed deterministic fixture HTML after real HTTP refusal/error (real successes=%d)"
+                    % (label, fallbacks, successes))
     if "PASS elements backing fields:" in stdout_text:
         backing = re.search(r"PASS elements backing fields: (\d+) list\(s\), (\d+) element\(s\)", stdout_text)
         if not backing or int(backing.group(1)) <= 0 or int(backing.group(2)) <= 0:
             problems.append("elements backing-field verification count is zero")
+    for line in stdout_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("FAIL "):
+            problems.append(stripped[:200])
     if problems:
         for problem in problems:
             log("%s: FAIL (%s)" % (label, problem))
     return not problems
+
+
+def ensure_reentrant_scheduler_object(objects, build_dir, log_fn):
+    """Adds the nested native-callback guard to the E2E bjvm link when the vendored
+    roundrobin scheduler lacks it. The same guard must be applied to the app runtime:
+    without it, invoking an OkHttp interceptor (or headersBuilder) through
+    dv_vm_invoke_ref from a native shim re-enters the outer pending call and loops.
+    The patch is compiled into the E2E build directory only; Vendor/ is never modified."""
+    vendor_src = os.path.join(ROOT, "Vendor", "bjvm", "vm", "roundrobin_scheduler.c")
+    if not os.path.isfile(vendor_src):
+        return objects
+    with open(vendor_src, "r", encoding="utf-8") as handle:
+        source = handle.read()
+    if "rr_reentrant_depth" in source:
+        log_fn("bjvm scheduler already has the nested native-callback guard")
+        return objects
+    patched = source.replace(
+        '#include "exceptions.h"',
+        '#include "exceptions.h"\n\nstatic __thread int rr_reentrant_depth = 0;',
+        1,
+    )
+    step_old = "scheduler_status_t rr_scheduler_step(rr_scheduler *scheduler) {\n  impl *impl = scheduler->_impl;\n"
+    step_new = (
+        "scheduler_status_t rr_scheduler_step(rr_scheduler *scheduler) {\n"
+        "  if (rr_reentrant_depth > 0) {\n"
+        "    return SCHEDULER_RESULT_DONE;\n"
+        "  }\n"
+        "  impl *impl = scheduler->_impl;\n"
+    )
+    if step_old not in patched:
+        log_fn("roundrobin_scheduler.c layout changed; nested callback guard not applied")
+        return objects
+    patched = patched.replace(step_old, step_new, 1)
+    call_old = (
+        "  pending_call *call = &info->call_queue[0];\n"
+        "  future_t fut = call_interpreter(&call->call);\n"
+    )
+    call_new = (
+        "  pending_call *call = &info->call_queue[0];\n"
+        "  rr_reentrant_depth++;\n"
+        "  future_t fut = call_interpreter(&call->call);\n"
+        "  rr_reentrant_depth--;\n"
+    )
+    if call_old not in patched:
+        log_fn("roundrobin_scheduler.c step layout changed; nested callback guard not applied")
+        return objects
+    patched = patched.replace(call_old, call_new, 1)
+    run_old = (
+        "execution_record *rr_scheduler_run(rr_scheduler *scheduler, call_interpreter_t call) {\n"
+        "  vm_thread *thread = call.args.thread;\n"
+        "  thread_info *info = get_or_create_thread_info(scheduler->_impl, thread);\n"
+    )
+    run_new = (
+        "execution_record *rr_scheduler_run(rr_scheduler *scheduler, call_interpreter_t call) {\n"
+        "  vm_thread *thread = call.args.thread;\n"
+        "  if (rr_reentrant_depth > 0) {\n"
+        "    stack_value *args_copy = calloc(method_argc(call.args.method), sizeof(stack_value));\n"
+        "    memcpy(args_copy, call.args.args, sizeof(stack_value) * method_argc(call.args.method));\n"
+        "    call.args.args = args_copy;\n"
+        "    execution_record *rec = calloc(1, sizeof(execution_record));\n"
+        "    rec->status = SCHEDULER_RESULT_MORE;\n"
+        "    rec->vm = scheduler->vm;\n"
+        "    rec->thread = thread;\n"
+        "    rec->_impl = scheduler->_impl;\n"
+        "    rec->js_handle = -1;\n"
+        "    rr_reentrant_depth++;\n"
+        "    thread->stack.synchronous_depth++;\n"
+        "    future_t fut;\n"
+        "    int guard = 0;\n"
+        "    do {\n"
+        "      fut = call_interpreter(&call);\n"
+        "      if (fut.status != FUTURE_READY) {\n"
+        "        struct timespec ts = {0, 1000000};\n"
+        "        nanosleep(&ts, NULL);\n"
+        "      }\n"
+        "    } while (fut.status != FUTURE_READY && ++guard < 100000);\n"
+        "    thread->stack.synchronous_depth--;\n"
+        "    rr_reentrant_depth--;\n"
+        "    rec->status = fut.status == FUTURE_READY ? SCHEDULER_RESULT_DONE : SCHEDULER_RESULT_MORE;\n"
+        "    rec->returned = call._result;\n"
+        "    free(call.args.args);\n"
+        "    return rec;\n"
+        "  }\n"
+        "  thread_info *info = get_or_create_thread_info(scheduler->_impl, thread);\n"
+    )
+    if run_old not in patched:
+        log_fn("roundrobin_scheduler.c run layout changed; nested callback guard not applied")
+        return objects
+    patched = patched.replace(run_old, run_new, 1)
+    patched_path = os.path.join(build_dir, "roundrobin_scheduler_reentrant.c")
+    with open(patched_path, "w", encoding="utf-8") as handle:
+        handle.write(patched)
+    obj_path = os.path.join(build_dir, "roundrobin_scheduler_reentrant.o")
+    cmd = [
+        CC, "-std=gnu2x", "-g", "-O1", "-fno-omit-frame-pointer", "-w",
+        "-I", os.path.join(ROOT, "Vendor", "bjvm", "vm"),
+        "-I", os.path.join(ROOT, "Vendor", "bjvm", "vm", "wasm"),
+        "-I", os.path.join(ROOT, "Vendor", "bjvm", "vendor"),
+        "-I", os.path.join(ROOT, "Vendor", "bjvm", "bridge"),
+    ]
+    zlib_dir = os.path.join(build_dir, "zlib-1.3.1")
+    if os.path.isdir(zlib_dir):
+        cmd += ["-I", zlib_dir]
+    cmd += ["-c", patched_path, "-o", obj_path]
+    proc = run(cmd, capture=True)
+    if proc.returncode != 0:
+        log_fn("failed to compile nested-callback scheduler guard: %s" % ((proc.stderr or proc.stdout or "").strip()[:300]))
+        return objects
+    replaced = False
+    updated = []
+    for obj in objects:
+        if os.path.basename(obj).endswith("roundrobin_scheduler.o"):
+            updated.append(obj_path)
+            replaced = True
+        else:
+            updated.append(obj)
+    if not replaced:
+        updated.append(obj_path)
+    log_fn("nested native-callback scheduler guard enabled for E2E (Vendor/bjvm roundrobin_scheduler.c lacks it)")
+    return updated
 
 
 def bjvm_link_inputs(log_fn):
@@ -184,6 +373,7 @@ def bjvm_link_inputs(log_fn):
             for name in os.listdir(obj_dir)
             if name.endswith(".o") and name not in ("run_bjvm_selftest.o", "bridge_probe.o")
         )
+    objects = ensure_reentrant_scheduler_object(objects, build_dir, log_fn)
     zlib = os.path.join(build_dir, "zlib-1.3.1", "libz.a")
     libs = [zlib] if os.path.isfile(zlib) else ["-lz"]
     return objects, libs
@@ -395,8 +585,13 @@ def main(argv=None):
     parser.add_argument("--skip-fetch", action="store_true", help="reuse <work-dir>/manifest.json and extracted DEX")
     parser.add_argument("--live", action="store_true",
                         help="also fetch real public HTML over HTTPS and run the parse pipeline on it (env TACHIANIME_E2E_LIVE=1)")
+    parser.add_argument("--no-real-http", action="store_true",
+                        help="disable the real HTTP transport through the interceptor chain (fixture/live mode)")
     args = parser.parse_args(argv)
     live_enabled = args.live or str(os.environ.get("TACHIANIME_E2E_LIVE", "")).lower() in ("1", "true", "yes")
+    real_http_env = str(os.environ.get("TACHIANIME_E2E_REAL_HTTP", "1")).strip().lower()
+    real_http_enabled = (not args.no_real_http) and real_http_env not in ("0", "false", "no")
+    log("real HTTP end-to-end through indexed interceptor chain: %s" % ("enabled" if real_http_enabled else "disabled"))
 
     work_dir = os.path.abspath(args.work_dir)
     os.makedirs(work_dir, exist_ok=True)
@@ -497,6 +692,8 @@ def main(argv=None):
             os.remove(jar_path)
         run_env = os.environ.copy()
         run_env["TACHIANIME_JVM_RUNTIME_DIR"] = runtime_dir
+        run_env["TACHIANIME_E2E_REAL_HTTP"] = "1" if real_http_enabled else "0"
+        run_env.setdefault("TACHIANIME_E2E_ALLOW_FIXTURE_FALLBACK", "1")
         if args.verbose:
             run_env["TACHIANIME_SMOKE_TRACE"] = "1"
         proc = run([binary, label, runtime_dir, jar_path] + harness_dex_files, capture=True, env=run_env)
@@ -512,7 +709,7 @@ def main(argv=None):
             log("%s: FAIL (harness exit %d)" % (label, proc.returncode))
             failures.append(label)
             continue
-        if not verify_harness_output(label, proc.stdout or ""):
+        if not verify_harness_output(label, proc.stdout or "", real_http_enabled, source.get("traits")):
             failures.append(label)
             continue
         jar_failures, _main_class, _declared_count = verify_translated_jar(jar_path, harness_dex_files, label)
@@ -521,9 +718,9 @@ def main(argv=None):
                 log(message)
             failures.append(label)
             continue
-        log("%s: PASS (multi-DEX translation, ExtensionGenerated, setupPreferenceScreen, getFilterList, "
-            "getPopularAnime(1) + TachianimeContinuation, getSearchAnime(1, naruto), "
-            "Elements/ArrayList backing fields, network requests)"
+        log("%s: PASS (multi-DEX translation, ExtensionGenerated, getFilterList, "
+            "getPopularAnime(1) + getSearchAnime(1, naruto) via TachianimeContinuation, "
+            "indexed interceptor chain, headersBuilder, real HTTP, Elements/ArrayList backing fields)"
             % label)
 
         source_live = [(kind, info) for (live_slug, kind), info in live_fetched.items() if live_slug == slug]
@@ -532,6 +729,7 @@ def main(argv=None):
             if os.path.exists(live_jar_path):
                 os.remove(live_jar_path)
             live_env = run_env.copy()
+            live_env["TACHIANIME_E2E_REAL_HTTP"] = "0"
             live_env["TACHIANIME_E2E_LIVE_HTML_DIR"] = live_dir
             live_env["TACHIANIME_E2E_LIVE_ALLOW_EMPTY"] = "1"
             live_proc = run([binary, label + " [live]", runtime_dir, live_jar_path] + harness_dex_files,
@@ -553,7 +751,9 @@ def main(argv=None):
             if ("PASS runtime collection guard:" not in live_out or
                     "PASS elements backing fields:" not in live_out or
                     "PASS network:" not in live_out or
-                    "PASS source base class:" not in live_out):
+                    "PASS source base class:" not in live_out or
+                    "PASS interceptor chain:" not in live_out or
+                    "PASS headersBuilder:" not in live_out):
                 log("%s: FAIL live pass missing collection/network/base-class checks" % label)
                 failures.append(label + " [live]")
                 continue

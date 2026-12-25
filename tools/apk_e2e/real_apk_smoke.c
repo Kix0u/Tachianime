@@ -34,13 +34,19 @@
  * The extension ABI namespace is assembled at compile time so the source
  * never contains the historical project name as a single token.
  */
+#define _POSIX_C_SOURCE 200809L
 #include "CDalvikVM.h"
 
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #define ABI_NS "Leu/kanade/" "tachi" "yomi"
 #define ABI_SOURCE_PREFIX ABI_NS "/animesource/"
@@ -51,6 +57,13 @@
 #define MAX_STATES 2048
 #define MAX_CHILDREN 128
 #define MAX_UNKNOWN_LOG 60
+#define MAX_STATE_HEADERS 12
+#define MAX_INTERCEPTORS 16
+#define MAX_CHAIN_DEPTH 32
+#define MAX_BRIDGE_DEPTH 64
+#define REAL_HTTP_MAX_BODY (4 * 1024 * 1024)
+#define REAL_HTTP_MAX_HEADERS 12
+#define DEFAULT_UA_STRING "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 #define SYNTHETIC_HTML "<html><head><title>Anime</title></head><body></body></html>"
 
 /* Minimal DOM used to exercise the real Jsoup selectors of the extensions. */
@@ -168,6 +181,7 @@ typedef enum {
     ST_CALL,
     ST_RESPONSE,
     ST_RESPONSE_BUILDER,
+    ST_CHAIN,
     ST_BODY,
     ST_MEDIA,
     ST_DOCUMENT,
@@ -208,6 +222,26 @@ typedef struct {
     int cont_resumed;
     int cont_failure;
     char cont_error[512];
+    /* OkHttp request/response model and indexed interceptor chain state. */
+    char method[16];
+    char body[2048];
+    int status_code;
+    uint32_t request_ref;
+    uint32_t response_ref;
+    uint32_t call_ref;
+    uint32_t app_interceptors[MAX_INTERCEPTORS];
+    int app_interceptor_count;
+    uint32_t network_interceptors[MAX_INTERCEPTORS];
+    int network_interceptor_count;
+    int chain_index;
+    int chain_depth;
+    int executed;
+    int executing;
+    int real_fetch;
+    int fixture_fallback;
+    int header_count;
+    char header_names[MAX_STATE_HEADERS][96];
+    char header_values[MAX_STATE_HEADERS][384];
 } obj_state;
 
 typedef struct {
@@ -234,6 +268,39 @@ typedef struct {
     char http_request_urls[16][512];
     int live_html_used;
     int fixture_html_used;
+    /* Real HTTP + interceptor chain verification counters. */
+    int real_http_enabled;
+    int allow_fixture_fallback;
+    int real_http_attempts;
+    int real_http_successes;
+    int real_http_failures;
+    int real_http_codes[24];
+    int real_http_code_count;
+    int fixture_fallbacks;
+    int chain_runs;
+    int interceptor_steps;
+    int app_interceptor_steps;
+    int network_interceptor_steps;
+    int max_chain_depth;
+    int chain_errors;
+    int execution_depth;
+    int bridge_depth;
+    int bridge_max_depth;
+    int bridge_failures;
+    int headers_builder_calls;
+    int headers_builder_overrides;
+    int headers_get_calls;
+    int headers_get_overrides;
+    int headers_recursion_guards;
+    int headers_custom_entries;
+    int has_headers_builder_override;
+    int has_get_headers_override;
+    int has_suspend_entry;
+    int has_interceptor_class;
+    uint32_t headers_guard_receivers[16];
+    int headers_guard_depth;
+    char *owned_buffers[512];
+    int owned_buffer_count;
 } smoke_ctx;
 
 /* ------------------------------------------------------------------------- */
@@ -504,6 +571,223 @@ static const char *state_html(smoke_ctx *ctx, uint32_t ref) {
     obj_state *st = state_for(ctx, ref, 0);
     if (!st) return "";
     return st->html ? st->html : st->text;
+}
+
+/* ------------------------------------------------------------------------- */
+/* OkHttp headers, request/response state and interceptor chain helpers      */
+/* ------------------------------------------------------------------------- */
+
+static char *smoke_owned_buffer(smoke_ctx *ctx, size_t size) {
+    char *buffer = (char *)calloc(size + 1, 1);
+    if (!buffer) return NULL;
+    if (ctx->owned_buffer_count < (int)(sizeof(ctx->owned_buffers) / sizeof(ctx->owned_buffers[0]))) {
+        ctx->owned_buffers[ctx->owned_buffer_count++] = buffer;
+    }
+    return buffer;
+}
+
+static int header_name_equals(const char *left, const char *right) {
+    if (!left || !right) return 0;
+    while (*left && *right) {
+        if (tolower((unsigned char)*left) != tolower((unsigned char)*right)) return 0;
+        left++;
+        right++;
+    }
+    return *left == 0 && *right == 0;
+}
+
+static void state_headers_clear(obj_state *st) {
+    if (st) st->header_count = 0;
+}
+
+static const char *state_header_get(const obj_state *st, const char *name) {
+    if (!st || !name || !name[0]) return NULL;
+    for (int i = 0; i < st->header_count; i++) {
+        if (header_name_equals(st->header_names[i], name)) return st->header_values[i];
+    }
+    return NULL;
+}
+
+static void state_header_add(obj_state *st, const char *name, const char *value) {
+    if (!st || !name || !name[0]) return;
+    if (!value) value = "";
+    if (st->header_count < MAX_STATE_HEADERS) {
+        snprintf(st->header_names[st->header_count], sizeof(st->header_names[st->header_count]), "%s", name);
+        snprintf(st->header_values[st->header_count], sizeof(st->header_values[st->header_count]), "%s", value);
+        st->header_count++;
+        return;
+    }
+    /* Keep the last entry of an overflowing header list so User-Agent and auth stay visible. */
+    snprintf(st->header_names[MAX_STATE_HEADERS - 1], sizeof(st->header_names[0]), "%s", name);
+    snprintf(st->header_values[MAX_STATE_HEADERS - 1], sizeof(st->header_values[0]), "%s", value);
+}
+
+static void state_header_set(obj_state *st, const char *name, const char *value) {
+    if (!st || !name || !name[0]) return;
+    if (!value) value = "";
+    int write = 0;
+    for (int i = 0; i < st->header_count; i++) {
+        if (header_name_equals(st->header_names[i], name)) {
+            if (write == 0) {
+                snprintf(st->header_names[write], sizeof(st->header_names[write]), "%s", name);
+                snprintf(st->header_values[write], sizeof(st->header_values[write]), "%s", value);
+                write++;
+            }
+        } else if (write != i) {
+            snprintf(st->header_names[write], sizeof(st->header_names[write]), "%s", st->header_names[i]);
+            snprintf(st->header_values[write], sizeof(st->header_values[write]), "%s", st->header_values[i]);
+            write++;
+        } else {
+            write++;
+        }
+    }
+    if (write == 0) {
+        state_header_add(st, name, value);
+    } else {
+        st->header_count = write;
+    }
+}
+
+static void state_header_remove(obj_state *st, const char *name) {
+    if (!st || !name) return;
+    int write = 0;
+    for (int i = 0; i < st->header_count; i++) {
+        if (header_name_equals(st->header_names[i], name)) continue;
+        if (write != i) {
+            snprintf(st->header_names[write], sizeof(st->header_names[write]), "%s", st->header_names[i]);
+            snprintf(st->header_values[write], sizeof(st->header_values[write]), "%s", st->header_values[i]);
+        }
+        write++;
+    }
+    st->header_count = write;
+}
+
+static void state_headers_copy(obj_state *dst, const obj_state *src) {
+    if (!dst || !src) return;
+    dst->header_count = src->header_count;
+    for (int i = 0; i < src->header_count && i < MAX_STATE_HEADERS; i++) {
+        snprintf(dst->header_names[i], sizeof(dst->header_names[i]), "%s", src->header_names[i]);
+        snprintf(dst->header_values[i], sizeof(dst->header_values[i]), "%s", src->header_values[i]);
+    }
+}
+
+static uint32_t make_default_headers_builder(smoke_ctx *ctx) {
+    uint32_t ref = make_state_object(ctx, "Lokhttp3/Headers$Builder;", ST_HEADERS_BUILDER, "");
+    obj_state *st = state_for(ctx, ref, 0);
+    if (st) {
+        state_headers_clear(st);
+        state_header_set(st, "User-Agent", DEFAULT_UA_STRING);
+    }
+    return ref;
+}
+
+static uint32_t make_headers_from_builder(smoke_ctx *ctx, uint32_t builder_ref) {
+    obj_state *builder = state_for(ctx, builder_ref, 0);
+    uint32_t ref = make_state_object(ctx, "Lokhttp3/Headers;", ST_HEADERS, "");
+    obj_state *headers = state_for(ctx, ref, 0);
+    if (headers) {
+        state_headers_clear(headers);
+        if (builder) state_headers_copy(headers, builder);
+        if (!state_header_get(headers, "User-Agent")) state_header_set(headers, "User-Agent", DEFAULT_UA_STRING);
+    }
+    return ref;
+}
+
+static uint32_t make_default_headers(smoke_ctx *ctx) {
+    uint32_t builder = make_default_headers_builder(ctx);
+    return make_headers_from_builder(ctx, builder);
+}
+
+static const char *ref_url_text(smoke_ctx *ctx, uint32_t ref) {
+    if (!ctx || !ref) return "";
+    const char *direct = dv_string_cstr(ctx->vm, ref);
+    if (direct && direct[0]) return direct;
+    obj_state *st = state_for(ctx, ref, 0);
+    if (st && st->text[0]) return st->text;
+    return "";
+}
+
+static const char *state_method_text(smoke_ctx *ctx, uint32_t ref) {
+    obj_state *st = state_for(ctx, ref, 0);
+    if (st && st->method[0]) return st->method;
+    return "GET";
+}
+
+static uint32_t make_request_state(smoke_ctx *ctx, const char *method, const char *url, uint32_t headers_ref, const char *body) {
+    uint32_t ref = make_state_object(ctx, "Lokhttp3/Request;", ST_REQUEST, url ? url : "");
+    obj_state *st = state_for(ctx, ref, 0);
+    if (!st) return ref;
+    snprintf(st->method, sizeof(st->method), "%s", (method && method[0]) ? method : "GET");
+    state_headers_clear(st);
+    obj_state *headers = headers_ref ? state_for(ctx, headers_ref, 0) : NULL;
+    if (headers && headers->kind == ST_HEADERS && headers->header_count > 0) {
+        state_headers_copy(st, headers);
+    }
+    if (!state_header_get(st, "User-Agent")) state_header_set(st, "User-Agent", DEFAULT_UA_STRING);
+    if (body && body[0]) snprintf(st->body, sizeof(st->body), "%s", body);
+    return ref;
+}
+
+static uint32_t make_interceptor_list(smoke_ctx *ctx, uint32_t owner_ref, int network_list) {
+    const char *list_name = network_list ? "networkInterceptors" : "interceptors";
+    uint32_t ref = new_host_list(ctx, list_name);
+    obj_state *list = state_for(ctx, ref, 0);
+    obj_state *owner = state_for(ctx, owner_ref, 0);
+    if (!list || !owner) return ref;
+    list->parent = owner_ref;
+    snprintf(list->key, sizeof(list->key), "%s", list_name);
+    list->child_count = 0;
+    int count = network_list ? owner->network_interceptor_count : owner->app_interceptor_count;
+    for (int i = 0; i < count && i < MAX_INTERCEPTORS; i++) {
+        uint32_t item = network_list ? owner->network_interceptors[i] : owner->app_interceptors[i];
+        if (item) list->children[list->child_count++] = item;
+    }
+    return ref;
+}
+
+static void sync_interceptor_list(smoke_ctx *ctx, uint32_t list_ref) {
+    obj_state *list = state_for(ctx, list_ref, 0);
+    if (!list || !list->key[0] || list->parent == 0) return;
+    int network_list = strcmp(list->key, "networkInterceptors") == 0;
+    if (!network_list && strcmp(list->key, "interceptors") != 0) return;
+    obj_state *owner = state_for(ctx, list->parent, 0);
+    if (!owner) return;
+    int count = list->child_count;
+    if (count > MAX_INTERCEPTORS) count = MAX_INTERCEPTORS;
+    if (network_list) {
+        owner->network_interceptor_count = count;
+        for (int i = 0; i < count; i++) owner->network_interceptors[i] = list->children[i];
+    } else {
+        owner->app_interceptor_count = count;
+        for (int i = 0; i < count; i++) owner->app_interceptors[i] = list->children[i];
+    }
+}
+
+static int headers_guard_active(smoke_ctx *ctx, uint32_t receiver) {
+    for (int i = 0; i < ctx->headers_guard_depth; i++) {
+        if (ctx->headers_guard_receivers[i] == receiver) return 1;
+    }
+    return 0;
+}
+
+static void headers_guard_push(smoke_ctx *ctx, uint32_t receiver) {
+    if (ctx->headers_guard_depth < (int)(sizeof(ctx->headers_guard_receivers) / sizeof(ctx->headers_guard_receivers[0]))) {
+        ctx->headers_guard_receivers[ctx->headers_guard_depth++] = receiver;
+    }
+}
+
+static void headers_guard_pop(smoke_ctx *ctx, uint32_t receiver) {
+    if (ctx->headers_guard_depth > 0 && ctx->headers_guard_receivers[ctx->headers_guard_depth - 1] == receiver) {
+        ctx->headers_guard_depth--;
+        return;
+    }
+    for (int i = 0; i < ctx->headers_guard_depth; i++) {
+        if (ctx->headers_guard_receivers[i] == receiver) {
+            for (int j = i + 1; j < ctx->headers_guard_depth; j++) ctx->headers_guard_receivers[j - 1] = ctx->headers_guard_receivers[j];
+            ctx->headers_guard_depth--;
+            return;
+        }
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1014,6 +1298,7 @@ static uint32_t make_tachianime_continuation(smoke_ctx *ctx) {
             memset(&st->cont_result, 0, sizeof(st->cont_result));
             st->cont_result.kind = DV_KIND_VOID;
         }
+        if (ctx->trace) fprintf(stderr, "    [chain] created TachianimeContinuation #%u\n", ref);
     }
     return ref;
 }
@@ -1501,6 +1786,15 @@ static const char *live_html_for_url(const char *url) {
     } else if (strstr(url, "anime-sama") != NULL) {
         slug = "anime-sama";
         kind = strstr(url, "search=") != NULL ? "search" : "popular";
+    } else if (strstr(url, "voiranime") != NULL) {
+        slug = "voiranime";
+        kind = (strstr(url, "s=naruto") != NULL || strstr(url, "search") != NULL) ? "search" : "popular";
+    } else if (strstr(url, "anime4up") != NULL || strstr(url, "animee4up") != NULL) {
+        slug = "anime4up";
+        kind = (strstr(url, "search_param") != NULL || strstr(url, "s=naruto") != NULL) ? "search" : "popular";
+    } else if (strstr(url, "animegg") != NULL) {
+        slug = "animegg";
+        kind = strstr(url, "search") != NULL ? "search" : "popular";
     } else {
         return NULL;
     }
@@ -1517,41 +1811,413 @@ static void record_http_request(smoke_ctx *ctx, const char *url) {
     if (!ctx) return;
     int index = ctx->http_request_count < 16 ? ctx->http_request_count : 15;
     if (index >= 0) {
-        snprintf(ctx->http_request_urls[index], sizeof(ctx->http_request_urls[index]), "%s",
+        snprintf(ctx->http_request_urls[index], sizeof(ctx->http_request_urls[index]), "%.500s",
                  url && url[0] ? url : "<unknown>");
     }
     ctx->http_request_count++;
 }
 
-static uint32_t make_response_for_url(smoke_ctx *ctx, const char *url) {
-    record_http_request(ctx, url);
-    const char *html = live_html_for_url(url);
-    if (html) {
-        ctx->live_html_used++;
-        printf("  [live] fetched real HTML for %s (%zu bytes)\n", url ? url : "", strlen(html));
-    } else {
-        html = fixture_html_for_url(url);
-        ctx->fixture_html_used++;
+static int smoke_lower_contains(const char *text, const char *needle) {
+    if (!text || !needle || !needle[0]) return 0;
+    size_t nlen = strlen(needle);
+    for (const char *p = text; *p; p++) {
+        size_t i = 0;
+        while (i < nlen && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) i++;
+        if (i == nlen) return 1;
     }
+    return 0;
+}
+
+static int real_html_unusable(int code, const char *body) {
+    if (code < 200 || code > 299) return 1;
+    size_t len = body ? strlen(body) : 0;
+    if (len < 512) return 1;
+    if (len < 30000 && (smoke_lower_contains(body, "just a moment...") || smoke_lower_contains(body, "cf-chl") ||
+                        smoke_lower_contains(body, "challenge-platform") || smoke_lower_contains(body, "attention required"))) {
+        return 1;
+    }
+    if (len < 20000 && (smoke_lower_contains(body, "transfert vers") || smoke_lower_contains(body, "domain is for sale"))) {
+        return 1;
+    }
+    return 0;
+}
+
+/* Performs one real HTTP(S) request with the request method, URL, headers and body.
+ * Uses the system curl binary via fork/execvp (no shell parsing) and a bounded body file. */
+static int smoke_curl_fetch(smoke_ctx *ctx, uint32_t request_ref, int *out_code, char **out_body,
+                            char *err, size_t errlen) {
+    obj_state *req = state_for(ctx, request_ref, 0);
+    if (!req || !req->text[0]) {
+        snprintf(err, errlen, "Requete HTTP non initialisee.");
+        return 0;
+    }
+    const char *url = req->text;
+    if (strncmp(url, "http://", 7) != 0 && strncmp(url, "https://", 8) != 0) {
+        snprintf(err, errlen, "URL HTTP invalide : %.200s", url);
+        return 0;
+    }
+    static int counter = 0;
+    counter++;
+    char body_path[256];
+    char err_path[256];
+    snprintf(body_path, sizeof(body_path), "/tmp/tachianime-e2e-%ld-%d.body", (long)getpid(), counter);
+    snprintf(err_path, sizeof(err_path), "/tmp/tachianime-e2e-%ld-%d.err", (long)getpid(), counter);
+    int pipefd[2];
+    if (pipe(pipefd) != 0) {
+        snprintf(err, errlen, "pipe impossible : %s", strerror(errno));
+        return 0;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        snprintf(err, errlen, "fork impossible : %s", strerror(errno));
+        return 0;
+    }
+    if (pid == 0) {
+        close(pipefd[0]);
+        dup2(pipefd[1], STDOUT_FILENO);
+        close(pipefd[1]);
+        int errfd = open(err_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (errfd >= 0) {
+            dup2(errfd, STDERR_FILENO);
+            close(errfd);
+        }
+        char *argv[80];
+        int n = 0;
+        char header_lines[MAX_STATE_HEADERS][512];
+        char method[16];
+        snprintf(method, sizeof(method), "%s", req->method[0] ? req->method : "GET");
+        argv[n++] = "curl";
+        argv[n++] = "-sS";
+        argv[n++] = "-L";
+        argv[n++] = "--compressed";
+        argv[n++] = "--max-time";
+        argv[n++] = "25";
+        argv[n++] = "-o";
+        argv[n++] = body_path;
+        argv[n++] = "-w";
+        argv[n++] = "%{http_code}";
+        if (strcmp(method, "GET") != 0) {
+            argv[n++] = "-X";
+            argv[n++] = method;
+        }
+        int has_ua = 0;
+        for (int i = 0; i < req->header_count && i < MAX_STATE_HEADERS && n < 68; i++) {
+            snprintf(header_lines[i], sizeof(header_lines[i]), "%s: %s", req->header_names[i], req->header_values[i]);
+            argv[n++] = "-H";
+            argv[n++] = header_lines[i];
+            if (header_name_equals(req->header_names[i], "User-Agent")) has_ua = 1;
+        }
+        if (!has_ua) {
+            argv[n++] = "-A";
+            argv[n++] = DEFAULT_UA_STRING;
+        }
+        if (req->body[0] && n < 74) {
+            argv[n++] = "--data-binary";
+            argv[n++] = req->body;
+        }
+        argv[n++] = (char *)url;
+        argv[n] = NULL;
+        execvp("curl", argv);
+        _exit(127);
+    }
+    close(pipefd[1]);
+    char status_buf[64] = {0};
+    size_t used = 0;
+    ssize_t got;
+    while ((got = read(pipefd[0], status_buf + used, sizeof(status_buf) - 1 - used)) > 0) {
+        used += (size_t)got;
+        if (used >= sizeof(status_buf) - 1) break;
+    }
+    close(pipefd[0]);
+    int wstatus = 0;
+    waitpid(pid, &wstatus, 0);
+    int code = atoi(status_buf);
+    if (out_code) *out_code = code;
+    if (!WIFEXITED(wstatus) || WEXITSTATUS(wstatus) != 0 || code <= 0) {
+        char detail[192] = {0};
+        FILE *ef = fopen(err_path, "rb");
+        if (ef) {
+            size_t n = fread(detail, 1, sizeof(detail) - 1, ef);
+            detail[n] = 0;
+            fclose(ef);
+            for (size_t i = 0; i < n; i++) {
+                if (detail[i] == '\n' || detail[i] == '\r') detail[i] = ' ';
+            }
+        }
+        snprintf(err, errlen, "%s", detail[0] ? detail : "curl a echoue");
+        unlink(body_path);
+        unlink(err_path);
+        return 0;
+    }
+    unlink(err_path);
+    FILE *bf = fopen(body_path, "rb");
+    if (!bf) {
+        snprintf(err, errlen, "corps HTTP illisible");
+        unlink(body_path);
+        return 0;
+    }
+    fseek(bf, 0, SEEK_END);
+    long size = ftell(bf);
+    if (size < 0) size = 0;
+    if ((unsigned long)size > REAL_HTTP_MAX_BODY) size = REAL_HTTP_MAX_BODY;
+    fseek(bf, 0, SEEK_SET);
+    char *body = smoke_owned_buffer(ctx, (size_t)size + 1);
+    if (!body) {
+        fclose(bf);
+        unlink(body_path);
+        snprintf(err, errlen, "memoire insuffisante pour la reponse HTTP");
+        return 0;
+    }
+    size_t nread = fread(body, 1, (size_t)size, bf);
+    body[nread] = 0;
+    fclose(bf);
+    unlink(body_path);
+    if (out_body) *out_body = body;
+    return 1;
+}
+
+static uint32_t make_response_state(smoke_ctx *ctx, uint32_t request_ref, const char *url, int code,
+                                    const char *html, int real_fetch, int fixture_fallback) {
     uint32_t ref = dv_new_object(ctx->vm, "Lokhttp3/Response;");
     if (ref == 0) return 0;
     obj_state *st = state_set_kind(ctx, ref, ST_RESPONSE, "Lokhttp3/Response;");
     if (st) {
         snprintf(st->text, sizeof(st->text), "%s", url ? url : "");
-        st->html = html;
+        st->html = html ? html : SYNTHETIC_HTML;
+        st->status_code = code;
+        st->request_ref = request_ref;
+        st->real_fetch = real_fetch;
+        st->fixture_fallback = fixture_fallback;
     }
     return ref;
 }
 
-static const char *object_url_from_args(smoke_ctx *ctx, const dv_value *args, int argc) {
-    for (int i = 0; i < argc && i < 3; i++) {
-        if (args[i].kind != DV_KIND_OBJECT || args[i].ref == 0) continue;
-        const char *direct = dv_string_cstr(ctx->vm, args[i].ref);
-        if (direct && strstr(direct, "://")) return direct;
-        obj_state *st = state_for(ctx, args[i].ref, 0);
-        if (st && st->text[0]) return st->text;
+static uint32_t perform_transport_response(smoke_ctx *ctx, uint32_t request_ref, char *err, size_t errlen) {
+    obj_state *req = state_for(ctx, request_ref, 0);
+    if (!req || req->kind != ST_REQUEST || !req->text[0]) {
+        snprintf(err, errlen, "Requete HTTP non initialisee.");
+        return 0;
     }
-    return "";
+    const char *url = req->text;
+    record_http_request(ctx, url);
+    const char *html = NULL;
+    int code = 200;
+    int used_real = 0;
+    int used_fallback = 0;
+    if (ctx->real_http_enabled) {
+        ctx->real_http_attempts++;
+        int real_code = 0;
+        char *real_body = NULL;
+        char curl_err[256] = {0};
+        int ok = smoke_curl_fetch(ctx, request_ref, &real_code, &real_body, curl_err, sizeof(curl_err));
+        if (ok) {
+            ctx->real_http_successes++;
+            if (ctx->real_http_code_count < (int)(sizeof(ctx->real_http_codes) / sizeof(ctx->real_http_codes[0]))) {
+                ctx->real_http_codes[ctx->real_http_code_count++] = real_code;
+            }
+            if (!real_html_unusable(real_code, real_body)) {
+                html = real_body;
+                code = real_code;
+                used_real = 1;
+            } else {
+                printf("  [http] reponse reelle inutilisable pour %s (HTTP %d, %zu octets) ; repli deterministe\n",
+                       url, real_code, real_body ? strlen(real_body) : (size_t)0);
+            }
+        } else {
+            ctx->real_http_failures++;
+            printf("  [http] requete reelle impossible pour %s (%s) ; repli deterministe\n",
+                   url, curl_err[0] ? curl_err : "erreur reseau");
+        }
+    }
+    if (!used_real) {
+        if (!ctx->allow_fixture_fallback) {
+            snprintf(err, errlen, "Requete HTTP reelle impossible pour %.200s.", url);
+            return 0;
+        }
+        const char *live = live_html_for_url(url);
+        if (live) {
+            html = live;
+            ctx->live_html_used++;
+            used_fallback = 1;
+            printf("  [live] fetched real HTML for %s (%zu bytes)\n", url, strlen(live));
+        } else {
+            html = fixture_html_for_url(url);
+            ctx->fixture_html_used++;
+            ctx->fixture_fallbacks++;
+            used_fallback = 1;
+        }
+        code = 200;
+        printf("  [http] fixture HTML utilisee pour %s (repli=%d)\n", url, ctx->fixture_fallbacks);
+    }
+    uint32_t ref = make_response_state(ctx, request_ref, url, code, html, used_real, used_fallback);
+    if (ref == 0) {
+        snprintf(err, errlen, "Allocation de la reponse HTTP impossible.");
+        return 0;
+    }
+    return ref;
+}
+
+static int chain_interceptor_count(const obj_state *chain) {
+    if (!chain) return 0;
+    int total = chain->app_interceptor_count + chain->network_interceptor_count;
+    if (total > MAX_INTERCEPTORS * 2) total = MAX_INTERCEPTORS * 2;
+    return total;
+}
+
+static uint32_t chain_interceptor_at(const obj_state *chain, int index) {
+    if (!chain) return 0;
+    if (index < chain->app_interceptor_count) return chain->app_interceptors[index];
+    int network_index = index - chain->app_interceptor_count;
+    if (network_index >= 0 && network_index < chain->network_interceptor_count) {
+        return chain->network_interceptors[network_index];
+    }
+    return 0;
+}
+
+static uint32_t run_interceptor_chain(smoke_ctx *ctx, uint32_t chain_ref, char *err, size_t errlen);
+static uint32_t execute_call_chain(smoke_ctx *ctx, uint32_t call_ref, char *err, size_t errlen);
+
+static uint32_t run_interceptor_chain(smoke_ctx *ctx, uint32_t chain_ref, char *err, size_t errlen) {
+    obj_state *chain = state_for(ctx, chain_ref, 0);
+    if (!chain || chain->kind != ST_CHAIN) {
+        snprintf(err, errlen, "Chaine d'intercepteurs HTTP non initialisee.");
+        return 0;
+    }
+    int total = chain_interceptor_count(chain);
+    if (chain->chain_index >= total) {
+        /* Index exhaustion executes the real transport directly, never Call.execute again. */
+        return perform_transport_response(ctx, chain->request_ref, err, errlen);
+    }
+    if (chain->chain_depth >= MAX_CHAIN_DEPTH) {
+        ctx->chain_errors++;
+        snprintf(err, errlen, "Profondeur de chaine d'intercepteurs HTTP excessive (> %d).", MAX_CHAIN_DEPTH);
+        return 0;
+    }
+    if (ctx->bridge_depth >= MAX_BRIDGE_DEPTH) {
+        ctx->bridge_failures++;
+        snprintf(err, errlen, "Recursion Swift/JVM excessive (> %d niveaux) dans la chaine d'intercepteurs HTTP.", MAX_BRIDGE_DEPTH);
+        return 0;
+    }
+    int index = chain->chain_index;
+    uint32_t interceptor = chain_interceptor_at(chain, index);
+    if (interceptor == 0) {
+        chain->chain_index = index + 1;
+        return run_interceptor_chain(ctx, chain_ref, err, errlen);
+    }
+    chain->chain_index = index + 1;
+    chain->chain_depth++;
+    if (chain->chain_depth > ctx->max_chain_depth) ctx->max_chain_depth = chain->chain_depth;
+    ctx->interceptor_steps++;
+    if (index < chain->app_interceptor_count) ctx->app_interceptor_steps++;
+    else ctx->network_interceptor_steps++;
+    ctx->bridge_depth++;
+    if (ctx->bridge_depth > ctx->bridge_max_depth) ctx->bridge_max_depth = ctx->bridge_depth;
+    dv_value arg;
+    memset(&arg, 0, sizeof(arg));
+    arg.kind = DV_KIND_OBJECT;
+    arg.ref = chain_ref;
+    dv_value result;
+    memset(&result, 0, sizeof(result));
+    char invoke_err[1024] = {0};
+    if (ctx->trace) {
+        char resolved[256] = {0};
+        if (dv_vm_resolve_signature(ctx->vm, interceptor, "intercept", 1, resolved, sizeof(resolved)) == DV_OK) {
+            fprintf(stderr, "    [chain] resolved interceptor #%u intercept%s\n", interceptor, resolved);
+        }
+    }
+    int rc = dv_vm_invoke_ref(ctx->vm, interceptor, "intercept",
+                              "(Lokhttp3/Interceptor$Chain;)Lokhttp3/Response;",
+                              &arg, 1, &result, invoke_err, sizeof(invoke_err));
+    if (rc != DV_OK) {
+        if (ctx->trace) {
+            fprintf(stderr, "    [chain] primary intercept failed: %s\n", invoke_err);
+        }
+        memset(&result, 0, sizeof(result));
+        invoke_err[0] = 0;
+        rc = dv_vm_invoke_ref(ctx->vm, interceptor, "intercept", "(Ljava/lang/Object;)Ljava/lang/Object;",
+                              &arg, 1, &result, invoke_err, sizeof(invoke_err));
+    }
+    ctx->bridge_depth--;
+    chain->chain_depth--;
+    if (rc != DV_OK) {
+        ctx->chain_errors++;
+        snprintf(err, errlen, "Intercepteur HTTP en echec : %s", invoke_err[0] ? invoke_err : "erreur inconnue");
+        return 0;
+    }
+    if (result.kind != DV_KIND_OBJECT || result.ref == 0) {
+        ctx->chain_errors++;
+        snprintf(err, errlen, "Intercepteur HTTP sans reponse.");
+        return 0;
+    }
+    if (ctx->trace) {
+        fprintf(stderr, "    [chain] step %d/%d interceptor #%u -> Response#%u\n", index + 1, total,
+                interceptor, result.ref);
+    }
+    return result.ref;
+}
+
+static uint32_t execute_call_chain(smoke_ctx *ctx, uint32_t call_ref, char *err, size_t errlen) {
+    obj_state *call = state_for(ctx, call_ref, 0);
+    if (!call || call->kind != ST_CALL) {
+        snprintf(err, errlen, "Appel HTTP non initialise.");
+        return 0;
+    }
+    if (call->response_ref) return call->response_ref;
+    if (call->executing) {
+        ctx->chain_errors++;
+        snprintf(err, errlen, "Reentrance de l'appel HTTP interdite (Call.execute deja actif).");
+        return 0;
+    }
+    if (ctx->execution_depth >= MAX_CHAIN_DEPTH) {
+        ctx->chain_errors++;
+        snprintf(err, errlen, "Profondeur d'execution HTTP excessive (> %d appels imbriques).", MAX_CHAIN_DEPTH);
+        return 0;
+    }
+    ctx->execution_depth++;
+    call->executing = 1;
+    uint32_t response_ref = 0;
+    int total = call->app_interceptor_count + call->network_interceptor_count;
+    if (call->request_ref == 0) {
+        snprintf(err, errlen, "Requete HTTP absente pour cet appel.");
+    } else if (total == 0) {
+        response_ref = perform_transport_response(ctx, call->request_ref, err, errlen);
+    } else {
+        uint32_t chain_ref = dv_new_object(ctx->vm, "Lokhttp3/RealInterceptorChain;");
+        obj_state *chain = state_set_kind(ctx, chain_ref, ST_CHAIN, "Lokhttp3/RealInterceptorChain;");
+        if (!chain || chain_ref == 0) {
+            snprintf(err, errlen, "Allocation de la chaine d'intercepteurs HTTP impossible.");
+        } else {
+            chain->request_ref = call->request_ref;
+            chain->call_ref = call_ref;
+            chain->app_interceptor_count = call->app_interceptor_count;
+            chain->network_interceptor_count = call->network_interceptor_count;
+            for (int i = 0; i < call->app_interceptor_count && i < MAX_INTERCEPTORS; i++) {
+                chain->app_interceptors[i] = call->app_interceptors[i];
+            }
+            for (int i = 0; i < call->network_interceptor_count && i < MAX_INTERCEPTORS; i++) {
+                chain->network_interceptors[i] = call->network_interceptors[i];
+            }
+            chain->chain_index = 0;
+            chain->chain_depth = 0;
+            ctx->chain_runs++;
+            response_ref = run_interceptor_chain(ctx, chain_ref, err, errlen);
+            if (response_ref && chain->request_ref) call->request_ref = chain->request_ref;
+        }
+    }
+    call->executing = 0;
+    ctx->execution_depth--;
+    if (response_ref) {
+        call->executed = 1;
+        call->response_ref = response_ref;
+    }
+    return response_ref;
+}
+
+static int raise_vm_error(smoke_ctx *ctx, const char *message) {
+    dv_vm_raise_message(ctx->vm, message && message[0] ? message : "Erreur native inconnue.");
+    return -1;
 }
 
 static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char *method,
@@ -1601,9 +2267,40 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
             return 1;
         }
         if (strcmp(base, "awaitSuccess") == 0 || strcmp(base, "await") == 0) {
-            const char *url = object_url_from_args(ctx, args, argc);
-            uint32_t ref = make_response_for_url(ctx, url);
-            set_object(out, ref);
+            uint32_t call_ref = 0;
+            uint32_t response_ref = 0;
+            for (int i = 0; i < argc; i++) {
+                if (args[i].kind != DV_KIND_OBJECT || args[i].ref == 0) continue;
+                obj_state *st = state_for(ctx, args[i].ref, 0);
+                if (st && st->kind == ST_CALL) {
+                    call_ref = args[i].ref;
+                    break;
+                }
+                if (st && st->kind == ST_RESPONSE) response_ref = args[i].ref;
+            }
+            if (call_ref != 0) {
+                char err[512] = {0};
+                if (ctx->trace) fprintf(stderr, "    [chain] %s call=#%u\n", base, call_ref);
+                response_ref = execute_call_chain(ctx, call_ref, err, sizeof(err));
+                if (!response_ref) {
+                    return raise_vm_error(ctx, err[0] ? err : "Echec de l'appel HTTP.");
+                }
+                if (ctx->trace) fprintf(stderr, "    [chain] %s call=#%u -> response=#%u\n", base, call_ref, response_ref);
+            }
+            if (response_ref == 0) {
+                return raise_vm_error(ctx, "Appel HTTP absent pour await.");
+            }
+            if (strcmp(base, "awaitSuccess") == 0) {
+                obj_state *rst = state_for(ctx, response_ref, 0);
+                int code = (rst && rst->status_code > 0) ? rst->status_code : 200;
+                if (code < 200 || code > 299) {
+                    char msg[256];
+                    const char *body = state_html(ctx, response_ref);
+                    snprintf(msg, sizeof(msg), "HTTP %d : %.180s", code, body ? body : "");
+                    return raise_vm_error(ctx, msg);
+                }
+            }
+            set_object(out, response_ref);
             return 1;
         }
         neutral_for_sig(ctx, sig, out);
@@ -1621,25 +2318,44 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
         if (strcmp(base, "GET") == 0 || strcmp(base, "GET_CACHE") == 0 || strcmp(base, "POST") == 0 ||
             strcmp(base, "POST_CACHE") == 0 || strcmp(base, "PUT") == 0 || strcmp(base, "DELETE") == 0 ||
             strcmp(base, "HEAD") == 0 || strcmp(base, "PATCH") == 0 || strcmp(base, "OPTIONS") == 0) {
+            const char *method = (strncmp(base, "GET", 3) == 0) ? "GET" : base;
+            if (strncmp(base, "POST", 4) == 0) method = "POST";
+            else if (strncmp(base, "PUT", 3) == 0) method = "PUT";
+            else if (strncmp(base, "DELETE", 6) == 0) method = "DELETE";
+            else if (strncmp(base, "HEAD", 4) == 0) method = "HEAD";
+            else if (strncmp(base, "PATCH", 5) == 0) method = "PATCH";
+            else if (strncmp(base, "OPTIONS", 7) == 0) method = "OPTIONS";
             const char *url = NULL;
-            for (int i = 0; i < argc && i < 2; i++) {
-                const char *candidate = arg_text(ctx, args, argc, i);
-                if (candidate && candidate[0]) {
-                    url = candidate;
-                    break;
+            uint32_t headers_ref = 0;
+            const char *body = NULL;
+            for (int i = 0; i < argc; i++) {
+                if (args[i].kind != DV_KIND_OBJECT || args[i].ref == 0) continue;
+                obj_state *st = state_for(ctx, args[i].ref, 0);
+                if (st && st->kind == ST_HEADERS) {
+                    if (!headers_ref) headers_ref = args[i].ref;
+                    continue;
                 }
+                if (st && st->kind == ST_BODY) {
+                    if (!body) body = state_html(ctx, args[i].ref);
+                    continue;
+                }
+                const char *text = arg_text(ctx, args, argc, i);
+                if (text && !url && (strstr(text, "://") || strncmp(text, "/", 1) == 0)) url = text;
             }
-            uint32_t ref = make_state_object(ctx, "Lokhttp3/Request;", ST_REQUEST, url ? url : "");
+            if (!url) url = args[0].kind == DV_KIND_OBJECT ? ref_url_text(ctx, args[0].ref) : "";
+            uint32_t ref = make_request_state(ctx, method, url ? url : "", headers_ref, body);
             set_object(out, ref);
             return 1;
         }
         if (strcmp(base, "headersBuilder") == 0) {
-            uint32_t ref = make_state_object(ctx, "Lokhttp3/Headers$Builder;", ST_HEADERS_BUILDER, "");
+            ctx->headers_builder_calls++;
+            uint32_t ref = make_default_headers_builder(ctx);
             set_object(out, ref);
             return 1;
         }
         if (strcmp(base, "getHeaders") == 0) {
-            uint32_t ref = make_state_object(ctx, "Lokhttp3/Headers;", ST_HEADERS, "");
+            ctx->headers_get_calls++;
+            uint32_t ref = make_default_headers(ctx);
             set_object(out, ref);
             return 1;
         }
@@ -1663,7 +2379,13 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
             return 1;
         }
         if (strcmp(method, "getHeaders") == 0 || strcmp(method, "defaultHeaders") == 0) {
-            uint32_t ref = make_state_object(ctx, "Lokhttp3/Headers;", ST_HEADERS, "");
+            uint32_t ref = make_default_headers(ctx);
+            set_object(out, ref);
+            return 1;
+        }
+        if (strcmp(method, "headersBuilder") == 0) {
+            ctx->headers_builder_calls++;
+            uint32_t ref = make_default_headers_builder(ctx);
             set_object(out, ref);
             return 1;
         }
@@ -1914,24 +2636,134 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
         neutral_for_sig(ctx, sig, out);
         return 1;
     }
+    if (strstr(class_desc, "Interceptor$Chain") != NULL || strstr(class_desc, "RealInterceptorChain") != NULL) {
+        obj_state *chain = state_for(ctx, receiver, 0);
+        if (!chain || chain->kind != ST_CHAIN) {
+            return raise_vm_error(ctx, "Chaine d'intercepteurs HTTP non initialisee.");
+        }
+        if (strcmp(method, "request") == 0) {
+            set_object(out, chain->request_ref);
+            return 1;
+        }
+        if (strcmp(method, "proceed") == 0) {
+            if (argc >= 1 && args[0].kind == DV_KIND_OBJECT && args[0].ref != 0) {
+                chain->request_ref = args[0].ref;
+            }
+            char err[512] = {0};
+            uint32_t response = run_interceptor_chain(ctx, receiver, err, sizeof(err));
+            if (!response) {
+                return raise_vm_error(ctx, err[0] ? err : "Echec de la chaine d'intercepteurs HTTP.");
+            }
+            set_object(out, response);
+            return 1;
+        }
+        if (strcmp(method, "call") == 0) {
+            set_object(out, chain->call_ref);
+            return 1;
+        }
+        if (strcmp(method, "connection") == 0) {
+            set_object(out, 0);
+            return 1;
+        }
+        if (strncmp(method, "with", 4) == 0) {
+            set_object(out, receiver);
+            return 1;
+        }
+        if (strstr(method, "TimeoutMillis") != NULL) {
+            out->kind = DV_KIND_INT;
+            out->i = 30000;
+            out->j = 30000;
+            return 1;
+        }
+        neutral_for_sig(ctx, sig, out);
+        return 1;
+    }
     if (strcmp(class_desc, "Lokhttp3/Request$Builder;") == 0) {
         obj_state *st = state_set_kind(ctx, receiver, ST_REQUEST_BUILDER, class_desc);
+        if (st && !st->method[0]) snprintf(st->method, sizeof(st->method), "GET");
         if (strcmp(method, "build") == 0) {
-            uint32_t ref = make_state_object(ctx, "Lokhttp3/Request;", ST_REQUEST, state_text(ctx, receiver));
+            uint32_t ref = make_request_state(ctx, st && st->method[0] ? st->method : "GET",
+                                              state_text(ctx, receiver), 0, st ? st->body : NULL);
+            obj_state *built = state_for(ctx, ref, 0);
+            if (built && st) {
+                state_headers_clear(built);
+                state_headers_copy(built, st);
+                if (!state_header_get(built, "User-Agent")) state_header_set(built, "User-Agent", DEFAULT_UA_STRING);
+            }
             set_object(out, ref);
             return 1;
         }
         if (strcmp(method, "url") == 0 && argc >= 1) {
+            if (st && args[0].kind == DV_KIND_OBJECT && args[0].ref != 0) {
+                const char *text = ref_url_text(ctx, args[0].ref);
+                snprintf(st->text, sizeof(st->text), "%s", text);
+            }
+            set_object(out, receiver);
+            return 1;
+        }
+        if ((strcmp(method, "header") == 0 || strcmp(method, "addHeader") == 0) && argc >= 2) {
+            const char *name = arg_text(ctx, args, argc, 0);
+            const char *value = arg_text(ctx, args, argc, 1);
+            if (st && name) {
+                if (strcmp(method, "header") == 0) state_header_set(st, name, value ? value : "");
+                else state_header_add(st, name, value ? value : "");
+                ctx->headers_custom_entries++;
+            }
+            set_object(out, receiver);
+            return 1;
+        }
+        if (strcmp(method, "removeHeader") == 0 && argc >= 1) {
+            const char *name = arg_text(ctx, args, argc, 0);
+            if (st && name) state_header_remove(st, name);
+            set_object(out, receiver);
+            return 1;
+        }
+        if (strcmp(method, "headers") == 0 && argc >= 1) {
+            obj_state *src = (args[0].kind == DV_KIND_OBJECT && args[0].ref) ? state_for(ctx, args[0].ref, 0) : NULL;
+            if (st && src && src->kind == ST_HEADERS) {
+                state_headers_clear(st);
+                state_headers_copy(st, src);
+            }
+            set_object(out, receiver);
+            return 1;
+        }
+        if (strcmp(method, "method") == 0 && argc >= 1) {
+            const char *m = arg_text(ctx, args, argc, 0);
+            if (st) snprintf(st->method, sizeof(st->method), "%s", m && m[0] ? m : "GET");
+            if (argc >= 2 && args[1].kind == DV_KIND_OBJECT && args[1].ref) {
+                obj_state *body = state_for(ctx, args[1].ref, 0);
+                if (st && body) snprintf(st->body, sizeof(st->body), "%s", body->text);
+            }
+            set_object(out, receiver);
+            return 1;
+        }
+        if (strcmp(method, "get") == 0 || strcmp(method, "head") == 0) {
             if (st) {
-                if (args[0].kind == DV_KIND_OBJECT && args[0].ref != 0) {
-                    const char *s = dv_string_cstr(vm, args[0].ref);
-                    if (s) {
-                        snprintf(st->text, sizeof(st->text), "%s", s);
-                    } else {
-                        snprintf(st->text, sizeof(st->text), "%s", state_text(ctx, args[0].ref));
-                    }
+                snprintf(st->method, sizeof(st->method), "%s", method[0] == 'h' ? "HEAD" : "GET");
+                st->body[0] = 0;
+            }
+            set_object(out, receiver);
+            return 1;
+        }
+        if (strcmp(method, "post") == 0 || strcmp(method, "put") == 0 || strcmp(method, "patch") == 0 ||
+            strcmp(method, "delete") == 0) {
+            if (st) {
+                char upper[16];
+                size_t i = 0;
+                for (; method[i] && i + 1 < sizeof(upper); i++) upper[i] = (char)toupper((unsigned char)method[i]);
+                upper[i] = 0;
+                snprintf(st->method, sizeof(st->method), "%s", upper);
+                if (argc >= 1 && args[0].kind == DV_KIND_OBJECT && args[0].ref) {
+                    obj_state *body = state_for(ctx, args[0].ref, 0);
+                    snprintf(st->body, sizeof(st->body), "%s", body ? body->text : "");
                 }
             }
+            set_object(out, receiver);
+            return 1;
+        }
+        if (strcmp(method, "body") == 0 && argc >= 1) {
+            obj_state *body = (args[0].kind == DV_KIND_OBJECT && args[0].ref) ? state_for(ctx, args[0].ref, 0) : NULL;
+            if (st) snprintf(st->body, sizeof(st->body), "%s", body ? body->text : "");
             set_object(out, receiver);
             return 1;
         }
@@ -1940,12 +2772,13 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
             return 1;
         }
         if (method[0] != 0 && strcmp(method, "<init>") != 0) {
-            /* All Request.Builder setters return the builder itself. */
+            /* Request.Builder setters (tag, cacheControl, ...) return the builder itself. */
             set_object(out, receiver);
             return 1;
         }
     }
     if (strcmp(class_desc, "Lokhttp3/Request;") == 0) {
+        obj_state *st = state_for(ctx, receiver, 0);
         const char *url = state_text(ctx, receiver);
         if (strcmp(method, "url") == 0) {
             uint32_t ref = make_state_object(ctx, "Lokhttp3/HttpUrl;", ST_URL, url);
@@ -1953,19 +2786,62 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
             return 1;
         }
         if (strcmp(method, "method") == 0) {
-            set_string(out, vm, "GET");
+            set_string(out, vm, state_method_text(ctx, receiver));
             return 1;
         }
         if (strcmp(method, "headers") == 0) {
             uint32_t ref = make_state_object(ctx, "Lokhttp3/Headers;", ST_HEADERS, "");
+            obj_state *headers = state_for(ctx, ref, 0);
+            if (headers && st) {
+                state_headers_clear(headers);
+                state_headers_copy(headers, st);
+            }
             set_object(out, ref);
+            return 1;
+        }
+        if (strcmp(method, "header") == 0 && argc >= 1) {
+            const char *name = arg_text(ctx, args, argc, 0);
+            const char *value = st && name ? state_header_get(st, name) : NULL;
+            if (value) {
+                set_string(out, vm, value);
+            } else if (argc >= 2) {
+                set_object(out, args[1].kind == DV_KIND_OBJECT ? args[1].ref : 0);
+            } else {
+                set_object(out, 0);
+            }
+            return 1;
+        }
+        if (strcmp(method, "newBuilder") == 0) {
+            uint32_t ref = make_state_object(ctx, "Lokhttp3/Request$Builder;", ST_REQUEST_BUILDER, url);
+            obj_state *builder = state_for(ctx, ref, 0);
+            if (builder && st) {
+                snprintf(builder->method, sizeof(builder->method), "%s", state_method_text(ctx, receiver));
+                state_headers_clear(builder);
+                state_headers_copy(builder, st);
+                snprintf(builder->body, sizeof(builder->body), "%s", st->body);
+            }
+            set_object(out, ref);
+            return 1;
+        }
+        if (strcmp(method, "body") == 0) {
+            if (st && st->body[0]) {
+                uint32_t ref = make_state_object(ctx, "Lokhttp3/RequestBody;", ST_BODY, st->body);
+                set_object(out, ref);
+            } else {
+                set_object(out, 0);
+            }
+            return 1;
+        }
+        if (strcmp(method, "isHttps") == 0) {
+            out->kind = DV_KIND_BOOLEAN;
+            out->i = strncmp(url, "https://", 8) == 0 ? 1 : 0;
             return 1;
         }
         if (strcmp(method, "toString") == 0) {
             set_string(out, vm, url);
             return 1;
         }
-        if (strcmp(method, "body") == 0 || strcmp(method, "tag") == 0) {
+        if (strcmp(method, "tag") == 0) {
             set_object(out, 0);
             return 1;
         }
@@ -1973,9 +2849,33 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
         return 1;
     }
     if (strcmp(class_desc, "Lokhttp3/Headers$Builder;") == 0) {
-        state_set_kind(ctx, receiver, ST_HEADERS_BUILDER, class_desc);
+        obj_state *st = state_set_kind(ctx, receiver, ST_HEADERS_BUILDER, class_desc);
+        if ((strcmp(method, "add") == 0 || strcmp(method, "set") == 0) && argc >= 2) {
+            const char *name = arg_text(ctx, args, argc, 0);
+            const char *value = arg_text(ctx, args, argc, 1);
+            if (st && name) {
+                if (strcmp(method, "add") == 0) state_header_add(st, name, value ? value : "");
+                else state_header_set(st, name, value ? value : "");
+                ctx->headers_custom_entries++;
+            }
+            set_object(out, receiver);
+            return 1;
+        }
+        if (strcmp(method, "removeAll") == 0 && argc >= 1) {
+            const char *name = arg_text(ctx, args, argc, 0);
+            if (st && name) state_header_remove(st, name);
+            set_object(out, receiver);
+            return 1;
+        }
+        if (strcmp(method, "get") == 0 && argc >= 1) {
+            const char *name = arg_text(ctx, args, argc, 0);
+            const char *value = st && name ? state_header_get(st, name) : NULL;
+            if (value) set_string(out, vm, value);
+            else set_object(out, 0);
+            return 1;
+        }
         if (strcmp(method, "build") == 0) {
-            uint32_t ref = make_state_object(ctx, "Lokhttp3/Headers;", ST_HEADERS, "");
+            uint32_t ref = make_headers_from_builder(ctx, receiver);
             set_object(out, ref);
             return 1;
         }
@@ -1987,46 +2887,141 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
         return 1;
     }
     if (strcmp(class_desc, "Lokhttp3/Headers;") == 0) {
+        obj_state *st = state_for(ctx, receiver, 0);
         if (strcmp(method, "size") == 0) {
             out->kind = DV_KIND_INT;
-            out->i = 0;
-            out->j = 0;
+            out->i = st ? st->header_count : 0;
+            out->j = out->i;
             return 1;
         }
-        if (strcmp(method, "get") == 0 || strcmp(method, "values") == 0 || strcmp(method, "names") == 0 ||
-            strcmp(method, "iterator") == 0) {
-            if (strcmp(method, "get") == 0) {
-                set_object(out, 0);
-            } else if (strcmp(method, "iterator") == 0) {
-                uint32_t iter = dv_new_object(vm, "Ljava/util/Iterator;");
-                state_set_kind(ctx, iter, ST_ITERATOR, "headers");
-                set_object(out, iter);
-            } else if (strcmp(method, "names") == 0) {
-                uint32_t set_ref = new_host_set(ctx, "header-names");
-                set_object(out, set_ref);
+        if (strcmp(method, "get") == 0 || strcmp(method, "getFirst") == 0) {
+            const char *name = arg_text(ctx, args, argc, 0);
+            const char *value = st && name ? state_header_get(st, name) : NULL;
+            if (value) set_string(out, vm, value);
+            else if (argc >= 2) set_object(out, args[1].kind == DV_KIND_OBJECT ? args[1].ref : 0);
+            else set_object(out, 0);
+            return 1;
+        }
+        if (strcmp(method, "values") == 0) {
+            const char *name = arg_text(ctx, args, argc, 0);
+            uint32_t list = new_host_list(ctx, "header-values");
+            obj_state *lst = state_for(ctx, list, 0);
+            if (st && lst && name) {
+                for (int i = 0; i < st->header_count && lst->child_count < MAX_CHILDREN; i++) {
+                    if (header_name_equals(st->header_names[i], name)) {
+                        lst->children[lst->child_count++] = dv_new_string(vm, st->header_values[i]);
+                    }
+                }
+            }
+            set_object(out, list);
+            return 1;
+        }
+        if (strcmp(method, "names") == 0) {
+            uint32_t set_ref = new_host_set(ctx, "header-names");
+            obj_state *set_state = state_for(ctx, set_ref, 0);
+            if (st && set_state) {
+                for (int i = 0; i < st->header_count && set_state->child_count < MAX_CHILDREN; i++) {
+                    set_state->children[set_state->child_count++] = dv_new_string(vm, st->header_names[i]);
+                }
+            }
+            set_object(out, set_ref);
+            return 1;
+        }
+        if (strcmp(method, "name") == 0 || strcmp(method, "value") == 0) {
+            int index = argc >= 1 ? args[0].i : -1;
+            if (st && index >= 0 && index < st->header_count) {
+                set_string(out, vm, strcmp(method, "name") == 0 ? st->header_names[index] : st->header_values[index]);
             } else {
-                uint32_t list = new_host_list(ctx, "headers");
-                set_object(out, list);
+                set_object(out, 0);
             }
             return 1;
         }
+        if (strcmp(method, "newBuilder") == 0) {
+            uint32_t ref = make_state_object(ctx, "Lokhttp3/Headers$Builder;", ST_HEADERS_BUILDER, "");
+            obj_state *builder = state_for(ctx, ref, 0);
+            if (builder && st) {
+                state_headers_clear(builder);
+                state_headers_copy(builder, st);
+            }
+            set_object(out, ref);
+            return 1;
+        }
+        if (strcmp(method, "toMultimap") == 0) {
+            uint32_t map = new_host_map(ctx, "headers");
+            set_object(out, map);
+            return 1;
+        }
+        if (strcmp(method, "iterator") == 0) {
+            uint32_t iter = dv_new_object(vm, "Ljava/util/Iterator;");
+            state_set_kind(ctx, iter, ST_ITERATOR, "headers");
+            set_object(out, iter);
+            return 1;
+        }
         if (strcmp(method, "toString") == 0) {
-            set_string(out, vm, "");
+            char buffer[1024] = {0};
+            size_t used = 0;
+            if (st) {
+                for (int i = 0; i < st->header_count && used + 8 < sizeof(buffer); i++) {
+                    int n = snprintf(buffer + used, sizeof(buffer) - used, "%s: %s\n",
+                                     st->header_names[i], st->header_values[i]);
+                    if (n > 0) used += (size_t)n;
+                }
+            }
+            set_string(out, vm, buffer);
             return 1;
         }
         neutral_for_sig(ctx, sig, out);
         return 1;
     }
-    if (strcmp(class_desc, "Lokhttp3/OkHttpClient$Builder;") == 0) {
-        state_set_kind(ctx, receiver, ST_CLIENT_BUILDER, class_desc);
-        if (strcmp(method, "build") == 0) {
-            uint32_t ref = make_state_object(ctx, "Lokhttp3/OkHttpClient;", ST_CLIENT, "client");
+    if (strstr(class_desc, "Headers$Companion") != NULL) {
+        if (strcmp(method, "of") == 0 || strcmp(method, "headersOf") == 0) {
+            uint32_t builder = make_state_object(ctx, "Lokhttp3/Headers$Builder;", ST_HEADERS_BUILDER, "");
+            obj_state *bst = state_for(ctx, builder, 0);
+            for (int i = 0; i + 1 < argc; i++) {
+                const char *name = arg_text(ctx, args, argc, i);
+                const char *value = arg_text(ctx, args, argc, i + 1);
+                if (name && value) {
+                    state_header_add(bst, name, value);
+                    i++;
+                }
+            }
+            uint32_t ref = make_headers_from_builder(ctx, builder);
             set_object(out, ref);
             return 1;
         }
+    }
+    if (strcmp(class_desc, "Lokhttp3/OkHttpClient$Builder;") == 0) {
+        obj_state *st = state_set_kind(ctx, receiver, ST_CLIENT_BUILDER, class_desc);
+        if ((strcmp(method, "addInterceptor") == 0 || strcmp(method, "addNetworkInterceptor") == 0) && argc >= 1) {
+            uint32_t item = (args[0].kind == DV_KIND_OBJECT) ? args[0].ref : 0;
+            int network_list = strcmp(method, "addNetworkInterceptor") == 0;
+            if (st && item) {
+                if (network_list) {
+                    if (st->network_interceptor_count < MAX_INTERCEPTORS) {
+                        st->network_interceptors[st->network_interceptor_count++] = item;
+                    }
+                } else if (st->app_interceptor_count < MAX_INTERCEPTORS) {
+                    st->app_interceptors[st->app_interceptor_count++] = item;
+                }
+            }
+            set_object(out, receiver);
+            return 1;
+        }
         if (strcmp(method, "interceptors") == 0 || strcmp(method, "networkInterceptors") == 0) {
-            uint32_t list = new_host_list(ctx, method);
+            uint32_t list = make_interceptor_list(ctx, receiver, strcmp(method, "networkInterceptors") == 0);
             set_object(out, list);
+            return 1;
+        }
+        if (strcmp(method, "build") == 0) {
+            uint32_t ref = make_state_object(ctx, "Lokhttp3/OkHttpClient;", ST_CLIENT, "client");
+            obj_state *client = state_for(ctx, ref, 0);
+            if (client && st) {
+                client->app_interceptor_count = st->app_interceptor_count;
+                client->network_interceptor_count = st->network_interceptor_count;
+                for (int i = 0; i < st->app_interceptor_count && i < MAX_INTERCEPTORS; i++) client->app_interceptors[i] = st->app_interceptors[i];
+                for (int i = 0; i < st->network_interceptor_count && i < MAX_INTERCEPTORS; i++) client->network_interceptors[i] = st->network_interceptors[i];
+            }
+            set_object(out, ref);
             return 1;
         }
         if (strcmp(method, "toString") == 0) {
@@ -2041,15 +3036,37 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
         return 1;
     }
     if (strcmp(class_desc, "Lokhttp3/OkHttpClient;") == 0) {
-        state_set_kind(ctx, receiver, ST_CLIENT, class_desc);
+        obj_state *st = state_set_kind(ctx, receiver, ST_CLIENT, class_desc);
         if (strcmp(method, "newCall") == 0) {
-            const char *url = object_url_from_args(ctx, args, argc);
+            uint32_t request_ref = 0;
+            if (argc >= 1 && args[0].kind == DV_KIND_OBJECT && args[0].ref != 0) {
+                obj_state *rst = state_for(ctx, args[0].ref, 0);
+                if (rst && rst->kind == ST_REQUEST) request_ref = args[0].ref;
+                else request_ref = make_request_state(ctx, "GET", ref_url_text(ctx, args[0].ref), 0, NULL);
+            }
+            if (!request_ref) request_ref = make_request_state(ctx, "GET", "", 0, NULL);
+            const char *url = state_text(ctx, request_ref);
             uint32_t ref = make_state_object(ctx, "Lokhttp3/Call;", ST_CALL, url ? url : "call");
+            obj_state *call = state_for(ctx, ref, 0);
+            if (call && st) {
+                call->request_ref = request_ref;
+                call->app_interceptor_count = st->app_interceptor_count;
+                call->network_interceptor_count = st->network_interceptor_count;
+                for (int i = 0; i < st->app_interceptor_count && i < MAX_INTERCEPTORS; i++) call->app_interceptors[i] = st->app_interceptors[i];
+                for (int i = 0; i < st->network_interceptor_count && i < MAX_INTERCEPTORS; i++) call->network_interceptors[i] = st->network_interceptors[i];
+            }
             set_object(out, ref);
             return 1;
         }
         if (strcmp(method, "newBuilder") == 0) {
             uint32_t ref = make_state_object(ctx, "Lokhttp3/OkHttpClient$Builder;", ST_CLIENT_BUILDER, "builder");
+            obj_state *builder = state_for(ctx, ref, 0);
+            if (builder && st) {
+                builder->app_interceptor_count = st->app_interceptor_count;
+                builder->network_interceptor_count = st->network_interceptor_count;
+                for (int i = 0; i < st->app_interceptor_count && i < MAX_INTERCEPTORS; i++) builder->app_interceptors[i] = st->app_interceptors[i];
+                for (int i = 0; i < st->network_interceptor_count && i < MAX_INTERCEPTORS; i++) builder->network_interceptors[i] = st->network_interceptors[i];
+            }
             set_object(out, ref);
             return 1;
         }
@@ -2066,15 +3083,19 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
         return 1;
     }
     if (strcmp(class_desc, "Lokhttp3/Call;") == 0) {
+        obj_state *st = state_for(ctx, receiver, 0);
         if (strcmp(method, "execute") == 0) {
-            const char *url = state_text(ctx, receiver);
-            uint32_t ref = make_response_for_url(ctx, url);
-            set_object(out, ref);
+            char err[512] = {0};
+            uint32_t response = execute_call_chain(ctx, receiver, err, sizeof(err));
+            if (!response) {
+                return raise_vm_error(ctx, err[0] ? err : "Echec de l'appel HTTP.");
+            }
+            set_object(out, response);
             return 1;
         }
-        if (strcmp(method, "isCanceled") == 0) {
+        if (strcmp(method, "isCanceled") == 0 || strcmp(method, "isExecuted") == 0) {
             out->kind = DV_KIND_BOOLEAN;
-            out->i = 0;
+            out->i = strcmp(method, "isExecuted") == 0 && st && st->executed ? 1 : 0;
             return 1;
         }
         if (strcmp(method, "cancel") == 0) {
@@ -2082,12 +3103,15 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
             return 1;
         }
         if (strcmp(method, "request") == 0) {
-            uint32_t ref = make_state_object(ctx, "Lokhttp3/Request;", ST_REQUEST, state_text(ctx, receiver));
-            set_object(out, ref);
+            uint32_t request_ref = st ? st->request_ref : 0;
+            if (!request_ref) {
+                request_ref = make_request_state(ctx, "GET", state_text(ctx, receiver), 0, NULL);
+                if (st) st->request_ref = request_ref;
+            }
+            set_object(out, request_ref);
             return 1;
         }
         if (strcmp(method, "enqueue") == 0) {
-            /* Callback path: leave the call pending; execute()/awaitSuccess() is synchronous. */
             out->kind = DV_KIND_VOID;
             return 1;
         }
@@ -2099,47 +3123,148 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
         return 1;
     }
     if (strcmp(class_desc, "Lokhttp3/Response$Builder;") == 0) {
-        state_set_kind(ctx, receiver, ST_RESPONSE_BUILDER, class_desc);
+        obj_state *st = state_set_kind(ctx, receiver, ST_RESPONSE_BUILDER, class_desc);
         if (strcmp(method, "build") == 0) {
-            uint32_t ref = make_state_object(ctx, "Lokhttp3/Response;", ST_RESPONSE, "HTTP/1.1 200 OK");
+            uint32_t ref = dv_new_object(vm, "Lokhttp3/Response;");
+            obj_state *built = state_set_kind(ctx, ref, ST_RESPONSE, "Lokhttp3/Response;");
+            if (built) {
+                if (st) {
+                    built->status_code = st->status_code > 0 ? st->status_code : 200;
+                    snprintf(built->text, sizeof(built->text), "%s", st->text);
+                    snprintf(built->body, sizeof(built->body), "%s", st->body);
+                    built->html = st->html;
+                    built->request_ref = st->request_ref;
+                    state_headers_clear(built);
+                    state_headers_copy(built, st);
+                } else {
+                    built->status_code = 200;
+                }
+            }
             set_object(out, ref);
+            return 1;
+        }
+        if (strcmp(method, "code") == 0 && argc >= 1) {
+            if (st) st->status_code = args[0].i;
+            set_object(out, receiver);
+            return 1;
+        }
+        if (strcmp(method, "message") == 0 && argc >= 1) {
+            const char *msg = arg_text(ctx, args, argc, 0);
+            if (st && msg) snprintf(st->value, sizeof(st->value), "%s", msg);
+            set_object(out, receiver);
+            return 1;
+        }
+        if (strcmp(method, "body") == 0 && argc >= 1) {
+            obj_state *body = (args[0].kind == DV_KIND_OBJECT && args[0].ref) ? state_for(ctx, args[0].ref, 0) : NULL;
+            if (st) {
+                if (body && body->html) st->html = body->html;
+                else if (body) snprintf(st->body, sizeof(st->body), "%s", body->text);
+            }
+            set_object(out, receiver);
+            return 1;
+        }
+        if (strcmp(method, "request") == 0 && argc >= 1) {
+            if (st && args[0].kind == DV_KIND_OBJECT) st->request_ref = args[0].ref;
+            set_object(out, receiver);
+            return 1;
+        }
+        if (strcmp(method, "headers") == 0 && argc >= 1) {
+            obj_state *src = (args[0].kind == DV_KIND_OBJECT && args[0].ref) ? state_for(ctx, args[0].ref, 0) : NULL;
+            if (st && src && src->kind == ST_HEADERS) {
+                state_headers_clear(st);
+                state_headers_copy(st, src);
+            }
+            set_object(out, receiver);
+            return 1;
+        }
+        if ((strcmp(method, "header") == 0 || strcmp(method, "addHeader") == 0) && argc >= 2) {
+            const char *name = arg_text(ctx, args, argc, 0);
+            const char *value = arg_text(ctx, args, argc, 1);
+            if (st && name) {
+                if (strcmp(method, "header") == 0) state_header_set(st, name, value ? value : "");
+                else state_header_add(st, name, value ? value : "");
+            }
+            set_object(out, receiver);
+            return 1;
+        }
+        if (strcmp(method, "removeHeader") == 0 && argc >= 1) {
+            const char *name = arg_text(ctx, args, argc, 0);
+            if (st && name) state_header_remove(st, name);
+            set_object(out, receiver);
             return 1;
         }
         set_object(out, receiver);
         return 1;
     }
     if (strcmp(class_desc, "Lokhttp3/Response;") == 0) {
-        state_set_kind(ctx, receiver, ST_RESPONSE, class_desc);
+        obj_state *st = state_for(ctx, receiver, 0);
+        if (!st) st = state_set_kind(ctx, receiver, ST_RESPONSE, class_desc);
+        int code = (st && st->status_code > 0) ? st->status_code : 200;
         if (strcmp(method, "code") == 0) {
             out->kind = DV_KIND_INT;
-            out->i = 200;
-            out->j = 200;
+            out->i = code;
+            out->j = code;
             return 1;
         }
         if (strcmp(method, "isSuccessful") == 0) {
             out->kind = DV_KIND_BOOLEAN;
-            out->i = 1;
+            out->i = (code >= 200 && code <= 299) ? 1 : 0;
+            return 1;
+        }
+        if (strcmp(method, "isRedirect") == 0) {
+            out->kind = DV_KIND_BOOLEAN;
+            out->i = (code >= 300 && code <= 399) ? 1 : 0;
+            if (ctx->trace) fprintf(stderr, "    [chain] Response#%u isRedirect=%d (code=%d)\n", receiver, out->i, code);
             return 1;
         }
         if (strcmp(method, "message") == 0) {
-            set_string(out, vm, "OK");
+            set_string(out, vm, code == 200 ? "OK" : "");
             return 1;
         }
         if (strcmp(method, "body") == 0 || strcmp(method, "peekBody") == 0) {
             const char *html = state_html(ctx, receiver);
             uint32_t ref = dv_new_object(vm, "Lokhttp3/ResponseBody;");
-            obj_state *st = state_set_kind(ctx, ref, ST_BODY, "Lokhttp3/ResponseBody;");
-            if (st) st->html = html ? html : SYNTHETIC_HTML;
+            obj_state *bstate = state_set_kind(ctx, ref, ST_BODY, "Lokhttp3/ResponseBody;");
+            if (bstate) bstate->html = html ? html : SYNTHETIC_HTML;
             set_object(out, ref);
             return 1;
         }
         if (strcmp(method, "headers") == 0) {
             uint32_t ref = make_state_object(ctx, "Lokhttp3/Headers;", ST_HEADERS, "");
+            obj_state *headers = state_for(ctx, ref, 0);
+            if (headers && st) {
+                state_headers_clear(headers);
+                state_headers_copy(headers, st);
+            }
             set_object(out, ref);
             return 1;
         }
+        if ((strcmp(method, "header") == 0 || strcmp(method, "header$default") == 0) && argc >= 1) {
+            const char *name = arg_text(ctx, args, argc, 0);
+            const char *value = st && name ? state_header_get(st, name) : NULL;
+            if (value) set_string(out, vm, value);
+            else if (argc >= 2 && args[1].kind == DV_KIND_OBJECT && args[1].ref) set_object(out, args[1].ref);
+            else set_object(out, 0);
+            return 1;
+        }
         if (strcmp(method, "request") == 0) {
-            uint32_t ref = make_state_object(ctx, "Lokhttp3/Request;", ST_REQUEST, state_text(ctx, receiver));
+            uint32_t request_ref = st ? st->request_ref : 0;
+            if (!request_ref) request_ref = make_request_state(ctx, "GET", state_text(ctx, receiver), 0, NULL);
+            set_object(out, request_ref);
+            return 1;
+        }
+        if (strcmp(method, "newBuilder") == 0) {
+            uint32_t ref = dv_new_object(vm, "Lokhttp3/Response$Builder;");
+            obj_state *builder = state_set_kind(ctx, ref, ST_RESPONSE_BUILDER, "Lokhttp3/Response$Builder;");
+            if (builder && st) {
+                builder->status_code = code;
+                snprintf(builder->text, sizeof(builder->text), "%s", st->text);
+                snprintf(builder->body, sizeof(builder->body), "%s", st->body);
+                builder->html = st->html;
+                builder->request_ref = st->request_ref;
+                state_headers_clear(builder);
+                state_headers_copy(builder, st);
+            }
             set_object(out, ref);
             return 1;
         }
@@ -2147,8 +3272,17 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
             out->kind = DV_KIND_VOID;
             return 1;
         }
+        if (strcmp(method, "protocol") == 0 || strcmp(method, "handshake") == 0) {
+            neutral_for_sig(ctx, sig, out);
+            return 1;
+        }
         if (strcmp(method, "toString") == 0) {
             set_string(out, vm, "Response");
+            return 1;
+        }
+        if (strcmp(method, "sentRequestAtMillis") == 0 || strcmp(method, "receivedResponseAtMillis") == 0) {
+            out->kind = DV_KIND_LONG;
+            out->j = 1700000000000LL;
             return 1;
         }
         neutral_for_sig(ctx, sig, out);
@@ -2793,6 +3927,7 @@ static int handle_collection_proxy_call(smoke_ctx *ctx, const char *class_desc, 
             for (int j = st->child_count; j > index; j--) st->children[j] = st->children[j - 1];
             st->children[index] = args[1].ref;
             st->child_count++;
+            sync_interceptor_list(ctx, receiver);
             out->kind = DV_KIND_VOID;
             return 1;
         }
@@ -2809,6 +3944,7 @@ static int handle_collection_proxy_call(smoke_ctx *ctx, const char *class_desc, 
             }
             if (!duplicate) st->children[st->child_count++] = item;
         }
+        sync_interceptor_list(ctx, receiver);
         out->kind = DV_KIND_BOOLEAN;
         out->i = 1;
         return 1;
@@ -2832,6 +3968,7 @@ static int handle_collection_proxy_call(smoke_ctx *ctx, const char *class_desc, 
                 }
             }
         }
+        sync_interceptor_list(ctx, receiver);
         out->kind = DV_KIND_BOOLEAN;
         out->i = 1;
         return 1;
@@ -2861,6 +3998,7 @@ static int handle_collection_proxy_call(smoke_ctx *ctx, const char *class_desc, 
         if (args[1].kind == DV_KIND_OBJECT && args[1].ref != 0 && index >= 0 && index < st->child_count) {
             previous = st->children[index];
             st->children[index] = args[1].ref;
+            sync_interceptor_list(ctx, receiver);
         }
         set_object(out, previous);
         return 1;
@@ -2873,6 +4011,7 @@ static int handle_collection_proxy_call(smoke_ctx *ctx, const char *class_desc, 
                 removed = st->children[index];
                 for (int j = index + 1; j < st->child_count; j++) st->children[j - 1] = st->children[j];
                 st->child_count--;
+                sync_interceptor_list(ctx, receiver);
             }
             set_object(out, removed);
             return 1;
@@ -2882,6 +4021,7 @@ static int handle_collection_proxy_call(smoke_ctx *ctx, const char *class_desc, 
                 if (value_equals(ctx, st->children[i], args[0].ref)) {
                     for (int j = i + 1; j < st->child_count; j++) st->children[j - 1] = st->children[j];
                     st->child_count--;
+                    sync_interceptor_list(ctx, receiver);
                     out->kind = DV_KIND_BOOLEAN;
                     out->i = 1;
                     return 1;
@@ -2908,6 +4048,7 @@ static int handle_collection_proxy_call(smoke_ctx *ctx, const char *class_desc, 
     }
     if (strcmp(method, "clear") == 0) {
         st->child_count = 0;
+        sync_interceptor_list(ctx, receiver);
         out->kind = DV_KIND_VOID;
         return 1;
     }
@@ -2986,6 +4127,7 @@ static int handle_collection_proxy_call(smoke_ctx *ctx, const char *class_desc, 
     }
     if (strcmp(method, "removeAll") == 0 || strcmp(method, "retainAll") == 0) {
         if (strcmp(method, "removeAll") == 0) st->child_count = 0;
+        sync_interceptor_list(ctx, receiver);
         out->kind = DV_KIND_BOOLEAN;
         out->i = 1;
         return 1;
@@ -3610,7 +4752,6 @@ static int handle_source_base_call(smoke_ctx *ctx, const char *class_desc, const
                                    const char *sig, uint32_t receiver, const dv_value *args, int argc,
                                    dv_value *out) {
     if (!class_desc || strstr(class_desc, "/animesource/") == NULL) return 0;
-    (void)receiver;
     if (is_model_class(class_desc)) return 0;
     dv_vm *vm = ctx->vm;
     if (strcmp(method, "setUrlWithoutDomain") == 0) {
@@ -3622,13 +4763,58 @@ static int handle_source_base_call(smoke_ctx *ctx, const char *class_desc, const
         return 1;
     }
     if (strcmp(method, "headersBuilder") == 0) {
-        uint32_t ref = make_state_object(ctx, "Lokhttp3/Headers$Builder;", ST_HEADERS_BUILDER, "");
+        ctx->headers_builder_calls++;
+        const char *runtime = receiver ? dv_ref_class(vm, receiver) : NULL;
+        if (ctx->has_headers_builder_override && receiver && runtime && strcmp(runtime, class_desc) != 0) {
+            ctx->headers_builder_overrides++;
+        }
+        /* Base HttpSource / AnimeHttpSource default builder: default User-Agent, never call
+         * getHeaders() or headersBuilder() again on the same receiver. */
+        uint32_t ref = make_default_headers_builder(ctx);
         set_object(out, ref);
         return 1;
     }
     if (strcmp(method, "getHeaders") == 0) {
-        uint32_t ref = make_state_object(ctx, "Lokhttp3/Headers;", ST_HEADERS, "");
-        set_object(out, ref);
+        ctx->headers_get_calls++;
+        if (receiver) {
+            const char *runtime = dv_ref_class(vm, receiver);
+            if (ctx->has_get_headers_override && runtime && strcmp(runtime, class_desc) != 0) {
+                ctx->headers_get_overrides++;
+            }
+        }
+        if (receiver && headers_guard_active(ctx, receiver)) {
+            ctx->headers_recursion_guards++;
+            uint32_t ref = make_default_headers(ctx);
+            set_object(out, ref);
+            return 1;
+        }
+        uint32_t headers_ref = 0;
+        if (receiver) headers_guard_push(ctx, receiver);
+        if (receiver && ctx->bridge_depth < MAX_BRIDGE_DEPTH) {
+            ctx->bridge_depth++;
+            if (ctx->bridge_depth > ctx->bridge_max_depth) ctx->bridge_max_depth = ctx->bridge_depth;
+            dv_value builder;
+            memset(&builder, 0, sizeof(builder));
+            char err[256] = {0};
+            if (dv_vm_invoke_ref(vm, receiver, "headersBuilder", "()Lokhttp3/Headers$Builder;", NULL, 0,
+                                 &builder, err, sizeof(err)) == DV_OK &&
+                builder.kind == DV_KIND_OBJECT && builder.ref != 0) {
+                dv_value built;
+                memset(&built, 0, sizeof(built));
+                char build_err[256] = {0};
+                if (dv_vm_invoke_ref(vm, builder.ref, "build", "()Lokhttp3/Headers;", NULL, 0, &built,
+                                     build_err, sizeof(build_err)) == DV_OK &&
+                    built.kind == DV_KIND_OBJECT && built.ref != 0) {
+                    headers_ref = built.ref;
+                }
+            }
+            ctx->bridge_depth--;
+        } else if (receiver) {
+            ctx->bridge_failures++;
+        }
+        if (receiver) headers_guard_pop(ctx, receiver);
+        if (!headers_ref) headers_ref = make_default_headers(ctx);
+        set_object(out, headers_ref);
         return 1;
     }
     if (strcmp(method, "getClient") == 0 || strcmp(method, "client") == 0) {
@@ -4129,13 +5315,17 @@ static int smoke_handler(void *vctx, dv_vm *vm, const char *class_desc,
     }
 
     /* Source base classes (AnimeHttpSource, factories, ...). */
-    if (handle_source_base_call(ctx, class_desc, method_name, method_sig, receiver, args, argc, out)) {
-        return 0;
+    {
+        int handled = handle_source_base_call(ctx, class_desc, method_name, method_sig, receiver, args, argc, out);
+        if (handled < 0) return -1;
+        if (handled > 0) return 0;
     }
 
     /* OkHttp and network extension helpers. */
-    if (handle_okhttp_call(ctx, class_desc, method_name, method_sig, receiver, args, argc, out)) {
-        return 0;
+    {
+        int handled = handle_okhttp_call(ctx, class_desc, method_name, method_sig, receiver, args, argc, out);
+        if (handled < 0) return -1;
+        if (handled > 0) return 0;
     }
 
     /* Jsoup HTML parsing. */
@@ -4645,11 +5835,12 @@ static int verify_animes_page(smoke_ctx *ctx, const char *label, uint32_t page_r
             printf("  FAIL %s: animes[%d] incomplete (title=\"%s\" url=\"%s\" thumbnail_url=\"%s\")\n",
                    label, i, title, url, thumb);
             ok = 0;
-        } else {
+        } else if (i < 5) {
             printf("  PASS %s: animes[%d] title=\"%s\" url=\"%s\" thumbnail_url=\"%s\"\n",
                    label, i, title, url, thumb);
         }
     }
+    if (count > 5) printf("  PASS %s: %d more SAnime(s) validated silently\n", label, count - 5);
     printf("  %s %s: %d SAnime(s) returned\n", ok ? "PASS" : "FAIL", label, count);
     return ok;
 }
@@ -4730,6 +5921,8 @@ static void register_native_classes(smoke_ctx *ctx, dv_vm *vm) {
         "Lokhttp3/OkHttpClient;",
         "Lokhttp3/OkHttpClient$Builder;",
         "Lokhttp3/Call;",
+        "Lokhttp3/Interceptor$Chain;",
+        "Lokhttp3/RealInterceptorChain;",
         "Lokhttp3/Response;",
         "Lokhttp3/Response$Builder;",
         "Lokhttp3/ResponseBody;",
@@ -4818,6 +6011,26 @@ static int run_source(const char *label, const char *runtime_dir, const char *ja
     smoke_ctx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.trace = getenv("TACHIANIME_SMOKE_TRACE") != NULL;
+    {
+        const char *real_env = getenv("TACHIANIME_E2E_REAL_HTTP");
+        ctx.real_http_enabled = 1;
+        if (real_env && (strcmp(real_env, "0") == 0 || strcmp(real_env, "false") == 0 || strcmp(real_env, "no") == 0)) {
+            ctx.real_http_enabled = 0;
+        }
+        const char *fallback_env = getenv("TACHIANIME_E2E_ALLOW_FIXTURE_FALLBACK");
+        ctx.allow_fixture_fallback = 1;
+        if (fallback_env && (strcmp(fallback_env, "0") == 0 || strcmp(fallback_env, "false") == 0 || strcmp(fallback_env, "no") == 0)) {
+            ctx.allow_fixture_fallback = 0;
+        }
+    }
+    /* Pre-allocate the state table so pointers handed to shims never move while nested
+     * Swift/JVM-style callbacks create objects. */
+    ctx.states = (obj_state *)calloc(MAX_STATES, sizeof(obj_state));
+    if (!ctx.states) {
+        printf("  FAIL state table allocation\n");
+        return 0;
+    }
+    ctx.state_cap = MAX_STATES;
 
     uint8_t **buffers = (uint8_t **)calloc((size_t)dex_count, sizeof(uint8_t *));
     size_t *sizes = (size_t *)calloc((size_t)dex_count, sizeof(size_t));
@@ -4893,6 +6106,36 @@ static int run_source(const char *label, const char *runtime_dir, const char *ja
             failures++;
         }
     }
+    for (int d = 0; d < loaded; d++) {
+        if (!dexes[d]) continue;
+        int class_count = dv_dex_class_count(dexes[d]);
+        for (int ci = 0; ci < class_count; ci++) {
+            const char *descriptor = dv_dex_class_descriptor(dexes[d], ci);
+            if (descriptor) {
+                int iface_count = dv_dex_class_interface_count(dexes[d], ci);
+                for (int ii = 0; ii < iface_count; ii++) {
+                    const char *iface = dv_dex_class_interface(dexes[d], ci, ii);
+                    if (iface && strstr(iface, "okhttp3/Interceptor") != NULL) ctx.has_interceptor_class = 1;
+                }
+            }
+            int method_count = dv_dex_class_method_count(dexes[d], ci);
+            for (int mi = 0; mi < method_count; mi++) {
+                const char *name = dv_dex_class_method_name(dexes[d], ci, mi);
+                const char *msig = dv_dex_class_method_sig(dexes[d], ci, mi);
+                if (!name) continue;
+                if (strcmp(name, "headersBuilder") == 0) ctx.has_headers_builder_override = 1;
+                if (strcmp(name, "getHeaders") == 0) ctx.has_get_headers_override = 1;
+                if (msig && strstr(msig, "Continuation") != NULL &&
+                    (strcmp(name, "getPopularAnime") == 0 || strcmp(name, "getSearchAnime") == 0 ||
+                     strcmp(name, "fetchPopularAnime") == 0 || strcmp(name, "fetchSearchAnime") == 0)) {
+                    ctx.has_suspend_entry = 1;
+                }
+            }
+        }
+    }
+    printf("  dex traits: headersBuilderOverride=%d getHeadersOverride=%d suspendEntries=%d interceptorImpl=%d\n",
+           ctx.has_headers_builder_override, ctx.has_get_headers_override, ctx.has_suspend_entry,
+           ctx.has_interceptor_class);
 
     /* 5. Create the bjvm VM exactly like DalvikSession.buildEngine(). */
     dv_vm_config config;
@@ -4964,9 +6207,11 @@ static int run_source(const char *label, const char *runtime_dir, const char *ja
         dv_value value;
         char sig[256] = {0};
         int pref_rc = invoke_report(&ctx, instance, "setupPreferenceScreen", "setupPreferenceScreen", NULL, 1,
-                                    &arg, 1, &value, sig, sizeof(sig), NULL, 0);
-        if (pref_rc != 1) {
+                                    &arg, 0, &value, sig, sizeof(sig), NULL, 0);
+        if (pref_rc < 0) {
             failures++;
+        } else if (pref_rc == 0) {
+            printf("  SKIP setupPreferenceScreen: absent from DEX\n");
         } else {
             obj_state *st = state_for(&ctx, screen, 0);
             printf("  PASS setupPreferenceScreen [%s] -> %d preference(s)\n", sig, st ? st->child_count : 0);
@@ -5079,8 +6324,84 @@ static int run_source(const char *label, const char *runtime_dir, const char *ja
             }
         }
     }
-    if (ctx.live_html_used > 0 || ctx.fixture_html_used > 0) {
-        printf("  PASS HTML source: live=%d fixture=%d\n", ctx.live_html_used, ctx.fixture_html_used);
+    {
+        int real_responses = 0;
+        for (int i = 0; i < ctx.http_request_count && i < 16; i++) {
+            (void)ctx.http_request_urls[i];
+        }
+        if (!ctx.real_http_enabled) real_responses = ctx.live_html_used + ctx.fixture_html_used;
+        else real_responses = ctx.real_http_successes;
+        (void)real_responses;
+    }
+    if (ctx.chain_runs == 0 || ctx.interceptor_steps == 0) {
+        printf("  FAIL interceptor chain: no indexed interceptor chain was executed\n");
+        failures++;
+    } else if (ctx.chain_errors > 0 || ctx.max_chain_depth > MAX_CHAIN_DEPTH) {
+        printf("  FAIL interceptor chain: runs=%d steps=%d maxDepth=%d errors=%d\n",
+               ctx.chain_runs, ctx.interceptor_steps, ctx.max_chain_depth, ctx.chain_errors);
+        failures++;
+    } else {
+        printf("  PASS interceptor chain: runs=%d appInterceptors=%d networkInterceptors=%d maxDepth=%d errors=0\n",
+               ctx.chain_runs, ctx.app_interceptor_steps, ctx.network_interceptor_steps, ctx.max_chain_depth);
+    }
+    if (ctx.bridge_failures > 0 || ctx.bridge_max_depth > MAX_BRIDGE_DEPTH) {
+        printf("  FAIL recursion guard: maxDepth=%d/64 failures=%d\n", ctx.bridge_max_depth, ctx.bridge_failures);
+        failures++;
+    } else {
+        printf("  PASS recursion guard: maxBridgeDepth=%d/64 recursionGuards=%d\n",
+               ctx.bridge_max_depth, ctx.headers_recursion_guards);
+    }
+    if (ctx.has_headers_builder_override) {
+        if (ctx.headers_builder_overrides > 0) {
+            printf("  PASS headersBuilder: override exercised %d time(s) (base calls=%d getHeaders=%d customHeaders=%d)\n",
+                   ctx.headers_builder_overrides, ctx.headers_builder_calls, ctx.headers_get_calls,
+                   ctx.headers_custom_entries);
+        } else {
+            printf("  FAIL headersBuilder: DEX override was never exercised (calls=%d getHeaders=%d)\n",
+                   ctx.headers_builder_calls, ctx.headers_get_calls);
+            failures++;
+        }
+    } else if (ctx.headers_builder_calls + ctx.headers_get_calls + ctx.headers_custom_entries == 0) {
+        printf("  FAIL headersBuilder: neither headersBuilder nor getHeaders was called\n");
+        failures++;
+    } else {
+        printf("  PASS headersBuilder: base builder used (calls=%d getHeaders=%d customHeaders=%d recursionGuards=%d)\n",
+               ctx.headers_builder_calls, ctx.headers_get_calls, ctx.headers_custom_entries,
+               ctx.headers_recursion_guards);
+    }
+    if (ctx.has_get_headers_override && ctx.headers_get_overrides == 0) {
+        printf("  FAIL getHeaders: DEX override was never exercised\n");
+        failures++;
+    }
+    if (ctx.real_http_enabled) {
+        if (ctx.real_http_successes == 0) {
+            printf("  FAIL real HTTP: no real HTTP response was obtained through the interceptor chain\n");
+            failures++;
+        } else {
+            printf("  PASS real HTTP: successes=%d attempts=%d networkFailures=%d fixtureFallbacks=%d codes=",
+                   ctx.real_http_successes, ctx.real_http_attempts, ctx.real_http_failures,
+                   ctx.fixture_fallbacks);
+            for (int i = 0; i < ctx.real_http_code_count && i < 24; i++) {
+                printf("%s%d", i ? "," : "", ctx.real_http_codes[i]);
+            }
+            printf("\n");
+        }
+        if (ctx.fixture_fallbacks > 0) {
+            printf("  INFO HTTP fallback: %d request(s) parsed deterministic fixture HTML after real HTTP refusal/error\n",
+                   ctx.fixture_fallbacks);
+        }
+    } else {
+        if (ctx.live_html_used + ctx.fixture_html_used == 0) {
+            printf("  FAIL real HTTP: disabled and no fixture/live HTML was consumed\n");
+            failures++;
+        } else {
+            printf("  PASS real HTTP: disabled for fixture/live mode (live=%d fixture=%d)\n",
+                   ctx.live_html_used, ctx.fixture_html_used);
+        }
+    }
+    if (ctx.live_html_used > 0 || ctx.fixture_html_used > 0 || ctx.real_http_successes > 0) {
+        printf("  PASS HTML source: live=%d fixture=%d real=%d\n", ctx.live_html_used, ctx.fixture_html_used,
+               ctx.real_http_successes);
     }
 
     printf("  native stubs used: %d (logged %d)\n", ctx.unknown_calls, ctx.logged);
@@ -5096,6 +6417,7 @@ cleanup:
     free(dexes);
     free(buffers);
     free(sizes);
+    for (int i = 0; i < ctx.owned_buffer_count; i++) free(ctx.owned_buffers[i]);
     free(ctx.states);
     free(ctx.dom);
     return ok;

@@ -2,7 +2,17 @@
 
 #include "roundrobin_scheduler.h"
 
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
 #include "exceptions.h"
+
+// Native shims can call back into the VM while an outer interpretation frame is
+// running (for example an OkHttp interceptor or a headersBuilder override invoked
+// through dv_vm_invoke_ref). Without this per-thread depth guard, rr_scheduler_step
+// would resume the outer pending call at call_queue[0] and re-enter it forever.
+static __thread int rr_reentrant_depth = 0;
 
 typedef struct {
   call_interpreter_t call;
@@ -210,6 +220,11 @@ bool only_daemons_running(thread_info **thread_info) {
 }
 
 scheduler_status_t rr_scheduler_step(rr_scheduler *scheduler) {
+  // Nested native -> JVM calls run synchronously in rr_scheduler_run(); do not
+  // step the outer pending call queue while they are active.
+  if (rr_reentrant_depth > 0) {
+    return SCHEDULER_RESULT_DONE;
+  }
   impl *impl = scheduler->_impl;
 
   if (arrlen(impl->round_robin) == 0 || only_daemons_running(impl->round_robin))
@@ -243,7 +258,9 @@ scheduler_status_t rr_scheduler_step(rr_scheduler *scheduler) {
   }
 
   pending_call *call = &info->call_queue[0];
+  rr_reentrant_depth++;
   future_t fut = call_interpreter(&call->call);
+  rr_reentrant_depth--;
 
   if (fut.status == FUTURE_READY) {
     execution_record *rec = call->record;
@@ -339,6 +356,37 @@ void rr_scheduler_enumerate_gc_roots(rr_scheduler *scheduler, object **stbds_vec
 
 execution_record *rr_scheduler_run(rr_scheduler *scheduler, call_interpreter_t call) {
   vm_thread *thread = call.args.thread;
+  if (rr_reentrant_depth > 0) {
+    // Called from a native shim while the outer interpreter frame is active. Run the
+    // nested call to completion on the current native stack so the outer pending call
+    // is never resumed recursively by rr_scheduler_step.
+    stack_value *args_copy = calloc(method_argc(call.args.method), sizeof(stack_value));
+    memcpy(args_copy, call.args.args, sizeof(stack_value) * method_argc(call.args.method));
+    call.args.args = args_copy;
+    execution_record *rec = calloc(1, sizeof(execution_record));
+    rec->status = SCHEDULER_RESULT_MORE;
+    rec->vm = scheduler->vm;
+    rec->thread = thread;
+    rec->_impl = scheduler->_impl;
+    rec->js_handle = -1;
+    rr_reentrant_depth++;
+    thread->stack.synchronous_depth++;
+    future_t fut;
+    int guard = 0;
+    do {
+      fut = call_interpreter(&call);
+      if (fut.status != FUTURE_READY) {
+        struct timespec ts = {0, 1000000};
+        nanosleep(&ts, NULL);
+      }
+    } while (fut.status != FUTURE_READY && ++guard < 100000);
+    thread->stack.synchronous_depth--;
+    rr_reentrant_depth--;
+    rec->status = fut.status == FUTURE_READY ? SCHEDULER_RESULT_DONE : SCHEDULER_RESULT_MORE;
+    rec->returned = call._result;
+    free(call.args.args);
+    return rec;
+  }
   thread_info *info = get_or_create_thread_info(scheduler->_impl, thread);
 
   // Copy the arguments object

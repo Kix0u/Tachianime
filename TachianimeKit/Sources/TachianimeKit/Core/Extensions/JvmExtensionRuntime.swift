@@ -189,7 +189,7 @@ final class JvmExtensionRuntime: @unchecked Sendable {
 
     private func perform<T>(on session: DalvikSession, _ operation: @escaping (DalvikSession) throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
-            session.queue.async {
+            session.queue.submit {
                 do {
                     continuation.resume(returning: try operation(session))
                 } catch {
