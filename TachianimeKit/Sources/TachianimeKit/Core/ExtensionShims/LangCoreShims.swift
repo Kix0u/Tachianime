@@ -1506,9 +1506,12 @@ private func dvlHandleEnum(_ vm: DalvikVM, _ classDesc: String, _ method: String
 // MARK: - Fallback: static fields and generic object methods
 
 func dvlCoreLanguageFallback(_ vm: DalvikVM, _ classDesc: String, _ method: String, _ signature: String, _ receiver: UInt32, _ args: [DVValue]) throws -> DVValue {
+    if method == "<clinit>" { return .void }
     if method == "<sget>" {
         return dvlStaticFieldValue(vm, classDesc, signature)
     }
+    if method == "hasMoreElements" { return .bool(false) }
+    if method == "nextElement" { return .nullObject }
     if method == "<sput>" {
         return .void
     }
@@ -1632,9 +1635,15 @@ private func dvlStaticFieldValue(_ vm: DalvikVM, _ classDesc: String, _ signatur
         default: return .nullObject
         }
     case "Lkotlin/text/Regex;":
-        if field == "Companion" { return .nullObject }
+        if field == "Companion" { return .object(vm.newObject("Lkotlin/text/Regex$Companion;")) }
         return .nullObject
     default:
+        if field == "Companion" || field == "INSTANCE" {
+            let type = signature.split(separator: ":", maxSplits: 1).last.map(String.init) ?? ""
+            if type.hasPrefix("L"), type.hasSuffix(";") {
+                return .object(vm.newObject(type))
+            }
+        }
         return .nullObject
     }
 }

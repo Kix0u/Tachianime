@@ -321,7 +321,7 @@ final class DalvikSession: @unchecked Sendable {
             data.copyBytes(to: bytes, count: size)
         }
         var dex: OpaquePointer?
-        var errorBuffer = [CChar](repeating: 0, count: 512)
+        var errorBuffer = [CChar](repeating: 0, count: 4096)
         let status = errorBuffer.withUnsafeMutableBufferPointer { errorPointer -> Int32 in
             dv_dex_load(UnsafePointer(bytes), size, &dex, errorPointer.baseAddress, errorPointer.count)
         }

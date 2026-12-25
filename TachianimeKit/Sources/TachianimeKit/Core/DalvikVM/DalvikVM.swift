@@ -200,7 +200,7 @@ final class DalvikVM: @unchecked Sendable {
             handler: dalvikNativeTrampoline
         )
         var created: OpaquePointer?
-        var errorBuffer = [CChar](repeating: 0, count: 1024)
+        var errorBuffer = [CChar](repeating: 0, count: 4096)
         let status = errorBuffer.withUnsafeMutableBufferPointer { buffer in
             dv_vm_create(&config, &created, buffer.baseAddress, buffer.count)
         }
@@ -299,7 +299,7 @@ final class DalvikVM: @unchecked Sendable {
             data.copyBytes(to: bytes, count: size)
         }
         var dex: OpaquePointer?
-        var errorBuffer = [CChar](repeating: 0, count: 1024)
+        var errorBuffer = [CChar](repeating: 0, count: 4096)
         let status = errorBuffer.withUnsafeMutableBufferPointer { errorPointer -> Int32 in
             dv_dex_load(UnsafePointer(bytes), size, &dex, errorPointer.baseAddress, errorPointer.count)
         }
@@ -307,7 +307,7 @@ final class DalvikVM: @unchecked Sendable {
             buffer.deallocate()
             throw DalvikError.invalidDEX(Self.errorMessage(errorBuffer))
         }
-        var addError = [CChar](repeating: 0, count: 1024)
+        var addError = [CChar](repeating: 0, count: 4096)
         let addStatus = addError.withUnsafeMutableBufferPointer { errorPointer in
             dv_vm_add_dex(handle, dex, errorPointer.baseAddress, errorPointer.count)
         }
@@ -343,7 +343,7 @@ final class DalvikVM: @unchecked Sendable {
     ) throws -> DVValue {
         return try DalvikRecursionGuard.withGuard("\(method)\(signature)") {
             var out = dv_value()
-            var errorBuffer = [CChar](repeating: 0, count: 1024)
+            var errorBuffer = [CChar](repeating: 0, count: 4096)
             let rawArgs = args.map { $0.cValue }
             let status = errorBuffer.withUnsafeMutableBufferPointer { buffer -> Int32 in
                 method.withCString { methodPtr in
@@ -399,7 +399,7 @@ final class DalvikVM: @unchecked Sendable {
     ) throws -> DVValue {
         return try DalvikRecursionGuard.withGuard("\(classDesc)->\(method)\(signature)") {
             var out = dv_value()
-            var errorBuffer = [CChar](repeating: 0, count: 1024)
+            var errorBuffer = [CChar](repeating: 0, count: 4096)
             let rawArgs = args.map { $0.cValue }
             let status = errorBuffer.withUnsafeMutableBufferPointer { buffer -> Int32 in
                 classDesc.withCString { classPtr in
@@ -438,7 +438,7 @@ final class DalvikVM: @unchecked Sendable {
     ) throws -> DVValue {
         return try DalvikRecursionGuard.withGuard("invoke \(method)\(signature)") {
             var out = dv_value()
-            var errorBuffer = [CChar](repeating: 0, count: 1024)
+            var errorBuffer = [CChar](repeating: 0, count: 4096)
             let rawArgs = args.map { $0.cValue }
             let status = errorBuffer.withUnsafeMutableBufferPointer { buffer -> Int32 in
                 classDesc.withCString { classPtr in
@@ -471,7 +471,7 @@ final class DalvikVM: @unchecked Sendable {
 
     func newInstance(_ classDesc: String) throws -> UInt32 {
         var ref: UInt32 = 0
-        var errorBuffer = [CChar](repeating: 0, count: 1024)
+        var errorBuffer = [CChar](repeating: 0, count: 4096)
         let status = errorBuffer.withUnsafeMutableBufferPointer { buffer -> Int32 in
             classDesc.withCString { classPtr in
                 dv_vm_new_instance(handle, classPtr, &ref, buffer.baseAddress, buffer.count)
@@ -497,7 +497,7 @@ final class DalvikVM: @unchecked Sendable {
     /// `<clinit>`, ...). Unlike `newObject`, this preserves the C error message.
     func newObjectChecked(_ classDesc: String) throws -> UInt32 {
         var ref: UInt32 = 0
-        var errorBuffer = [CChar](repeating: 0, count: 1024)
+        var errorBuffer = [CChar](repeating: 0, count: 4096)
         let status = errorBuffer.withUnsafeMutableBufferPointer { buffer -> Int32 in
             classDesc.withCString { classPtr in
                 dv_vm_new_object_checked(handle, classPtr, &ref, buffer.baseAddress, buffer.count)

@@ -134,40 +134,393 @@ static void tjvm_registry_remove(tjvm_vm *bvm) {
 /* Exceptions                                                                */
 /* ------------------------------------------------------------------------- */
 
+/* Implemented in Vendor/bjvm/vm/bjvm.c: returns the internal name of the class
+ * whose <clinit> failed for a recorded throwable. */
+int bjvm_clinit_failure_class_name(obj_header *exception, char *out, size_t out_len);
+
+#define TJVM_MAX_EXCEPTION_CHAIN 16
+
+typedef struct tjvm_err_writer {
+    char *buf;
+    size_t len;
+    size_t cap;
+} tjvm_err_writer;
+
+static void tjvm_w_append(tjvm_err_writer *w, const char *text, size_t text_len) {
+    if (!w || !w->buf || w->cap == 0 || !text || text_len == 0)
+        return;
+    if (w->len >= w->cap - 1)
+        return;
+    size_t room = w->cap - 1 - w->len;
+    size_t copy = text_len < room ? text_len : room;
+    memcpy(w->buf + w->len, text, copy);
+    w->len += copy;
+    w->buf[w->len] = '\0';
+}
+
+static void tjvm_w_append_cstr(tjvm_err_writer *w, const char *text) {
+    if (text)
+        tjvm_w_append(w, text, strlen(text));
+}
+
+static void tjvm_w_appendf(tjvm_err_writer *w, const char *fmt, ...) {
+    if (!w || !w->buf || w->cap == 0 || w->len >= w->cap - 1)
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    int written = vsnprintf(w->buf + w->len, w->cap - w->len, fmt, ap);
+    va_end(ap);
+    if (written < 0)
+        return;
+    if ((size_t)written >= w->cap - w->len)
+        w->len = w->cap - 1;
+    else
+        w->len += (size_t)written;
+}
+
+static void tjvm_dotted_slice(slice name, char *out, size_t out_len) {
+    if (!out || out_len == 0)
+        return;
+    size_t j = 0;
+    for (size_t i = 0; i < name.len && j + 1 < out_len; i++) {
+        char c = name.chars[i];
+        out[j++] = c == '/' ? '.' : c;
+    }
+    out[j] = '\0';
+}
+
+static void tjvm_dotted_cstr(const char *src, char *out, size_t out_len) {
+    if (!out || out_len == 0)
+        return;
+    size_t j = 0;
+    if (src) {
+        for (size_t i = 0; src[i] && j + 1 < out_len; i++)
+            out[j++] = src[i] == '/' ? '.' : src[i];
+    }
+    out[j] = '\0';
+}
+
+static int tjvm_java_string_copy(vm_thread *thr, obj_header *obj, char *out, size_t out_len) {
+    if (!out || out_len == 0)
+        return 0;
+    out[0] = '\0';
+    if (!obj || !obj->descriptor)
+        return 0;
+    if (!utf8_equals_utf8(obj->descriptor->name, STR("java/lang/String")))
+        return 0;
+    heap_string text = {0};
+    if (read_string_to_utf8(thr, &text, obj) != 0) {
+        if (thr->current_exception)
+            thr->current_exception = NULL;
+        return 0;
+    }
+    size_t copy = text.len < out_len - 1 ? text.len : out_len - 1;
+    if (copy > 0)
+        memcpy(out, text.chars, copy);
+    out[copy] = '\0';
+    free_heap_str(text);
+    return 1;
+}
+
+/* Calls a zero-argument method on `receiver` through the interpreter. Any
+ * exception raised by the probe itself is swallowed (and cleared) so error
+ * reporting can never fail because of a broken toString/getCause override. */
+static int tjvm_invoke_noarg(vm_thread *thr, obj_header *receiver, const char *name, const char *descriptor,
+                             stack_value *out) {
+    if (out)
+        memset(out, 0, sizeof(*out));
+    if (!thr || !receiver || !receiver->descriptor)
+        return 0;
+    if (receiver->descriptor->kind != CD_KIND_ORDINARY)
+        return 0;
+    if (receiver->descriptor->state < CD_STATE_LINKED)
+        return 0;
+    if (thr->current_exception)
+        thr->current_exception = NULL;
+    cp_method *method = method_lookup(receiver->descriptor, tjvm_slice(name), tjvm_slice(descriptor), true, true);
+    if (!method || !method->descriptor || method->descriptor->args_count != 0)
+        return 0;
+    if (!method->my_class || method->my_class->state != CD_STATE_INITIALIZED)
+        return 0;
+    stack_value args[1];
+    stack_value *arg_ptr = NULL;
+    if (!(method->access_flags & ACCESS_STATIC)) {
+        args[0].obj = receiver;
+        arg_ptr = args;
+    }
+    stack_value result = call_interpreter_synchronous(thr, method, arg_ptr);
+    if (thr->current_exception) {
+        thr->current_exception = NULL;
+        return 0;
+    }
+    if (out)
+        *out = result;
+    return 1;
+}
+
+static int tjvm_call_string_noarg(vm_thread *thr, obj_header *receiver, const char *name, const char *descriptor,
+                                  char *out, size_t out_len) {
+    if (!out || out_len == 0)
+        return 0;
+    out[0] = '\0';
+    stack_value result;
+    if (!tjvm_invoke_noarg(thr, receiver, name, descriptor, &result))
+        return 0;
+    if (!result.obj)
+        return 0;
+    return tjvm_java_string_copy(thr, result.obj, out, out_len);
+}
+
+static obj_header *tjvm_read_ref_field(obj_header *obj, const char *name, const char *descriptor) {
+    if (!obj || !obj->descriptor)
+        return NULL;
+    if (obj->descriptor->kind != CD_KIND_ORDINARY)
+        return NULL;
+    if (obj->descriptor->state < CD_STATE_LINKED)
+        return NULL;
+    cp_field *field = field_lookup(obj->descriptor, tjvm_slice(name), tjvm_slice(descriptor));
+    if (!field)
+        return NULL;
+    if (field->parsed_descriptor.repr_kind != TYPE_KIND_REFERENCE)
+        return NULL;
+    stack_value value = get_field(obj, field);
+    return value.obj;
+}
+
+static int tjvm_is_eiie(vm_thread *thr, obj_header *throwable) {
+    if (!throwable || !throwable->descriptor)
+        return 0;
+    if (utf8_equals_utf8(throwable->descriptor->name, STR("java/lang/ExceptionInInitializerError")))
+        return 1;
+    if (!thr || !thr->vm || !thr->vm->_cached_classdescs)
+        return 0;
+    classdesc *eiie = cached_classes(thr->vm)->exception_in_initializer_error;
+    if (!eiie || eiie->state < CD_STATE_LINKED || throwable->descriptor->state < CD_STATE_LINKED)
+        return 0;
+    return instanceof(throwable->descriptor, eiie) ? 1 : 0;
+}
+
+static obj_header *tjvm_get_throwable_cause(vm_thread *thr, obj_header *throwable, int is_eiie) {
+    if (!throwable)
+        return NULL;
+    stack_value result;
+    obj_header *cause = NULL;
+    int queried = tjvm_invoke_noarg(thr, throwable, "getCause", "()Ljava/lang/Throwable;", &result);
+    if (queried && result.obj)
+        cause = result.obj;
+
+    /* ExceptionInInitializerError: legacy `exception` field / getException(). */
+    if (!cause && is_eiie) {
+        if (tjvm_invoke_noarg(thr, throwable, "getException", "()Ljava/lang/Throwable;", &result) && result.obj)
+            cause = result.obj;
+        if (!cause)
+            cause = tjvm_read_ref_field(throwable, "exception", "Ljava/lang/Throwable;");
+    }
+
+    /* InvocationTargetException: getTarget()/getTargetException()/target field. */
+    if (!cause) {
+        if (tjvm_invoke_noarg(thr, throwable, "getTarget", "()Ljava/lang/Throwable;", &result) && result.obj)
+            cause = result.obj;
+        else if (tjvm_invoke_noarg(thr, throwable, "getTargetException", "()Ljava/lang/Throwable;", &result) &&
+                 result.obj)
+            cause = result.obj;
+        if (!cause)
+            cause = tjvm_read_ref_field(throwable, "target", "Ljava/lang/Throwable;");
+    }
+
+    /* If getCause() itself was unavailable, read the Throwable.cause field. */
+    if (!cause && !queried)
+        cause = tjvm_read_ref_field(throwable, "cause", "Ljava/lang/Throwable;");
+    if (cause == throwable)
+        cause = NULL;
+    return cause;
+}
+
+/* Formats one java.lang.StackTraceElement from its fields. Going through the
+ * element's toString() is avoided on purpose: it pulls in optional module
+ * metadata helpers that are not required for a useful diagnostic trace. */
+static void tjvm_append_stack_element(tjvm_err_writer *w, vm_thread *thr, obj_header *element) {
+    if (!element || !element->descriptor)
+        return;
+    char declaring[256] = {0}, method[256] = {0}, file[256] = {0};
+    obj_header *decl_obj = tjvm_read_ref_field(element, "declaringClass", "Ljava/lang/String;");
+    obj_header *meth_obj = tjvm_read_ref_field(element, "methodName", "Ljava/lang/String;");
+    obj_header *file_obj = tjvm_read_ref_field(element, "fileName", "Ljava/lang/String;");
+    tjvm_java_string_copy(thr, decl_obj, declaring, sizeof(declaring));
+    tjvm_java_string_copy(thr, meth_obj, method, sizeof(method));
+    tjvm_java_string_copy(thr, file_obj, file, sizeof(file));
+    int line = -1;
+    if (element->descriptor->state >= CD_STATE_LINKED) {
+        cp_field *line_field = field_lookup(element->descriptor, STR("lineNumber"), STR("I"));
+        if (line_field && line_field->parsed_descriptor.repr_kind != TYPE_KIND_REFERENCE) {
+            stack_value value = get_field(element, line_field);
+            line = value.i;
+        }
+    }
+    char line_text[1024];
+    line_text[0] = '\0';
+    if (method[0]) {
+        char dotted[256];
+        tjvm_dotted_cstr(declaring, dotted, sizeof(dotted));
+        if (dotted[0] && file[0] && line >= 0)
+            snprintf(line_text, sizeof(line_text), "%s.%s(%s:%d)", dotted, method, file, line);
+        else if (dotted[0] && file[0])
+            snprintf(line_text, sizeof(line_text), "%s.%s(%s)", dotted, method, file);
+        else if (dotted[0])
+            snprintf(line_text, sizeof(line_text), "%s.%s(Unknown Source)", dotted, method);
+        else
+            snprintf(line_text, sizeof(line_text), "%s(Unknown Source)", method);
+    } else if (!tjvm_call_string_noarg(thr, element, "toString", "()Ljava/lang/String;", line_text,
+                                       sizeof(line_text))) {
+        return;
+    }
+    if (line_text[0])
+        tjvm_w_appendf(w, "\n    at %s", line_text);
+}
+
+static void tjvm_append_stack_trace(tjvm_err_writer *w, vm_thread *thr, obj_header *throwable) {
+    /* Throwable.backtrace (filled by fillInStackTrace) already holds the
+     * StackTraceElement[] captured when the exception was created. Reading it
+     * directly does not depend on Throwable.getStackTrace()'s reflection and
+     * module helpers. */
+    obj_header *array = tjvm_read_ref_field(throwable, "backtrace", "Ljava/lang/Object;");
+    if (!array || !array->descriptor || array->descriptor->kind != CD_KIND_ORDINARY_ARRAY) {
+        stack_value result;
+        if (!tjvm_invoke_noarg(thr, throwable, "getStackTrace", "()[Ljava/lang/StackTraceElement;", &result))
+            return;
+        array = result.obj;
+    }
+    if (!array || !array->descriptor || array->descriptor->kind != CD_KIND_ORDINARY_ARRAY)
+        return;
+    handle *array_handle = make_handle(thr, array);
+    int count = ArrayLength(array);
+    int limit = count > 96 ? 96 : count;
+    for (int i = 0; i < limit; i++) {
+        obj_header *element = ((obj_header **)ArrayData(array))[i];
+        tjvm_append_stack_element(w, thr, element);
+        if (thr->current_exception)
+            thr->current_exception = NULL;
+    }
+    if (count > limit)
+        tjvm_w_appendf(w, "\n    ... %d more", count - limit);
+    drop_handle(thr, array_handle);
+}
+
+static void tjvm_append_throwable_summary(tjvm_err_writer *w, vm_thread *thr, obj_header *throwable, int is_eiie,
+                                          const char *clinit_class) {
+    char class_buf[256];
+    tjvm_dotted_slice(throwable && throwable->descriptor ? throwable->descriptor->name : (slice){0}, class_buf,
+                      sizeof(class_buf));
+    char text[1024];
+    if (is_eiie) {
+        tjvm_w_append_cstr(w, "ExceptionInInitializerError");
+        if (clinit_class && clinit_class[0])
+            tjvm_w_appendf(w, " dans %s", clinit_class);
+        if (tjvm_call_string_noarg(thr, throwable, "getMessage", "()Ljava/lang/String;", text, sizeof(text)) && text[0])
+            tjvm_w_appendf(w, ": %s", text);
+        return;
+    }
+    int wrote = 0;
+    if (tjvm_call_string_noarg(thr, throwable, "toString", "()Ljava/lang/String;", text, sizeof(text)) && text[0]) {
+        tjvm_w_append_cstr(w, text);
+        wrote = 1;
+    }
+    if (!wrote) {
+        tjvm_w_append_cstr(w, class_buf[0] ? class_buf : "java.lang.Throwable");
+        if (tjvm_call_string_noarg(thr, throwable, "getMessage", "()Ljava/lang/String;", text, sizeof(text)) && text[0])
+            tjvm_w_appendf(w, ": %s", text);
+    }
+    if (clinit_class && clinit_class[0])
+        tjvm_w_appendf(w, " (classe en échec : %s)", clinit_class);
+}
+
+static void tjvm_clinit_class_for(obj_header *throwable, char *out, size_t out_len) {
+    if (!out || out_len == 0)
+        return;
+    out[0] = '\0';
+    char raw[256] = {0};
+    if (bjvm_clinit_failure_class_name(throwable, raw, sizeof(raw)))
+        tjvm_dotted_cstr(raw, out, out_len);
+}
+
 /* Extracts and clears the pending Java exception into `err`. Returns 1 when an
- * exception was pending. Caller holds the bridge lock. */
+ * exception was pending. Recursively unwraps the whole cause chain
+ * (ExceptionInInitializerError, InvocationTargetException, getCause()) and
+ * includes each throwable's JVM stack trace. Caller holds the bridge lock. */
 static int tjvm_take_exception(tjvm_vm *bvm, char *err, size_t err_len) {
     vm_thread *thr = bvm->thread;
     obj_header *ex = thr->current_exception;
     if (!ex)
         return 0;
     thr->current_exception = NULL;
+    if (err && err_len > 0)
+        err[0] = '\0';
 
-    handle *ex_handle = make_handle(thr, ex);
-    char *class_name = tjvm_slice_dup(ex->descriptor->name);
-    int wrote = 0;
+    obj_header *chain[TJVM_MAX_EXCEPTION_CHAIN + 1] = {0};
+    handle *handles[TJVM_MAX_EXCEPTION_CHAIN + 1] = {0};
+    int chain_count = 1;
+    chain[0] = ex;
+    handles[0] = make_handle(thr, ex);
 
-    cp_method *to_string = method_lookup(ex->descriptor, STR("toString"), STR("()Ljava/lang/String;"), true, true);
-    if (to_string) {
-        stack_value args[1];
-        args[0].obj = ex_handle->obj;
-        stack_value result = call_interpreter_synchronous(thr, to_string, args);
-        if (!thr->current_exception && result.obj) {
-            heap_string text;
-            if (read_string_to_utf8(thr, &text, result.obj) == 0) {
-                tjvm_set_err(err, err_len, "%.*s", (int)text.len, text.chars);
-                free_heap_str(text);
-                wrote = 1;
+    for (int i = 0; i < TJVM_MAX_EXCEPTION_CHAIN; i++) {
+        int is_eiie_cur = tjvm_is_eiie(thr, chain[i]);
+        obj_header *cause = tjvm_get_throwable_cause(thr, chain[i], is_eiie_cur);
+        if (thr->current_exception)
+            thr->current_exception = NULL;
+        if (!cause || cause == chain[i])
+            break;
+        int duplicate = 0;
+        for (int j = 0; j <= i; j++) {
+            if (chain[j] == cause) {
+                duplicate = 1;
+                break;
             }
         }
-        thr->current_exception = NULL;
+        if (duplicate)
+            break;
+        chain[chain_count] = cause;
+        handles[chain_count] = make_handle(thr, cause);
+        chain_count++;
     }
 
-    if (!wrote) {
-        tjvm_set_err(err, err_len, "%s", class_name ? class_name : "java/lang/Throwable");
+    tjvm_err_writer writer = {.buf = err, .len = 0, .cap = (err && err_len > 0) ? err_len : 0};
+
+    int first_is_eiie = tjvm_is_eiie(thr, chain[0]);
+    char clinit_first[256] = {0};
+    tjvm_clinit_class_for(chain[0], clinit_first, sizeof(clinit_first));
+    tjvm_append_throwable_summary(&writer, thr, chain[0], first_is_eiie, clinit_first);
+    int next_index = 1;
+    if (first_is_eiie && chain_count > 1) {
+        /* Keep the compact form on one line:
+         * ExceptionInInitializerError dans <Classe> -> Caused by: <Cause>: <Message> */
+        int second_is_eiie = tjvm_is_eiie(thr, chain[1]);
+        char clinit_second[256] = {0};
+        tjvm_clinit_class_for(chain[1], clinit_second, sizeof(clinit_second));
+        tjvm_w_append_cstr(&writer, " -> Caused by: ");
+        tjvm_append_throwable_summary(&writer, thr, chain[1], second_is_eiie, clinit_second);
+        tjvm_append_stack_trace(&writer, thr, chain[1]);
+        next_index = 2;
+    } else {
+        tjvm_append_stack_trace(&writer, thr, chain[0]);
     }
-    free(class_name);
-    drop_handle(thr, ex_handle);
+    for (int i = next_index; i < chain_count; i++) {
+        int is_eiie_cur = tjvm_is_eiie(thr, chain[i]);
+        char clinit_cur[256] = {0};
+        tjvm_clinit_class_for(chain[i], clinit_cur, sizeof(clinit_cur));
+        tjvm_w_append_cstr(&writer, "\nCaused by: ");
+        tjvm_append_throwable_summary(&writer, thr, chain[i], is_eiie_cur, clinit_cur);
+        tjvm_append_stack_trace(&writer, thr, chain[i]);
+    }
+
+    if (err && err_len > 0 && writer.len == 0) {
+        char class_buf[256];
+        tjvm_dotted_slice(ex->descriptor ? ex->descriptor->name : (slice){0}, class_buf, sizeof(class_buf));
+        tjvm_w_append_cstr(&writer, class_buf[0] ? class_buf : "java/lang/Throwable");
+    }
+    if (thr->current_exception)
+        thr->current_exception = NULL;
+    for (int i = chain_count - 1; i >= 0; i--)
+        drop_handle(thr, handles[i]);
     return 1;
 }
 
@@ -439,7 +792,7 @@ static stack_value tjvm_native_trampoline(vm_thread *thread, handle *receiver, v
 
     tjvm_value result;
     memset(&result, 0, sizeof(result));
-    char handler_err[512];
+    char handler_err[2048];
     handler_err[0] = '\0';
     int rc = record->handler(record->ctx, bvm, class_name, method_name, descriptor, receiver_obj, targs,
                              (int)argc, &result, handler_err, sizeof(handler_err));

@@ -24,6 +24,80 @@
 #include <profiler.h>
 #include <sys/mman.h>
 
+/* ------------------------------------------------------------------------- */
+/* <clinit> failure class tracking                                           */
+/* ------------------------------------------------------------------------- */
+/* When a class initializer throws a non-Error exception, bjvm wraps it into
+ * java.lang.ExceptionInInitializerError. The wrapper does not record which
+ * class failed, so keep a small lock-protected table keyed by the throwable
+ * object. The bridge uses it to report the failing class next to the unwrapped
+ * cause. */
+
+#define BJVM_CLINIT_FAILURE_SLOTS 64
+
+typedef struct bjvm_clinit_failure_entry {
+  obj_header *exception;
+  char *class_name;
+} bjvm_clinit_failure_entry;
+
+static pthread_mutex_t bjvm_clinit_failure_lock = PTHREAD_MUTEX_INITIALIZER;
+static bjvm_clinit_failure_entry bjvm_clinit_failures[BJVM_CLINIT_FAILURE_SLOTS];
+static unsigned bjvm_clinit_failure_cursor = 0;
+
+void bjvm_record_clinit_failure_class(obj_header *exception, slice class_name) {
+  if (!exception || class_name.len == 0)
+    return;
+  char *copy = (char *)malloc((size_t)class_name.len + 1);
+  if (!copy)
+    return;
+  memcpy(copy, class_name.chars, class_name.len);
+  copy[class_name.len] = '\0';
+
+  pthread_mutex_lock(&bjvm_clinit_failure_lock);
+  for (int i = 0; i < BJVM_CLINIT_FAILURE_SLOTS; ++i) {
+    if (bjvm_clinit_failures[i].exception == exception) {
+      /* Keep the first (deepest) class whose initializer failed: when a
+       * superclass/helper <clinit> failure propagates through other classes,
+       * the originating class is the useful diagnostic. */
+      free(copy);
+      pthread_mutex_unlock(&bjvm_clinit_failure_lock);
+      return;
+    }
+  }
+  int slot = -1;
+  for (int i = 0; i < BJVM_CLINIT_FAILURE_SLOTS; ++i) {
+    if (!bjvm_clinit_failures[i].exception) {
+      slot = i;
+      break;
+    }
+  }
+  if (slot < 0) {
+    slot = (int)(bjvm_clinit_failure_cursor % BJVM_CLINIT_FAILURE_SLOTS);
+    bjvm_clinit_failure_cursor++;
+    free(bjvm_clinit_failures[slot].class_name);
+  }
+  bjvm_clinit_failures[slot].exception = exception;
+  bjvm_clinit_failures[slot].class_name = copy;
+  pthread_mutex_unlock(&bjvm_clinit_failure_lock);
+}
+
+int bjvm_clinit_failure_class_name(obj_header *exception, char *out, size_t out_len) {
+  if (!exception || !out || out_len == 0)
+    return 0;
+  out[0] = '\0';
+  int found = 0;
+  pthread_mutex_lock(&bjvm_clinit_failure_lock);
+  for (int i = 0; i < BJVM_CLINIT_FAILURE_SLOTS; ++i) {
+    if (bjvm_clinit_failures[i].exception == exception && bjvm_clinit_failures[i].class_name) {
+      snprintf(out, out_len, "%s", bjvm_clinit_failures[i].class_name);
+      found = 1;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&bjvm_clinit_failure_lock);
+  return found;
+}
+
 DECLARE_ASYNC(int, init_cached_classdescs,
   locals(
     classdesc * *cached_classdescs;
@@ -1717,16 +1791,39 @@ bool initialize_constant_value_fields(vm_thread *thread, classdesc *classdesc) {
 }
 
 // Wrap the currently propagating exception in an ExceptionInInitializerError
-// and raise it.
-void wrap_in_exception_in_initializer_error(vm_thread *thread) {
-  handle *exc = make_handle(thread, thread->current_exception);
+// and raise it. `failing_class` is the internal name of the class whose
+// <clinit> failed; it is recorded for the bridge so the reported error names
+// the class even when the wrapper's cause chain is later unwrapped.
+void wrap_in_exception_in_initializer_error(vm_thread *thread, slice failing_class) {
+  obj_header *original = thread->current_exception;
+  handle *exc = make_handle(thread, original);
   classdesc *EIIE = cached_classes(thread->vm)->exception_in_initializer_error;
   handle *eiie = make_handle(thread, new_object(thread, EIIE));
-  cp_method *ctor = method_lookup(EIIE, STR("<init>"), STR("(Ljava/lang/Throwable;)V"), false, false);
-  thread->current_exception = nullptr; // clear exception
-  call_interpreter_synchronous(thread, ctor, (stack_value[]){{.obj = eiie->obj}, {.obj = exc->obj}});
-  DCHECK(!thread->current_exception);
-  raise_exception_object(thread, eiie->obj);
+  int wrapped = 0;
+  if (eiie->obj) {
+    cp_method *ctor = method_lookup(EIIE, STR("<init>"), STR("(Ljava/lang/Throwable;)V"), true, false);
+    if (ctor) {
+      thread->current_exception = nullptr; // clear exception
+      call_interpreter_synchronous(thread, ctor, (stack_value[]){{.obj = eiie->obj}, {.obj = exc->obj}});
+      if (!thread->current_exception) {
+        bjvm_record_clinit_failure_class(eiie->obj, failing_class);
+        raise_exception_object(thread, eiie->obj);
+        wrapped = 1;
+      } else {
+        // The wrapper constructor itself failed: discard that error and keep
+        // the original failure below instead of aborting or losing it.
+        thread->current_exception = nullptr;
+      }
+    }
+  }
+  if (!wrapped) {
+    if (thread->current_exception)
+      thread->current_exception = nullptr;
+    if (original) {
+      bjvm_record_clinit_failure_class(original, failing_class);
+      raise_exception_object(thread, original);
+    }
+  }
 
   drop_handle(thread, eiie);
   drop_handle(thread, exc);
@@ -1747,7 +1844,7 @@ DEFINE_ASYNC(initialize_class) {
               // awaits
 
   DCHECK(cd);
-  if (likely(cd->state == CD_STATE_INITIALIZED || cd->state == CD_STATE_LINKAGE_ERROR)) {
+  if (likely(cd->state == CD_STATE_INITIALIZED)) {
     // Class is already initialized
     ASYNC_RETURN(0);
   }
@@ -1774,14 +1871,36 @@ DEFINE_ASYNC(initialize_class) {
       DEBUG_PEDANTIC_YIELD(*((rr_wakeup_info *)self->wakeup_info));
       cd = args->classdesc; // reload!
     }
-
-    ASYNC_RETURN(0); // the class is done
+    cd = args->classdesc;
+    if (cd->state == CD_STATE_INITIALIZED)
+      ASYNC_RETURN(0); // the class is done
+    // Otherwise fall through: a failed initialization must re-raise its
+    // stored linkage error instead of pretending the class is usable.
   }
 
-  // TODO handle linkage error
   if (cd->state == CD_STATE_LINKAGE_ERROR) {
-    thread->current_exception = nullptr;
-    raise_exception_object(thread, cd->linkage_error);
+    if (thread->current_exception)
+      thread->current_exception = nullptr;
+    if (cd->linkage_error) {
+      raise_exception_object(thread, cd->linkage_error);
+    } else {
+      // Preserve the failed state even when the stored throwable is missing:
+      // surface the class name so callers do not treat it as initialized.
+      INIT_STACK_STRING(err, 1000);
+      INIT_STACK_STRING(class_name, 1000);
+      exchange_slashes_and_dots(&class_name, cd->name);
+      bprintf(err, "Could not initialize class %.*s", fmt_slice(class_name));
+      classdesc *ncdfe = bootstrap_lookup_class_impl(thread, STR("java/lang/NoClassDefFoundError"), false);
+      if (ncdfe && ncdfe->state == CD_STATE_INITIALIZED) {
+        raise_vm_exception(thread, STR("java/lang/NoClassDefFoundError"), err);
+      } else {
+        if (thread->current_exception)
+          thread->current_exception = nullptr;
+        classdesc *cnfe = cached_classes(thread->vm)->class_not_found_exception;
+        if (cnfe && cnfe->state == CD_STATE_INITIALIZED)
+          raise_vm_exception(thread, cnfe->name, err);
+      }
+    }
     ASYNC_RETURN(-1);
   }
 
@@ -1822,8 +1941,13 @@ DEFINE_ASYNC(initialize_class) {
   if (clinit) {
 
     AWAIT(call_interpreter, thread, clinit, nullptr);
-    if (thread->current_exception && !is_error(thread->current_exception->descriptor)) {
-      wrap_in_exception_in_initializer_error(thread);
+    if (thread->current_exception) {
+      if (!is_error(thread->current_exception->descriptor)) {
+        wrap_in_exception_in_initializer_error(thread, args->classdesc->name);
+      } else {
+        bjvm_record_clinit_failure_class(thread->current_exception, args->classdesc->name);
+      }
+      error = 1;
       goto done;
     }
   }

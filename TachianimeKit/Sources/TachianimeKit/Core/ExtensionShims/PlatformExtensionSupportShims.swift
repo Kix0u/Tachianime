@@ -317,6 +317,8 @@ private func dvlHandleSupport(
             return .object(platformMakeStreamRef(vm, text: text))
         case "getResource", "getSystemResource":
             return .nullObject
+        case "getResources", "getSystemResources":
+            return .object(vm.newObject("Ljava/util/Enumeration;"))
         case "loadClass":
             let name = DVLSupport.stringArg(vm, args, 0) ?? ""
             let ref = vm.newObject("Ljava/lang/Class;")

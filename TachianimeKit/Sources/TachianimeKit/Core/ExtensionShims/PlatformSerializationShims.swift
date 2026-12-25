@@ -551,8 +551,10 @@ private func handleKotlinxBuilder(
         state = fresh
     }
     switch method {
-    case "<init>":
+    case "<init>", "<clinit>":
         return .void
+    case "<sget>":
+        return .nullObject
     case "put", "putJsonObject", "putJsonArray":
         let key = jsonStringArg(vm, args, 0) ?? ""
         var objectValue = state.objectValue ?? [:]
@@ -1325,6 +1327,21 @@ private func handleKotlinxRuntime(
 
 // MARK: - Gson / kotlinx dispatch
 
+/// Safe default for static-field reads during class initialization: returns an
+/// object of the declared field type when possible, or a typed zero.
+private func platformSerializationStaticDefault(_ vm: DalvikVM, signature: String) -> DVValue {
+    let type = signature.split(separator: ":", maxSplits: 1).last.map(String.init) ?? ""
+    if type.hasPrefix("L"), type.hasSuffix(";") {
+        if type.contains("Json") { return .object(vm.newObject("Lkotlinx/serialization/json/Json;")) }
+        return .object(vm.newObject(type))
+    }
+    if type == "Z" { return .bool(false) }
+    if type == "J" { return .long(0) }
+    if type == "F" { return .float(0) }
+    if type == "D" { return .double(0) }
+    return .int32(0)
+}
+
 private func handleSerializationCall(
     vm: DalvikVM,
     classDesc: String,
@@ -1333,6 +1350,15 @@ private func handleSerializationCall(
     receiver: UInt32,
     args: [DVValue]
 ) throws -> DVValue {
+    if method == "<clinit>" { return .void }
+    if method == "<sput>" { return .void }
+    if method == "<sget>", classDesc.hasPrefix("Lkotlinx/serialization/") {
+        // Let the detailed runtime handlers resolve known companions first.
+        if let handled = try handleKotlinxRuntime(vm: vm, classDesc: classDesc, method: method, signature: signature, receiver: receiver, args: args) {
+            return handled
+        }
+        return platformSerializationStaticDefault(vm, signature: signature)
+    }
     if classDesc.hasPrefix("Lkotlinx/serialization/") {
         if let handled = try handleKotlinxRuntime(vm: vm, classDesc: classDesc, method: method, signature: signature, receiver: receiver, args: args) {
             return handled
@@ -1439,8 +1465,9 @@ private func handleSerializationCall(
         if classDesc.contains("Json") {
             return .object(vm.newObject("Lkotlinx/serialization/json/Json;"))
         }
-        throw DalvikError.methodNotFound("\(classDesc)-><sget>(\(signature))")
+        return platformSerializationStaticDefault(vm, signature: signature)
     }
+    if method == "<sput>" { return .void }
     if receiver != 0, jsonElementState(vm, receiver) != nil {
         return try handleJsonElementAccess(vm: vm, family: .kotlinx, classDesc: classDesc, method: method, signature: signature, receiver: receiver, args: args)
     }

@@ -154,7 +154,11 @@ extern native_t NATIVE_INFO_AccessController_doPrivileged_2;
 extern native_t NATIVE_INFO_AccessController_ensureMaterializedForStackWalk_0;
 extern native_t NATIVE_INFO_AccessController_doPrivileged_3;
 extern native_t NATIVE_INFO_AccessController_getProtectionDomain_0;
+extern native_t NATIVE_INFO_TzdbZoneRulesProvider_provideZoneIds_0;
+extern native_t NATIVE_INFO_TzdbZoneRulesProvider_provideRules_0;
+extern native_t NATIVE_INFO_TzdbZoneRulesProvider_provideVersions_0;
 extern native_t NATIVE_INFO_TimeZone_getSystemTimeZoneID_0;
+extern native_t NATIVE_INFO_TimeZone_getSystemGMTOffsetID_0;
 extern native_t NATIVE_INFO_AtomicLong_VMSupportsCS8_0;
 extern native_t NATIVE_INFO_Inflater_initIDs_0;
 extern native_t NATIVE_INFO_Inflater_init_0;
@@ -264,6 +268,14 @@ extern native_t NATIVE_INFO_UnixFileDispatcherImpl_map0_0;
 extern native_t NATIVE_INFO_UnixFileDispatcherImpl_unmap0_0;
 extern native_t NATIVE_INFO_UnixNativeDispatcher_strerror_0;
 extern native_t NATIVE_INFO_FileDispatcherImpl_init0_0;
+extern native_t NATIVE_INFO_ZoneInfoFile_getZoneIds_0;
+extern native_t NATIVE_INFO_ZoneInfoFile_getZoneIds_2;
+extern native_t NATIVE_INFO_ZoneInfoFile_getZoneInfo_0;
+extern native_t NATIVE_INFO_ZoneInfoFile_getCustomTimeZone_0;
+extern native_t NATIVE_INFO_ZoneInfoFile_toCustomID_0;
+extern native_t NATIVE_INFO_ZoneInfoFile_getAliasMap_0;
+extern native_t NATIVE_INFO_ZoneInfoFile_getVersion_0;
+extern native_t NATIVE_INFO_ZoneInfoFile_useOldMapping_0;
 
 const native_t *bjvm_natives[] = {
 	&NATIVE_INFO_Console_istty_0,
@@ -448,7 +460,12 @@ const native_t *bjvm_natives[] = {
 	&NATIVE_INFO_AccessController_doPrivileged_3,
 	&NATIVE_INFO_AccessController_getProtectionDomain_0,
 
+	&NATIVE_INFO_TzdbZoneRulesProvider_provideZoneIds_0,
+	&NATIVE_INFO_TzdbZoneRulesProvider_provideRules_0,
+	&NATIVE_INFO_TzdbZoneRulesProvider_provideVersions_0,
+
 	&NATIVE_INFO_TimeZone_getSystemTimeZoneID_0,
+	&NATIVE_INFO_TimeZone_getSystemGMTOffsetID_0,
 
 	&NATIVE_INFO_AtomicLong_VMSupportsCS8_0,
 
@@ -577,5 +594,14 @@ const native_t *bjvm_natives[] = {
 	&NATIVE_INFO_UnixFileDispatcherImpl_unmap0_0,
 	&NATIVE_INFO_UnixNativeDispatcher_strerror_0,
 	&NATIVE_INFO_FileDispatcherImpl_init0_0,
+
+	&NATIVE_INFO_ZoneInfoFile_getZoneIds_0,
+	&NATIVE_INFO_ZoneInfoFile_getZoneIds_2,
+	&NATIVE_INFO_ZoneInfoFile_getZoneInfo_0,
+	&NATIVE_INFO_ZoneInfoFile_getCustomTimeZone_0,
+	&NATIVE_INFO_ZoneInfoFile_toCustomID_0,
+	&NATIVE_INFO_ZoneInfoFile_getAliasMap_0,
+	&NATIVE_INFO_ZoneInfoFile_getVersion_0,
+	&NATIVE_INFO_ZoneInfoFile_useOldMapping_0,
 };
 const size_t bjvm_natives_count = sizeof(bjvm_natives)/sizeof(*bjvm_natives);

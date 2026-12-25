@@ -426,6 +426,16 @@ private func dvlHandleRegex(_ vm: DalvikVM, _ classDesc: String, _ method: Strin
     var method = method
     var receiver = receiver
     var args = args
+    if method == "<clinit>" { return .void }
+    if method == "<sget>" {
+        // Regex.Companion is the only public static field; return a live companion
+        // object so `<clinit>` code accessing it never gets a null or an error.
+        let type = signature.split(separator: ":", maxSplits: 1).last.map(String.init) ?? ""
+        if signature.hasPrefix("Companion:") || type.contains("Regex$Companion") {
+            return .object(vm.newObject("Lkotlin/text/Regex$Companion;"))
+        }
+        return .nullObject
+    }
     // Static default-argument bridges (find$default, findAll$default) carry the Regex instance as
     // their first argument and the mask/marker pair at the end.
     if method.hasSuffix("$default"), let first = args.first, first.kind == DVKind.object, first.ref != 0 {
@@ -700,6 +710,7 @@ func installKotlinExtraShims(registry: DalvikShimRegistry) {
     }
     let regexClasses = ["Lkotlin/text/Regex;", "Lkotlin/text/MatchResult;", "Lkotlin/text/MatchGroup;", "Lkotlin/text/MatchResult$Destructured;"]
     registry.register(classes: regexClasses) { vm, classDesc, method, signature, receiver, args in
+        if method == "<clinit>" { return .void }
         switch classDesc {
         case "Lkotlin/text/Regex;": return try dvlHandleRegex(vm, classDesc, method, signature, receiver, args)
         case "Lkotlin/text/MatchResult;": return try dvlHandleMatchResult(vm, classDesc, method, signature, receiver, args)
@@ -715,6 +726,10 @@ func installKotlinExtraShims(registry: DalvikShimRegistry) {
     }
     registry.register(classes: ["Lkotlin/text/Regex$Companion;", "Lkotlin/text/RegexKt;"]) { vm, classDesc, method, signature, receiver, args in
         switch method {
+        case "<init>", "<clinit>":
+            return .void
+        case "<sget>":
+            return .nullObject
         case "escape", "escapeLiteral":
             let text = DVLSupport.stringArg(vm, args, 0) ?? ""
             return .object(vm.newString(NSRegularExpression.escapedPattern(for: text)))

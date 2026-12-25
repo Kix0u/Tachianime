@@ -263,6 +263,9 @@ typedef struct {
     int elements_total;
     int guard_checks;
     int guard_failures;
+    /* ExceptionInInitializerError guard counters. */
+    int clinit_errors;
+    int clinit_unwrapped_errors;
     /* Network request tracking (real extension request URLs). */
     int http_request_count;
     char http_request_urls[16][512];
@@ -2977,18 +2980,47 @@ static int handle_okhttp_call(smoke_ctx *ctx, const char *class_desc, const char
         if (strcmp(method, "of") == 0 || strcmp(method, "headersOf") == 0) {
             uint32_t builder = make_state_object(ctx, "Lokhttp3/Headers$Builder;", ST_HEADERS_BUILDER, "");
             obj_state *bst = state_for(ctx, builder, 0);
-            for (int i = 0; i + 1 < argc; i++) {
-                const char *name = arg_text(ctx, args, argc, i);
-                const char *value = arg_text(ctx, args, argc, i + 1);
-                if (name && value) {
-                    state_header_add(bst, name, value);
-                    i++;
+            /* Kotlin vararg calls pass one String[] argument; tolerate both shapes. */
+            if (argc >= 1 && args[0].kind == DV_KIND_OBJECT && args[0].ref != 0 &&
+                dv_ref_is_array(vm, args[0].ref)) {
+                int32_t count = dv_array_length(vm, args[0].ref);
+                for (int32_t i = 0; i + 1 < count; i += 2) {
+                    dv_value name_value, value_value;
+                    memset(&name_value, 0, sizeof(name_value));
+                    memset(&value_value, 0, sizeof(value_value));
+                    if (dv_array_get(vm, args[0].ref, i, &name_value) != DV_OK ||
+                        dv_array_get(vm, args[0].ref, i + 1, &value_value) != DV_OK) break;
+                    const char *name = name_value.kind == DV_KIND_OBJECT && name_value.ref ?
+                        dv_string_cstr(vm, name_value.ref) : NULL;
+                    const char *value = value_value.kind == DV_KIND_OBJECT && value_value.ref ?
+                        dv_string_cstr(vm, value_value.ref) : NULL;
+                    if (name && value) state_header_add(bst, name, value);
+                }
+            } else {
+                for (int i = 0; i + 1 < argc; i++) {
+                    const char *name = arg_text(ctx, args, argc, i);
+                    const char *value = arg_text(ctx, args, argc, i + 1);
+                    if (name && value) {
+                        state_header_add(bst, name, value);
+                        i++;
+                    }
                 }
             }
             uint32_t ref = make_headers_from_builder(ctx, builder);
             set_object(out, ref);
             return 1;
         }
+    }
+    if (strstr(class_desc, "RequestBody$Companion") != NULL) {
+        if (strcmp(method, "create") == 0 || strcmp(method, "get") == 0) {
+            const char *body = NULL;
+            for (int i = argc - 1; i >= 0 && !body; i--) body = arg_text(ctx, args, argc, i);
+            uint32_t ref = make_state_object(ctx, "Lokhttp3/RequestBody;", ST_BODY, body ? body : "");
+            set_object(out, ref);
+            return 1;
+        }
+        neutral_for_sig(ctx, sig, out);
+        return 1;
     }
     if (strcmp(class_desc, "Lokhttp3/OkHttpClient$Builder;") == 0) {
         obj_state *st = state_set_kind(ctx, receiver, ST_CLIENT_BUILDER, class_desc);
@@ -5653,6 +5685,18 @@ static void print_super_chain(dv_dex **dexes, int dex_count, const char *descrip
 /* Invocation helpers                                                        */
 /* ------------------------------------------------------------------------- */
 
+/* Records an ExceptionInInitializerError surfaced by the engine and prints the
+ * full unwrapped chain so a <clinit> failure always shows its real cause. */
+static void observe_clinit_error(smoke_ctx *ctx, const char *message) {
+    if (!ctx || !message || !strstr(message, "ExceptionInInitializerError")) return;
+    ctx->clinit_errors++;
+    if (strstr(message, "Caused by:") != NULL && strstr(message, " dans ") != NULL) {
+        ctx->clinit_unwrapped_errors++;
+    } else {
+        printf("  FAIL clinit error is not unwrapped (class and cause missing): %s\n", message);
+    }
+}
+
 static int invoke_report(smoke_ctx *ctx, uint32_t receiver, const char *label, const char *method,
                          const char *explicit_sig, int argc, const dv_value *args, int required,
                          dv_value *out, char *out_sig, size_t out_sig_len, char *err_out,
@@ -5676,6 +5720,7 @@ static int invoke_report(smoke_ctx *ctx, uint32_t receiver, const char *label, c
     int rc = dv_vm_invoke_ref(vm, receiver, method, sig, args, argc, out, err, sizeof(err));
     if (err_out && err_out_len) snprintf(err_out, err_out_len, "%s", err);
     if (rc != DV_OK) {
+        observe_clinit_error(ctx, err);
         printf("  FAIL %s: %s%s: %s\n", label, method, sig, err[0] ? err : "unknown error");
         return -1;
     }
@@ -5872,6 +5917,7 @@ static int invoke_suspend_entry(smoke_ctx *ctx, uint32_t receiver, const char *d
         char invoke_error[1024] = {0};
         int rc = dv_vm_invoke_ref(vm, receiver, name, sig, args, base_argc + 1, &raw, invoke_error, sizeof(invoke_error));
         if (rc != DV_OK) {
+            observe_clinit_error(ctx, invoke_error);
             if (error && error_len) {
                 if (strstr(invoke_error, "UnsupportedOperationException")) {
                     snprintf(error, error_len, "UnsupportedOperationException from %s%s: %s", name, sig, invoke_error);
@@ -5918,6 +5964,9 @@ static void register_native_classes(smoke_ctx *ctx, dv_vm *vm) {
         "Lokhttp3/Request$Builder;",
         "Lokhttp3/Headers;",
         "Lokhttp3/Headers$Builder;",
+        "Lokhttp3/Headers$Companion;",
+        "Lokhttp3/RequestBody;",
+        "Lokhttp3/RequestBody$Companion;",
         "Lokhttp3/OkHttpClient;",
         "Lokhttp3/OkHttpClient$Builder;",
         "Lokhttp3/Call;",
@@ -6003,6 +6052,64 @@ static void register_native_classes(smoke_ctx *ctx, dv_vm *vm) {
         if (dv_vm_register_native_class(vm, descriptors[i], smoke_handler, ctx) == DV_OK) count++;
     }
     printf("  registered native descriptors: %d\n", count);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Generic standard-library <clinit> probe (Lclinit/Probe;)                  */
+/* ------------------------------------------------------------------------- */
+
+static int dex_tree_has_class(dv_dex **dexes, int loaded, const char *descriptor) {
+    for (int i = 0; i < loaded; i++) {
+        if (dexes[i] && dv_dex_find_class(dexes[i], descriptor) >= 0) return 1;
+    }
+    return 0;
+}
+
+static void run_clinit_probe(smoke_ctx *ctx, dv_dex **dexes, int loaded, int *failures) {
+    static const struct {
+        const char *method;
+        const char *label;
+    } groups[] = {
+        {"checkDispatchers", "Dispatchers Main/IO/Default"},
+        {"checkResources", "ServiceLoader & classpath resources"},
+        {"checkDate", "Locale/TimeZone/SimpleDateFormat/java.time"},
+        {"checkRegex", "kotlin.text.Regex & java.util.regex.Pattern"},
+        {"checkSerialization", "kotlinx.serialization.json.Json"},
+        {"checkOkHttp", "okhttp3 MediaType/HttpUrl/Headers/RequestBody"},
+    };
+    if (!dex_tree_has_class(dexes, loaded, "Lclinit/Probe;")) {
+        printf("  SKIP clinit probe: probe DEX (Lclinit/Probe;) not supplied\n");
+        return;
+    }
+    int passed = 0;
+    int total = (int)(sizeof(groups) / sizeof(groups[0]));
+    for (int i = 0; i < total; i++) {
+        char probe_err[4096] = {0};
+        dv_value value;
+        memset(&value, 0, sizeof(value));
+        int rc = dv_vm_static_invoke(ctx->vm, "Lclinit/Probe;", groups[i].method, "()I", NULL, 0,
+                                     &value, probe_err, sizeof(probe_err));
+        if (probe_err[0]) observe_clinit_error(ctx, probe_err);
+        if (rc != DV_OK) {
+            printf("  FAIL clinit probe (%s): %s\n", groups[i].label,
+                   probe_err[0] ? probe_err : "invocation failed");
+            (*failures)++;
+            continue;
+        }
+        int result = value.i;
+        if (result != 1) {
+            printf("  FAIL clinit probe (%s): unexpected result %d\n", groups[i].label, result);
+            (*failures)++;
+            continue;
+        }
+        passed++;
+        printf("  PASS clinit probe: %s\n", groups[i].label);
+    }
+    if (passed == total) {
+        printf("  PASS clinit probe: %d/%d standard initializer groups\n", passed, total);
+    } else {
+        printf("  FAIL clinit probe: %d/%d standard initializer groups\n", passed, total);
+    }
 }
 
 static int run_source(const char *label, const char *runtime_dir, const char *jar_path,
@@ -6169,6 +6276,7 @@ static int run_source(const char *label, const char *runtime_dir, const char *ja
     memset(err, 0, sizeof(err));
     int rc = dv_vm_new_instance(vm, main_class, &instance, err, sizeof(err));
     if (rc != DV_OK || instance == 0) {
+        observe_clinit_error(&ctx, err);
         printf("  FAIL constructor: dv_vm_new_instance(%s): %s\n", main_class, err[0] ? err : "unknown error");
         goto cleanup;
     }
@@ -6289,6 +6397,10 @@ static int run_source(const char *label, const char *runtime_dir, const char *ja
         }
     }
 
+    /* 11b. Generic standard-library <clinit> probe (Kotlin/Coroutines/Serialization/
+     * Regex/Date-Locale-TimeZone/ServiceLoader-resources/OkHttp). */
+    run_clinit_probe(&ctx, dexes, loaded, &failures);
+
     /* 12. Collection backing-field and real network request checks. */
     if (ctx.guard_checks == 0) {
         printf("  FAIL runtime collection guard: no fresh Elements allocation was checked\n");
@@ -6402,6 +6514,17 @@ static int run_source(const char *label, const char *runtime_dir, const char *ja
     if (ctx.live_html_used > 0 || ctx.fixture_html_used > 0 || ctx.real_http_successes > 0) {
         printf("  PASS HTML source: live=%d fixture=%d real=%d\n", ctx.live_html_used, ctx.fixture_html_used,
                ctx.real_http_successes);
+    }
+
+    if (ctx.clinit_errors == 0) {
+        printf("  PASS clinit guard: no ExceptionInInitializerError\n");
+    } else if (ctx.clinit_errors == ctx.clinit_unwrapped_errors) {
+        printf("  FAIL clinit guard: %d ExceptionInInitializerError(s) observed\n", ctx.clinit_errors);
+        failures++;
+    } else {
+        printf("  FAIL clinit guard: %d ExceptionInInitializerError(s), %d without unwrapped class/cause\n",
+               ctx.clinit_errors, ctx.clinit_errors - ctx.clinit_unwrapped_errors);
+        failures++;
     }
 
     printf("  native stubs used: %d (logged %d)\n", ctx.unknown_calls, ctx.logged);

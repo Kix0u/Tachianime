@@ -703,8 +703,12 @@ private func handleOkHttpCall(
     receiver: UInt32,
     args: [DVValue]
 ) throws -> DVValue {
+    if method == "<clinit>" || method == "<sput>" {
+        return .void
+    }
     if method == "<sget>" {
         let field = signature.split(separator: ":").first.map(String.init) ?? ""
+        let fieldType = signature.split(separator: ":", maxSplits: 1).last.map(String.init) ?? ""
         if classDesc.contains("MultipartBody") && field.uppercased() == "FORM" {
             return .object(makeMediaTypeRef(vm, "multipart/form-data"))
         }
@@ -720,7 +724,17 @@ private func handleOkHttpCall(
             let base = classDesc.hasSuffix(";") ? String(classDesc.dropLast()) : classDesc
             return .object(vm.newObject(base + "$Companion;"))
         }
-        throw DalvikError.methodNotFound("\(classDesc)-><sget>(\(signature))")
+        // Unknown static field: return a non-null value of the declared type so
+        // class initializers never fail or store null over an object field.
+        if fieldType.hasPrefix("L"), fieldType.hasSuffix(";") {
+            if fieldType == "Ljava/lang/String;" { return .object(vm.newString("")) }
+            return .object(vm.newObject(fieldType))
+        }
+        if fieldType == "Z" { return .bool(false) }
+        if fieldType == "J" { return .long(0) }
+        if fieldType == "F" { return .float(0) }
+        if fieldType == "D" { return .double(0) }
+        return .int32(0)
     }
     if method == "<sput>" {
         return .void
@@ -2084,6 +2098,7 @@ private func handleNetworkCall(
     }
     if method == "<sget>" {
         let field = signature.split(separator: ":").first.map(String.init) ?? ""
+        let fieldType = signature.split(separator: ":", maxSplits: 1).last.map(String.init) ?? ""
         if field.lowercased().contains("useragent") {
             return .object(vm.newString(DalvikPlatformSupport.defaultUserAgent))
         }
@@ -2094,7 +2109,14 @@ private func handleNetworkCall(
             vm.setNativeObject(state, for: ref)
             return .object(ref)
         }
-        throw DalvikError.methodNotFound("\(classDesc)-><sget>(\(signature))")
+        if fieldType.hasPrefix("L"), fieldType.hasSuffix(";") {
+            return .object(vm.newObject(fieldType))
+        }
+        if fieldType == "Z" { return .bool(false) }
+        if fieldType == "J" { return .long(0) }
+        if fieldType == "F" { return .float(0) }
+        if fieldType == "D" { return .double(0) }
+        return .int32(0)
     }
     switch base {
     case "GET", "POST", "PUT", "DELETE", "HEAD", "PATCH", "OPTIONS":

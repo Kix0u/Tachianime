@@ -24,6 +24,12 @@ Steps:
      elementData and matching size) and that the runtime guard initializes
      fresh Elements/ArrayList instances; record the extension HTTP request
      URLs; require the AnimeHttpSource / ParsedAnimeHttpSource base class;
+     run the generic standard-library <clinit> probe (Lclinit/Probe; built by
+     make_clinit_probe.py with probe resources in a runtime JAR) covering
+     Dispatchers, ServiceLoader/classpath resources, Locale/TimeZone/
+     SimpleDateFormat/java.time, Regex/Pattern, kotlinx.serialization Json and
+     okhttp3 companions, and require that no ExceptionInInitializerError is
+     raised (any observed one must carry its failing class and cause chain);
   5. verify with ``zipfile`` that the translated JAR contains every class
      declared by every DEX image, including the main extension class and its
      DEX-declared superclass chain.
@@ -167,6 +173,14 @@ def verify_harness_output(label, stdout_text, real_http_enabled=True, traits=Non
         "PASS headersBuilder:",
         "PASS getPopularAnime(1, Continuation):",
         "PASS getSearchAnime(1, \"naruto\", filterList, Continuation):",
+        "PASS clinit guard: no ExceptionInInitializerError",
+        "PASS clinit probe: Dispatchers Main/IO/Default",
+        "PASS clinit probe: ServiceLoader & classpath resources",
+        "PASS clinit probe: Locale/TimeZone/SimpleDateFormat/java.time",
+        "PASS clinit probe: kotlin.text.Regex & java.util.regex.Pattern",
+        "PASS clinit probe: kotlinx.serialization.json.Json",
+        "PASS clinit probe: okhttp3 MediaType/HttpUrl/Headers/RequestBody",
+        "PASS clinit probe: 6/6 standard initializer groups",
     ]
     for marker in required_markers:
         if marker not in stdout_text:
@@ -459,6 +473,43 @@ def make_synthetic_second_dex(work_dir):
     return target
 
 
+PROBE_DEX_NAME = "clinit-probe.dex"
+PROBE_RUNTIME_DIR_NAME = "runtime-with-probe"
+
+
+def prepare_clinit_probe(work_dir, runtime_dir):
+    """Builds the generic standard-library <clinit> probe DEX and probe JAR.
+
+    A temporary runtime directory mirrors the bundled runtime JARs and adds a
+    probe JAR carrying META-INF/services and .properties resources so resource
+    loading and ServiceLoader are exercised across the whole classpath.
+    """
+    probe_dex = os.path.join(work_dir, PROBE_DEX_NAME)
+    probe_jar = os.path.join(work_dir, "tachianime-clinit-probe.jar")
+    generator = os.path.join(HERE, "make_clinit_probe.py")
+    proc = run([sys.executable, generator, "--dex", probe_dex, "--jar", probe_jar], capture=True)
+    if proc.returncode != 0 or not os.path.isfile(probe_dex) or not os.path.isfile(probe_jar):
+        log("FAILED: cannot build clinit probe: %s" % ((proc.stderr or proc.stdout or "").strip()[:300]))
+        return None, None
+    probe_runtime = os.path.join(work_dir, PROBE_RUNTIME_DIR_NAME)
+    if os.path.isdir(probe_runtime):
+        shutil.rmtree(probe_runtime)
+    os.makedirs(probe_runtime)
+    for name in sorted(os.listdir(runtime_dir)):
+        if not name.endswith(".jar"):
+            continue
+        source = os.path.abspath(os.path.join(runtime_dir, name))
+        target = os.path.join(probe_runtime, name)
+        try:
+            os.symlink(source, target)
+        except OSError:
+            shutil.copyfile(source, target)
+    shutil.copyfile(probe_jar, os.path.join(probe_runtime, os.path.basename(probe_jar)))
+    log("clinit probe ready: %s + %s (runtime dir: %s)"
+        % (os.path.basename(probe_dex), os.path.basename(probe_jar), probe_runtime))
+    return probe_dex, probe_runtime
+
+
 def runtime_missing_jars(runtime_dir):
     missing = []
     if not runtime_dir or not os.path.isdir(runtime_dir):
@@ -633,6 +684,11 @@ def main(argv=None):
         return 1
     log("JVM runtime dir verified (Bundle.main/JvmRuntime equivalent): %s" % runtime_dir)
 
+    probe_dex, probe_runtime_dir = prepare_clinit_probe(work_dir, runtime_dir)
+    if not probe_dex or not probe_runtime_dir:
+        return 1
+    run_runtime_dir = probe_runtime_dir
+
     binary = os.path.abspath(args.binary)
     os.makedirs(os.path.dirname(binary) or "/tmp", exist_ok=True)
     objects, libs = bjvm_link_inputs(log)
@@ -684,6 +740,8 @@ def main(argv=None):
             harness_dex_files.append(synthetic_second_dex)
             log("%s: multi-DEX merge check enabled with synthetic classes2.dex (%s)"
                 % (label, os.path.basename(synthetic_second_dex)))
+        harness_dex_files.append(probe_dex)
+        log("%s: standard <clinit> probe enabled (%s)" % (label, os.path.basename(probe_dex)))
         log("running %s (version %s, %d DEX image(s): %s)"
             % (label, version, len(harness_dex_files),
                ", ".join(os.path.basename(p) for p in harness_dex_files)))
@@ -696,7 +754,7 @@ def main(argv=None):
         run_env.setdefault("TACHIANIME_E2E_ALLOW_FIXTURE_FALLBACK", "1")
         if args.verbose:
             run_env["TACHIANIME_SMOKE_TRACE"] = "1"
-        proc = run([binary, label, runtime_dir, jar_path] + harness_dex_files, capture=True, env=run_env)
+        proc = run([binary, label, run_runtime_dir, jar_path] + harness_dex_files, capture=True, env=run_env)
         for line in (proc.stdout or "").splitlines():
             print("  " + line, flush=True)
         if proc.returncode != 0 or args.verbose:
@@ -720,7 +778,8 @@ def main(argv=None):
             continue
         log("%s: PASS (multi-DEX translation, ExtensionGenerated, getFilterList, "
             "getPopularAnime(1) + getSearchAnime(1, naruto) via TachianimeContinuation, "
-            "indexed interceptor chain, headersBuilder, real HTTP, Elements/ArrayList backing fields)"
+            "indexed interceptor chain, headersBuilder, real HTTP, Elements/ArrayList backing fields, "
+            "standard <clinit> probe 6/6, no ExceptionInInitializerError)"
             % label)
 
         source_live = [(kind, info) for (live_slug, kind), info in live_fetched.items() if live_slug == slug]
@@ -732,7 +791,7 @@ def main(argv=None):
             live_env["TACHIANIME_E2E_REAL_HTTP"] = "0"
             live_env["TACHIANIME_E2E_LIVE_HTML_DIR"] = live_dir
             live_env["TACHIANIME_E2E_LIVE_ALLOW_EMPTY"] = "1"
-            live_proc = run([binary, label + " [live]", runtime_dir, live_jar_path] + harness_dex_files,
+            live_proc = run([binary, label + " [live]", run_runtime_dir, live_jar_path] + harness_dex_files,
                             capture=True, env=live_env)
             live_out = live_proc.stdout or ""
             for line in live_out.splitlines():
@@ -753,7 +812,9 @@ def main(argv=None):
                     "PASS network:" not in live_out or
                     "PASS source base class:" not in live_out or
                     "PASS interceptor chain:" not in live_out or
-                    "PASS headersBuilder:" not in live_out):
+                    "PASS headersBuilder:" not in live_out or
+                    "PASS clinit guard: no ExceptionInInitializerError" not in live_out or
+                    "PASS clinit probe: 6/6 standard initializer groups" not in live_out):
                 log("%s: FAIL live pass missing collection/network/base-class checks" % label)
                 failures.append(label + " [live]")
                 continue

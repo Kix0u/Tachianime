@@ -1,3 +1,4 @@
+#include "cached_classdescs.h"
 #include "natives-dsl.h"
 
 bool ignore_frame_for_get_caller_class(stack_frame *frame) {
@@ -21,8 +22,17 @@ DECLARE_NATIVE("jdk/internal/reflect", Reflection, getCallerClass, "()Ljava/lang
   }
   while (frame && ignore_frame_for_get_caller_class(frame))
     frame = frame->prev;
-  if (frame == nullptr)
-    return value_null();
+  if (frame == nullptr) {
+    /* Native/bridge-invoked callers (for example ServiceLoader.load() called
+     * from a host shim or directly through the bridge) have no Java caller
+     * frame. Returning java.lang.Object keeps caller checks (ServiceLoader,
+     * reflection access checks) working on the permissive unnamed module
+     * instead of failing with "no caller" / NullPointerException. */
+    classdesc *fallback = cached_classes(thread->vm)->object;
+    if (!fallback)
+      return value_null();
+    return (stack_value){.obj = (void *)get_class_mirror(thread, fallback)};
+  }
   return (stack_value){.obj = (void *)get_class_mirror(thread, frame->method->my_class)};
 }
 

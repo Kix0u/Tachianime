@@ -48,6 +48,18 @@ func installMiscJavaShims(registry: DalvikShimRegistry) {
 }
 
 private func dvlHandleMiscJava(_ vm: DalvikVM, _ classDesc: String, _ method: String, _ signature: String, _ receiver: UInt32, _ args: [DVValue]) throws -> DVValue {
+    if method == "<clinit>" { return .void }
+    if method == "<sget>" && classDesc != "Ljava/util/Locale;" {
+        // Static fields of date/pattern/charset shims: answer with a typed zero
+        // (or null object) instead of failing a class initializer.
+        let type = signature.split(separator: ":", maxSplits: 1).last.map(String.init) ?? ""
+        if type.hasPrefix("L") && type.hasSuffix(";") { return .nullObject }
+        if type == "Z" { return .bool(false) }
+        if type == "J" { return .long(0) }
+        if type == "F" { return .float(0) }
+        if type == "D" { return .double(0) }
+        return .int32(0)
+    }
     if classDesc == "Ljava/util/Locale;" && method == "<sget>" {
         let field = signature.split(separator: ":").first.map(String.init) ?? signature
         let tags: [String: String] = [

@@ -656,24 +656,35 @@ private func dvlHandleCoroutines(
         }
     }
 
-    if classDesc.contains("Dispatchers") || classDesc.contains("CoroutineDispatcher") || classDesc.contains("CoroutineStart") || classDesc.contains("MainCoroutineDispatcher") {
-        switch method {
-        case "<sget>", "getDefault", "getIO", "getMain", "getMainImmediate", "getUnconfined", "getDefaultDelay":
+    if classDesc.contains("Dispatchers") || classDesc.contains("CoroutineDispatcher") || classDesc.contains("CoroutineStart") || classDesc.contains("MainCoroutineDispatcher") || classDesc.contains("MainDispatcherFactory") || classDesc.contains("MainDispatcherLoader") {
+        let base = method.hasSuffix("$default") ? String(method.dropLast("$default".count)) : method
+        switch base {
+        case "<sget>", "getDefault", "getIO", "getMain", "getMainImmediate", "getImmediate", "getUnconfined", "getDefaultDelay":
             if classDesc.contains("CoroutineStart") {
                 return .object(vm.newObject("Lkotlinx/coroutines/CoroutineStart;"))
             }
+            if classDesc.contains("Main") || base == "getMain" || base == "getMainImmediate" || base == "getImmediate" {
+                return .object(vm.newObject("Lkotlinx/coroutines/MainCoroutineDispatcher;"))
+            }
             return .object(vm.newObject("Lkotlinx/coroutines/CoroutineDispatcher;"))
-        case "isDispatchNeeded", "isDispatchNeeded$default":
+        case "isDispatchNeeded":
             return .bool(false)
-        case "dispatch", "releaseInterceptedContinuation", "plus", "minusKey", "fold":
-            return method == "plus" && args.count > 1 ? args[1] : .void
+        case "dispatch", "releaseInterceptedContinuation", "plus", "minusKey", "fold", "shutdown":
+            return base == "plus" && args.count > 1 ? args[1] : .void
         case "get":
             return .nullObject
         case "getKey":
             return .nullObject
+        case "equals":
+            return .bool(receiver == DVLSupport.asRef(args.first ?? .nullObject))
+        case "hashCode":
+            return .int32(Int32(bitPattern: receiver))
         case "toString":
             return .object(vm.newString("CoroutineDispatcher"))
+        case "createDispatcher", "getPriority":
+            return .object(vm.newObject("Lkotlinx/coroutines/MainCoroutineDispatcher;"))
         default:
+            if method == "<init>" { return .void }
             throw DalvikError.methodNotFound("\(classDesc)->\(method)\(signature)")
         }
     }

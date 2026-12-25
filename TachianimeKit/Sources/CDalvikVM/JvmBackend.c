@@ -670,7 +670,7 @@ static tjvm_vm *create_jvm(dv_vm *vm, const char *runtime_dir, const char *extra
         set_err(err, err_len, "Memoire insuffisante.");
         return NULL;
     }
-    char jerr[512];
+    char jerr[4096];
     jerr[0] = 0;
     tjvm_vm *jvm = tjvm_vm_create(classpath, jdk, (size_t)64 << 20, jerr, sizeof(jerr));
     if (!jvm) {
@@ -1140,7 +1140,7 @@ static int dispatch_resolved(dv_vm *vm, ResolvedMethod *rm, const char *name, co
         }
         tjvm_value result;
         memset(&result, 0, sizeof(result));
-        char jerr[512] = {0};
+        char jerr[4096] = {0};
         int rc = tjvm_invoke(vm->jvm, class_internal, name, rm->actual_sig, recv, targs, argc, &result,
                              jerr, sizeof(jerr));
         free(targs);
@@ -1564,7 +1564,7 @@ static uint32_t dv_new_object_ex(dv_vm *vm, const char *class_desc, char *err, s
         }
         ds_add(&vm->known_classes, class_desc);
     }
-    char jerr[512] = {0};
+    char jerr[4096] = {0};
     tjvm_object *obj = tjvm_new_object(vm->jvm, internal, jerr, sizeof(jerr));
     if (!obj) {
         if (jerr[0]) {
