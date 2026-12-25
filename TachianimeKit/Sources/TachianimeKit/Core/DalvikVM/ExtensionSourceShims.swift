@@ -79,7 +79,10 @@ enum SourceABI {
     }
 }
 
-/// Returns true when an error means that a method has no bytecode and no native shim.
+/// Returns true when an engine diagnostic means that a method has no bytecode and no native
+/// shim. Java/Kotlin exceptions raised by extension bytecode (including their stack trace)
+/// are real runtime failures and must never be classified as a missing implementation,
+/// otherwise callers could silently fall back to a legacy request/parse pair.
 func isDalvikMissingImplementation(_ error: Error) -> Bool {
     let message: String
     if let localized = error as? LocalizedError, let description = localized.errorDescription {
@@ -88,11 +91,19 @@ func isDalvikMissingImplementation(_ error: Error) -> Bool {
         message = error.localizedDescription
     }
     let lowered = message.lowercased()
-    return lowered.contains("non prise en charge")
-        || lowered.contains("introuvable")
-        || lowered.contains("not found")
-        || lowered.contains("no implementation")
+    if lowered.contains("exception")
+        || lowered.contains("caused by:")
+        || lowered.contains("\n\tat ")
+        || lowered.contains(" at ")
+        || lowered.contains("error:") {
+        return false
+    }
+    return lowered.contains("méthode native non prise en charge")
+        || lowered.contains("methode native non prise en charge")
+        || lowered.contains("méthode introuvable")
+        || lowered.contains("methode introuvable")
         || lowered.contains("unsupported method")
+        || lowered.contains("no implementation")
 }
 
 /// Registers the standard source API shims (models, filters, HTTP source defaults).
@@ -245,14 +256,32 @@ private func handleSourceCall(
         }
     }
 
-    if method == "setUrlWithoutDomain" && isModel {
-        let value = args.first.flatMap { vm.stringValue(of: $0) } ?? ""
-        vm.setFieldString(receiver, "url", value)
+    if method == "setUrlWithoutDomain" {
+        if isModel {
+            // Model receiver form: setUrlWithoutDomain(url).
+            let value = args.first.flatMap { vm.stringValue(of: $0) } ?? ""
+            vm.setFieldString(receiver, "url", value)
+            return .void
+        }
+        // Base HTTP source helper invoked through the native source base stub:
+        // setUrlWithoutDomain(SAnime/SEpisode, String). The class descriptor is the
+        // source base class (R8-minified or not), so the model is the first argument.
+        if args.count >= 2, args[0].kind == DVKind.object, args[0].ref != 0 {
+            let value = vm.stringValue(of: args[1]) ?? ""
+            vm.setFieldString(args[0].ref, "url", value)
+        }
         return .void
     }
 
     if isModel, (method.hasPrefix("get") || method.hasPrefix("set") || method.hasPrefix("is")) {
         return try handlePropertyAccess(vm: vm, classDesc: classDesc, method: method, signature: signature, receiver: receiver, args: args)
+    }
+
+    // Strict bytecode-first dispatch: an executable override declared by the concrete
+    // extension class (or one of its DEX superclasses) always runs before any native
+    // source-base default, even when the receiver is an R8-minified subclass.
+    if let forwarded = try forwardToSourceBytecode(vm: vm, method: method, receiver: receiver, args: args) {
+        return forwarded
     }
 
     // Shared HTTP source defaults.
@@ -912,6 +941,69 @@ private func receiverBaseUrl(_ vm: DalvikVM, receiver: UInt32) -> String {
         return text
     }
     return vm.fieldString(receiver, "baseUrl") ?? ""
+}
+
+/// High-level source API methods whose native defaults must never hide an executable
+/// bytecode override declared by the extension (including R8-minified subclasses).
+private let sourceBytecodeFirstMethods: Set<String> = [
+    "getPopularAnime", "fetchPopularAnime",
+    "getLatestUpdates", "getLatestAnime", "fetchLatestUpdates", "fetchLatestAnime",
+    "getSearchAnime", "fetchSearchAnime",
+    "getAnimeDetails", "fetchAnimeDetails",
+    "getEpisodeList", "fetchEpisodeList",
+    "getVideoList", "fetchVideoList",
+    "getFilterList", "setupPreferenceScreen"
+]
+
+private let sourceBytecodeForwardKey = "app.tachianime.sourceBytecodeForwarding"
+
+private func sourceBytecodeForwardSet() -> NSMutableSet {
+    let dictionary = Thread.current.threadDictionary
+    if let existing = dictionary[sourceBytecodeForwardKey] as? NSMutableSet {
+        return existing
+    }
+    let set = NSMutableSet()
+    dictionary[sourceBytecodeForwardKey] = set
+    return set
+}
+
+/// Returns false when the same receiver/method/signature call is already being forwarded
+/// on this thread: the nested call is a legitimate `super` invocation from the override and
+/// must run the native base default instead of re-entering the bytecode override.
+private func enterSourceBytecodeForward(key: String) -> Bool {
+    let set = sourceBytecodeForwardSet()
+    let boxed = key as NSString
+    if set.contains(boxed) { return false }
+    set.add(boxed)
+    return true
+}
+
+private func leaveSourceBytecodeForward(key: String) {
+    guard let set = Thread.current.threadDictionary[sourceBytecodeForwardKey] as? NSMutableSet else { return }
+    set.remove(key as NSString)
+    if set.count == 0 {
+        Thread.current.threadDictionary.removeObject(forKey: sourceBytecodeForwardKey)
+    }
+}
+
+/// Runs an executable bytecode method on the receiver's concrete class (or a translated
+/// superclass) before any native source-base default. Returns nil when no executable
+/// DEX/JAR method exists, or when this is the nested `super` call of an active forward.
+/// Errors thrown by the bytecode override propagate unchanged.
+private func forwardToSourceBytecode(
+    vm: DalvikVM,
+    method: String,
+    receiver: UInt32,
+    args: [DVValue]
+) throws -> DVValue? {
+    guard receiver != 0, sourceBytecodeFirstMethods.contains(method) else { return nil }
+    guard let resolved = vm.resolveMethodSignature(receiver: receiver, method: method, argumentCount: args.count) else {
+        return nil
+    }
+    let key = "\(receiver)|\(method)|\(resolved)"
+    guard enterSourceBytecodeForward(key: key) else { return nil }
+    defer { leaveSourceBytecodeForward(key: key) }
+    return try vm.invokeRef(receiver: receiver, method: method, signature: resolved, args: args)
 }
 
 private let sourceHeadersRecursionKey = "app.tachianime.sourceHeadersBuilding"

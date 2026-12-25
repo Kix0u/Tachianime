@@ -12,8 +12,13 @@ Steps:
      verify the bundled JVM runtime jars, merge all DEX images into ONE
      translated JAR (``dv_dex_to_jar_cache``), create the bjvm VM, set the
      runtime dir and cached JAR, add every DEX, instantiate
-     ``ExtensionGenerated``, then invoke ``setupPreferenceScreen``,
-     ``getFilterList()``, ``getPopularAnime(1, Continuation)`` and
+     ``ExtensionGenerated``, verify concrete virtual dispatch
+     (``getPopularAnime``/``fetchPopularAnime`` resolve to executable
+     extension DEX bytecode, never to the native AnimeHttpSource /
+     ParsedAnimeHttpSource default shim, with no legacy
+     ``popularAnimeRequest(1)`` fallback), then invoke
+     ``setupPreferenceScreen``, ``getFilterList()``,
+     ``getPopularAnime(1, Continuation)`` and
      ``getSearchAnime(1, "naruto", filterList, Continuation)`` through the
      TachianimeContinuation bridge (direct result or COROUTINE_SUSPENDED);
      realistic deterministic HTML fixtures (Anime-Sama and Samehadaku, popular
@@ -161,11 +166,25 @@ def fetch_live_html(work_dir, label_log=log):
     return live_dir, fetched
 
 
+def r8_dex_marker_count(dex_files):
+    """Counts ``r8-map-id-*`` marker strings across the extracted DEX images."""
+    total = 0
+    for path in dex_files:
+        try:
+            with open(path, "rb") as handle:
+                total += handle.read().count(b"r8-map-id-")
+        except OSError:
+            continue
+    return total
+
+
 def verify_harness_output(label, stdout_text, real_http_enabled=True, traits=None):
     """Checks the mandatory PASS markers printed by the C harness."""
     problems = []
     required_markers = [
         "PASS source base class:",
+        "PASS concrete virtual dispatch:",
+        "PASS concrete virtual dispatch: no native high-level fallback invoked",
         "PASS runtime collection guard:",
         "PASS elements backing fields:",
         "PASS network:",
@@ -191,6 +210,19 @@ def verify_harness_output(label, stdout_text, real_http_enabled=True, traits=Non
         problems.append("getPopularAnime(1) returned no SAnime")
     if not search or int(search.group(1)) <= 0:
         problems.append("getSearchAnime(1, naruto) returned no SAnime")
+    dispatch_markers = re.findall(
+        r"PASS concrete virtual dispatch: (getPopularAnime|fetchPopularAnime) -> ([^\s\[]+)", stdout_text
+    )
+    if not dispatch_markers:
+        problems.append("concrete virtual dispatch declaration for getPopularAnime/fetchPopularAnime is missing")
+    for method, declaring in dispatch_markers:
+        if (declaring.endswith("AnimeHttpSource;") or declaring.endswith("ParsedAnimeHttpSource;")
+                or ("animesource" in declaring and "online" in declaring)):
+            problems.append("concrete virtual dispatch for %s resolved to native base class %s"
+                            % (method, declaring))
+        elif "/animesource/" in declaring:
+            problems.append("concrete virtual dispatch for %s resolved to SDK class %s instead of extension bytecode"
+                            % (method, declaring))
     chain = re.search(
         r"PASS interceptor chain: runs=(\d+) appInterceptors=(\d+) networkInterceptors=(\d+) maxDepth=(\d+) errors=0",
         stdout_text,
@@ -734,6 +766,8 @@ def main(argv=None):
                 log(message)
             failures.append(label)
             continue
+        r8_markers = r8_dex_marker_count(dex_files)
+        log("%s: R8-minified DEX marker(s) r8-map-id-*: %d" % (label, r8_markers))
         version = source.get("version") or "unknown"
         harness_dex_files = list(dex_files)
         if synthetic_second_dex:
@@ -776,7 +810,7 @@ def main(argv=None):
                 log(message)
             failures.append(label)
             continue
-        log("%s: PASS (multi-DEX translation, ExtensionGenerated, getFilterList, "
+        log("%s: PASS (multi-DEX translation, ExtensionGenerated, concrete virtual dispatch, getFilterList, "
             "getPopularAnime(1) + getSearchAnime(1, naruto) via TachianimeContinuation, "
             "indexed interceptor chain, headersBuilder, real HTTP, Elements/ArrayList backing fields, "
             "standard <clinit> probe 6/6, no ExceptionInInitializerError)"

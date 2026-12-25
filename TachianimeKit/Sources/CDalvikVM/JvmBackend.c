@@ -1004,8 +1004,44 @@ static int dex_lookup_executable(dv_dex *dex, int cidx, const char *name, const 
     return 0;
 }
 
+/* Returns the concrete runtime class descriptor of a receiver object.
+ *
+ * `entry->descriptor` can be a hint recorded at intern time (for example a
+ * base class or interface passed to dv_new_object, or the host proxy
+ * interface for native objects). Virtual dispatch must instead start from the
+ * most-derived concrete class of the instance, so the actual JVM class name of
+ * the object is preferred whenever it is available. */
+static const char *runtime_class_desc(dv_vm *vm, jvm_ref *entry, char *buf, size_t buf_len) {
+    (void)vm;
+    if (!buf || buf_len == 0) return entry ? entry->descriptor : NULL;
+    buf[0] = 0;
+    if (!entry) return NULL;
+    if (entry->obj && !entry->is_array) {
+        char internal[512];
+        internal[0] = 0;
+        if (tjvm_object_class_name(entry->obj, internal, sizeof(internal)) == TJVM_OK && internal[0]) {
+            const char *proxy = host_proxy_desc_for_internal(internal);
+            if (proxy) {
+                snprintf(buf, buf_len, "%s", proxy);
+                return buf;
+            }
+            if (internal[0] == '[') {
+                snprintf(buf, buf_len, "%s", internal);
+            } else {
+                snprintf(buf, buf_len, "L%s;", internal);
+            }
+            return buf;
+        }
+    }
+    if (entry->descriptor && entry->descriptor[0]) {
+        snprintf(buf, buf_len, "%s", entry->descriptor);
+        return buf;
+    }
+    return NULL;
+}
+
 static int resolve_method(dv_vm *vm, const char *start_class, const char *name, const char *sig,
-                          ResolvedMethod *out) {
+                          int dex_only, ResolvedMethod *out) {
     memset(out, 0, sizeof(*out));
     if (!vm || !start_class || !name || !sig) return 0;
 
@@ -1086,7 +1122,7 @@ static int resolve_method(dv_vm *vm, const char *start_class, const char *name, 
         }
     }
 
-    {
+    if (!dex_only) {
         const char *chosen = NULL;
         if (native_iface[0]) chosen = native_iface;
         else if (native_super[0]) chosen = native_super;
@@ -1173,8 +1209,28 @@ static int public_invoke(dv_vm *vm, const char *start_class, const char *name, c
     int rc = ensure_prepared(vm, err, err_len);
     if (rc != DV_OK) return rc;
     clear_exception_state(vm);
+
+    /* Resolve from the most-derived concrete runtime class of the instance, not
+     * from a descriptor hint that may name a base class or interface. */
+    char runtime_buf[512];
+    const char *effective_start = start_class;
+    if (receiver != 0) {
+        jvm_ref *recv_entry = ref_lookup(vm, receiver);
+        const char *rt = runtime_class_desc(vm, recv_entry, runtime_buf, sizeof(runtime_buf));
+        if (rt && rt[0]) effective_start = rt;
+    }
     ResolvedMethod rm;
-    resolve_method(vm, start_class, name, sig, &rm);
+    resolve_method(vm, effective_start, name, sig, 0, &rm);
+
+    /* Bytecode priority: an executable DEX/JAR method on the receiver's
+     * concrete class or its DEX superclasses/interfaces always wins over a
+     * native default handler registered for the base source class. */
+    if (rm.found != 1 && receiver != 0) {
+        ResolvedMethod dex_rm;
+        resolve_method(vm, effective_start, name, sig, 1, &dex_rm);
+        if (dex_rm.found == 1) rm = dex_rm;
+    }
+
     rc = dispatch_resolved(vm, &rm, name, sig, receiver, args, argc, out, err, err_len);
     if (rc != DV_OK) clear_exception_state(vm);
     return rc;
@@ -1314,8 +1370,10 @@ DV_API int dv_vm_invoke_ref(dv_vm *vm, uint32_t receiver, const char *method_nam
         set_err(err, err_len, "Reference d'objet invalide.");
         return DV_ERR_INVALID_ARGUMENT;
     }
-    return public_invoke(vm, entry->descriptor, method_name, method_sig, receiver, args, argc, out, err,
-                         err_len);
+    char runtime_buf[512];
+    const char *start = runtime_class_desc(vm, entry, runtime_buf, sizeof(runtime_buf));
+    if (!start || !start[0]) start = entry->descriptor;
+    return public_invoke(vm, start, method_name, method_sig, receiver, args, argc, out, err, err_len);
 }
 
 DV_API int dv_vm_invoke(dv_vm *vm, const char *class_desc, const char *method_name, const char *method_sig,
@@ -1329,8 +1387,10 @@ DV_API int dv_vm_invoke(dv_vm *vm, const char *class_desc, const char *method_na
             set_err(err, err_len, "Reference d'objet invalide.");
             return DV_ERR_INVALID_ARGUMENT;
         }
-        return public_invoke(vm, entry->descriptor, method_name, method_sig, receiver, args, argc, out, err,
-                             err_len);
+        char runtime_buf[512];
+        const char *start = runtime_class_desc(vm, entry, runtime_buf, sizeof(runtime_buf));
+        if (!start || !start[0]) start = entry->descriptor;
+        return public_invoke(vm, start, method_name, method_sig, receiver, args, argc, out, err, err_len);
     }
     if (!class_desc) return DV_ERR_INVALID_ARGUMENT;
     return public_invoke(vm, class_desc, method_name, method_sig, 0, args, argc, out, err, err_len);
@@ -1380,9 +1440,13 @@ DV_API int dv_vm_resolve_signature(dv_vm *vm, uint32_t receiver, const char *met
     if (!vm || !method_name || argc < 0 || !out_sig || out_len == 0) return DV_ERR_INVALID_ARGUMENT;
     out_sig[0] = 0;
     jvm_ref *entry = ref_lookup(vm, receiver);
-    if (!entry || !entry->descriptor) return DV_ERR_INVALID_ARGUMENT;
+    if (!entry) return DV_ERR_INVALID_ARGUMENT;
+    char runtime_buf[512];
+    const char *start = runtime_class_desc(vm, entry, runtime_buf, sizeof(runtime_buf));
+    if (!start || !start[0]) start = entry->descriptor;
+    if (!start || !start[0]) return DV_ERR_INVALID_ARGUMENT;
     desc_set interfaces = {0}, seen = {0}, iface_seen = {0};
-    char *current = dup_cstr(entry->descriptor);
+    char *current = dup_cstr(start);
     int rc = DV_ERR_NOT_FOUND;
 
     for (int depth = 0; depth < 128 && current; depth++) {

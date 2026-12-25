@@ -169,6 +169,14 @@ private func dvlHandleJsoupNode(_ vm: DalvikVM, _ classDesc: String, _ method: S
         let selected = try element.select(query)
         guard let first = selected.first() else { return .nullObject }
         return .object(dvlWrapElement(vm, first))
+    case "closest":
+        guard let element else { return .nullObject }
+        let query = DVLSupport.stringArg(vm, args, 0) ?? ""
+        if (try? element.iS(query)) == true { return .object(dvlWrapElement(vm, element)) }
+        for parent in element.parents().array() where (try? parent.iS(query)) == true {
+            return .object(dvlWrapElement(vm, parent))
+        }
+        return .nullObject
     case "iS":
         guard let element else { throw DalvikError.runtime("iS attend un élément.") }
         let query = DVLSupport.stringArg(vm, args, 0) ?? ""

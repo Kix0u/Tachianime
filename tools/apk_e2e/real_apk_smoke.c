@@ -300,6 +300,8 @@ typedef struct {
     int has_get_headers_override;
     int has_suspend_entry;
     int has_interceptor_class;
+    int native_high_level_calls;
+    int concrete_dispatch_overrides;
     uint32_t headers_guard_receivers[16];
     int headers_guard_depth;
     char *owned_buffers[512];
@@ -4786,6 +4788,18 @@ static int handle_source_base_call(smoke_ctx *ctx, const char *class_desc, const
     if (!class_desc || strstr(class_desc, "/animesource/") == NULL) return 0;
     if (is_model_class(class_desc)) return 0;
     dv_vm *vm = ctx->vm;
+    if (strcmp(method, "getPopularAnime") == 0 || strcmp(method, "fetchPopularAnime") == 0 ||
+        strcmp(method, "getSearchAnime") == 0 || strcmp(method, "fetchSearchAnime") == 0 ||
+        strcmp(method, "getLatestUpdates") == 0 || strcmp(method, "fetchLatestUpdates") == 0 ||
+        strcmp(method, "getAnimeDetails") == 0 || strcmp(method, "fetchAnimeDetails") == 0 ||
+        strcmp(method, "getEpisodeList") == 0 || strcmp(method, "fetchEpisodeList") == 0 ||
+        strcmp(method, "getVideoList") == 0 || strcmp(method, "fetchVideoList") == 0) {
+        /* The native AnimeHttpSource/ParsedAnimeHttpSource stub must never
+         * short-circuit a concrete extension bytecode override. */
+        ctx->native_high_level_calls++;
+        neutral_for_sig(ctx, sig, out);
+        return 1;
+    }
     if (strcmp(method, "setUrlWithoutDomain") == 0) {
         if (argc >= 2 && args[0].kind == DV_KIND_OBJECT && args[0].ref != 0) {
             const char *url = arg_text(ctx, args, argc, 1);
@@ -5682,6 +5696,168 @@ static void print_super_chain(dv_dex **dexes, int dex_count, const char *descrip
 }
 
 /* ------------------------------------------------------------------------- */
+/* Concrete virtual dispatch verification                                    */
+/* ------------------------------------------------------------------------- */
+
+/* True when a DEX class declares an executable method matching name + sig. */
+static int dex_entry_executable(dv_dex **dexes, int dex_count, const char *descriptor,
+                                const char *name, const char *sig) {
+    dv_dex *dex = NULL;
+    int idx = -1;
+    if (!find_class_in_dexes(dexes, dex_count, descriptor, &dex, &idx)) return 0;
+    uint32_t flags = 0, code_off = 0;
+    if (dv_dex_class_find_method(dex, idx, name, sig, &flags, &code_off, NULL) != DV_OK) return 0;
+    if (code_off == 0) return 0;
+    if (flags & (DV_ACC_ABSTRACT | DV_ACC_NATIVE)) return 0;
+    return 1;
+}
+
+/* Finds the DEX class (super chain, then DEX interfaces) that declares an
+ * executable method matching name + sig for the source hierarchy rooted at
+ * start_desc. External native stubs (AnimeHttpSource, ParsedAnimeHttpSource,
+ * ...) are not DEX classes and therefore never match. */
+static int dex_find_declaring_entry(dv_dex **dexes, int dex_count, const char *start_desc,
+                                    const char *name, const char *sig, char *out_desc,
+                                    size_t out_len) {
+    if (!out_desc || out_len == 0) return 0;
+    out_desc[0] = 0;
+    char current[256];
+    snprintf(current, sizeof(current), "%s", start_desc ? start_desc : "");
+    char interfaces[64][256];
+    int interface_count = 0;
+    for (int depth = 0; depth < 64 && current[0]; depth++) {
+        if (dex_entry_executable(dexes, dex_count, current, name, sig)) {
+            snprintf(out_desc, out_len, "%s", current);
+            return 1;
+        }
+        dv_dex *dex = NULL;
+        int idx = -1;
+        if (!find_class_in_dexes(dexes, dex_count, current, &dex, &idx)) break;
+        int icount = dv_dex_class_interface_count(dex, idx);
+        for (int i = 0; i < icount && interface_count < 64; i++) {
+            const char *iface = dv_dex_class_interface(dex, idx, i);
+            if (!iface || !iface[0]) continue;
+            int duplicate = 0;
+            for (int j = 0; j < interface_count; j++) {
+                if (strcmp(interfaces[j], iface) == 0) {
+                    duplicate = 1;
+                    break;
+                }
+            }
+            if (!duplicate) snprintf(interfaces[interface_count++], 256, "%s", iface);
+        }
+        const char *sup = dv_dex_class_super(dex, idx);
+        if (!sup || !sup[0]) break;
+        snprintf(current, sizeof(current), "%s", sup);
+    }
+    for (int head = 0; head < interface_count && head < 64; head++) {
+        if (dex_entry_executable(dexes, dex_count, interfaces[head], name, sig)) {
+            snprintf(out_desc, out_len, "%s", interfaces[head]);
+            return 1;
+        }
+        dv_dex *dex = NULL;
+        int idx = -1;
+        if (!find_class_in_dexes(dexes, dex_count, interfaces[head], &dex, &idx)) continue;
+        int icount = dv_dex_class_interface_count(dex, idx);
+        for (int i = 0; i < icount && interface_count < 64; i++) {
+            const char *iface = dv_dex_class_interface(dex, idx, i);
+            if (!iface || !iface[0]) continue;
+            int duplicate = 0;
+            for (int j = 0; j < interface_count; j++) {
+                if (strcmp(interfaces[j], iface) == 0) {
+                    duplicate = 1;
+                    break;
+                }
+            }
+            if (!duplicate) snprintf(interfaces[interface_count++], 256, "%s", iface);
+        }
+    }
+    return 0;
+}
+
+/* Scans the source super chain for an executable DEX suspend entry point with
+ * the given name (any Continuation signature). Used to detect an override that
+ * exists in DEX bytecode even when signature resolution fails. */
+static int dex_find_suspend_entry(dv_dex **dexes, int dex_count, const char *start_desc,
+                                  const char *name, char *out_sig, size_t out_sig_len,
+                                  char *out_decl, size_t out_decl_len) {
+    if (out_sig && out_sig_len) out_sig[0] = 0;
+    if (out_decl && out_decl_len) out_decl[0] = 0;
+    char current[256];
+    snprintf(current, sizeof(current), "%s", start_desc ? start_desc : "");
+    for (int depth = 0; depth < 64 && current[0]; depth++) {
+        dv_dex *dex = NULL;
+        int idx = -1;
+        if (!find_class_in_dexes(dexes, dex_count, current, &dex, &idx)) break;
+        int mcount = dv_dex_class_method_count(dex, idx);
+        for (int m = 0; m < mcount; m++) {
+            const char *mname = dv_dex_class_method_name(dex, idx, m);
+            const char *msig = dv_dex_class_method_sig(dex, idx, m);
+            if (!mname || !msig || strcmp(mname, name) != 0) continue;
+            if (strstr(msig, "Lkotlin/coroutines/Continuation;") == NULL) continue;
+            if (!dex_entry_executable(dexes, dex_count, current, name, msig)) continue;
+            if (out_sig && out_sig_len) snprintf(out_sig, out_sig_len, "%s", msig);
+            if (out_decl && out_decl_len) snprintf(out_decl, out_decl_len, "%s", current);
+            return 1;
+        }
+        const char *sup = dv_dex_class_super(dex, idx);
+        if (!sup || !sup[0]) break;
+        snprintf(current, sizeof(current), "%s", sup);
+    }
+    return 0;
+}
+
+/* Verifies that the catalogue/search entry points resolved for `instance` are
+ * executable DEX bytecode on the concrete extension hierarchy, never an
+ * external native AnimeHttpSource/ParsedAnimeHttpSource default shim. */
+static void verify_concrete_virtual_dispatch(smoke_ctx *ctx, dv_dex **dexes, int dex_count,
+                                             const char *main_class, uint32_t instance,
+                                             int *failures) {
+    static const char *const popular_names[] = {"getPopularAnime", "fetchPopularAnime"};
+    int resolved = 0;
+    for (size_t n = 0; n < sizeof(popular_names) / sizeof(popular_names[0]); n++) {
+        const char *name = popular_names[n];
+        char sig[320] = {0};
+        char dex_sig[320] = {0};
+        char dex_decl[256] = {0};
+        int dex_has = dex_find_suspend_entry(dexes, dex_count, main_class, name, dex_sig,
+                                             sizeof(dex_sig), dex_decl, sizeof(dex_decl));
+        int rc = dv_vm_resolve_signature(ctx->vm, instance, name, 2, sig, sizeof(sig));
+        if (rc != DV_OK) {
+            if (dex_has) {
+                printf("  FAIL concrete virtual dispatch: %s exists in DEX bytecode at %s [%s] but resolve_signature returned %d\n",
+                       name, dex_decl, dex_sig, rc);
+                (*failures)++;
+            }
+            continue;
+        }
+        if (strstr(sig, "Lkotlin/coroutines/Continuation;") == NULL) continue;
+        char declaring[256] = {0};
+        if (!dex_find_declaring_entry(dexes, dex_count, main_class, name, sig, declaring,
+                                      sizeof(declaring))) {
+            printf("  FAIL concrete virtual dispatch: %s resolved to non-DEX/native method [%s] instead of concrete extension bytecode\n",
+                   name, sig);
+            (*failures)++;
+            continue;
+        }
+        if (ends_with(declaring, "AnimeHttpSource;") || ends_with(declaring, "ParsedAnimeHttpSource;") ||
+            strstr(declaring, "/animesource/online/") != NULL) {
+            printf("  FAIL concrete virtual dispatch: %s resolved to SDK base class %s instead of concrete extension bytecode\n",
+                   name, declaring);
+            (*failures)++;
+            continue;
+        }
+        printf("  PASS concrete virtual dispatch: %s -> %s [%s]\n", name, declaring, sig);
+        resolved++;
+    }
+    if (resolved == 0) {
+        printf("  FAIL concrete virtual dispatch: no executable getPopularAnime/fetchPopularAnime bytecode override in the extension DEX hierarchy\n");
+        (*failures)++;
+    }
+    ctx->concrete_dispatch_overrides = resolved;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Invocation helpers                                                        */
 /* ------------------------------------------------------------------------- */
 
@@ -6345,6 +6521,11 @@ static int run_source(const char *label, const char *runtime_dir, const char *ja
         }
     }
 
+    /* 9b. Concrete virtual dispatch: getPopularAnime/fetchPopularAnime must resolve
+     * to executable bytecode declared by the extension DEX hierarchy, never to the
+     * native AnimeHttpSource/ParsedAnimeHttpSource default shim. */
+    verify_concrete_virtual_dispatch(&ctx, dexes, loaded, main_class, instance, &failures);
+
     /* 10. getPopularAnime(1, Continuation) through TachianimeContinuation. */
     {
         static const char *const popular_names[] = {"getPopularAnime", "fetchPopularAnime"};
@@ -6394,6 +6575,16 @@ static int run_source(const char *label, const char *runtime_dir, const char *ja
             failures++;
         } else if (!verify_animes_page(&ctx, display, page.ref, 1)) {
             failures++;
+        }
+    }
+
+    if (ctx.concrete_dispatch_overrides > 0) {
+        if (ctx.native_high_level_calls > 0) {
+            printf("  FAIL concrete virtual dispatch: native high-level shim invoked %d time(s) despite %d DEX bytecode override(s)\n",
+                   ctx.native_high_level_calls, ctx.concrete_dispatch_overrides);
+            failures++;
+        } else {
+            printf("  PASS concrete virtual dispatch: no native high-level fallback invoked\n");
         }
     }
 

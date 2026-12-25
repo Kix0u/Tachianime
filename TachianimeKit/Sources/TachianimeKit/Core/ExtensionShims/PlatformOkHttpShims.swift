@@ -124,6 +124,11 @@ final class PlatformOkHttpClientState: @unchecked Sendable {
     var interceptors: [UInt32] = []
     /// Network interceptors registered with `addNetworkInterceptor`.
     var networkInterceptors: [UInt32] = []
+    /// Live lists returned by `interceptors()` / `networkInterceptors()`. Extensions
+    /// mutate them through inherited `ArrayList` bytecode, so the JVM backing fields
+    /// are re-read before the lists are consumed by `build()` / `newCall()`.
+    var interceptorsListRef: UInt32 = 0
+    var networkInterceptorsListRef: UInt32 = 0
 }
 
 /// Indexed interceptor chain: application interceptors run first, then network interceptors,
@@ -285,6 +290,47 @@ private func platformClientState(_ vm: DalvikVM, _ ref: UInt32) -> PlatformOkHtt
     let state = PlatformOkHttpClientState()
     vm.setNativeObject(state, for: ref)
     return state
+}
+
+/// Reads the object references of a live interceptor list from its JVM backing fields
+/// (`elementData` / `size`) so mutations made by inherited `ArrayList` bytecode are kept.
+private func platformListRefs(_ vm: DalvikVM, _ ref: UInt32) -> [UInt32] {
+    guard ref != 0 else { return [] }
+    let items = DVLCollections.readJvmListBacking(vm, ref) ?? DVLCollections.elements(vm, ref)
+    return items.compactMap { value -> UInt32? in
+        value.kind == DVKind.object && value.ref != 0 ? value.ref : nil
+    }
+}
+
+private func platformRefreshInterceptorList(_ vm: DalvikVM, _ ref: UInt32, _ refs: [UInt32]) {
+    guard ref != 0 else { return }
+    let values = refs.map { DVValue.object($0) }
+    if let listState: DVLListState = vm.nativeObject(for: ref) {
+        listState.items = values
+    }
+    DVLCollections.syncJvmListBacking(vm, ref, values)
+}
+
+private func platformConsumeInterceptors(_ vm: DalvikVM, _ state: PlatformOkHttpClientState) {
+    if state.interceptorsListRef != 0 {
+        state.interceptors = platformListRefs(vm, state.interceptorsListRef)
+    }
+    if state.networkInterceptorsListRef != 0 {
+        state.networkInterceptors = platformListRefs(vm, state.networkInterceptorsListRef)
+    }
+}
+
+private func platformClientInterceptorList(_ vm: DalvikVM, _ state: PlatformOkHttpClientState, network: Bool) -> UInt32 {
+    let existing = network ? state.networkInterceptorsListRef : state.interceptorsListRef
+    if existing != 0 { return existing }
+    let refs = network ? state.networkInterceptors : state.interceptors
+    let list = DVLCollections.newList(vm, refs.map { DVValue.object($0) })
+    if network {
+        state.networkInterceptorsListRef = list
+    } else {
+        state.interceptorsListRef = list
+    }
+    return list
 }
 
 // MARK: - Argument helpers
@@ -775,6 +821,7 @@ private func handleOkHttpCall(
         }
         if classDesc.contains("OkHttpClient$Builder") || classDesc.contains("OkHttpClient;") {
             let source = platformClientState(vm, receiver)
+            platformConsumeInterceptors(vm, source)
             let ref = vm.newObject("Lokhttp3/OkHttpClient;")
             let copy = PlatformOkHttpClientState()
             copy.useCloudflare = source.useCloudflare
@@ -891,6 +938,7 @@ private func handleOkHttpCall(
         }
         if classDesc.contains("OkHttpClient") {
             let source = platformClientState(vm, receiver)
+            platformConsumeInterceptors(vm, source)
             let ref = vm.newObject("Lokhttp3/OkHttpClient$Builder;")
             let copy = PlatformOkHttpClientState()
             copy.useCloudflare = source.useCloudflare
@@ -1628,6 +1676,10 @@ private func handleOkHttpCall(
             return .object(makeHttpUrlRef(vm, raw))
         case "toHttpUrlOrNull":
             return .object(makeHttpUrlRef(vm, raw))
+        case "url", "toUrl":
+            let urlRef = vm.newObject("Ljava/net/URL;")
+            vm.setFieldString(urlRef, "value", raw)
+            return .object(urlRef)
         default:
             throw DalvikError.methodNotFound("\(classDesc)->\(method)\(signature)")
         }
@@ -1648,6 +1700,7 @@ private func handleOkHttpCall(
         let state = platformClientState(vm, receiver)
         switch method {
         case "newCall":
+            platformConsumeInterceptors(vm, state)
             let callRef = vm.newObject("Lokhttp3/Call;")
             let callState = PlatformCallState()
             callState.requestRef = pRef(args, 0)
@@ -1658,9 +1711,9 @@ private func handleOkHttpCall(
             vm.setNativeObject(callState, for: callRef)
             return .object(callRef)
         case "interceptors":
-            return .object(DVLCollections.newList(vm, state.interceptors.map { DVValue.object($0) }))
+            return .object(platformClientInterceptorList(vm, state, network: false))
         case "networkInterceptors":
-            return .object(DVLCollections.newList(vm, state.networkInterceptors.map { DVValue.object($0) }))
+            return .object(platformClientInterceptorList(vm, state, network: true))
         case "cookieJar":
             return .nullObject
         case "dispatcher", "connectionPool", "cache":
@@ -1676,10 +1729,16 @@ private func handleOkHttpCall(
         case "addInterceptor":
             let ref = pRef(args, 0)
             if ref != 0 { state.interceptors.append(ref) }
+            if state.interceptorsListRef != 0 {
+                platformRefreshInterceptorList(vm, state.interceptorsListRef, state.interceptors)
+            }
             return .object(receiver)
         case "addNetworkInterceptor":
             let ref = pRef(args, 0)
             if ref != 0 { state.networkInterceptors.append(ref) }
+            if state.networkInterceptorsListRef != 0 {
+                platformRefreshInterceptorList(vm, state.networkInterceptorsListRef, state.networkInterceptors)
+            }
             return .object(receiver)
         case "cookieJar":
             return .object(receiver)
@@ -1696,9 +1755,9 @@ private func handleOkHttpCall(
             }
             return .object(receiver)
         case "interceptors":
-            return .object(DVLCollections.newList(vm, state.interceptors.map { DVValue.object($0) }))
+            return .object(platformClientInterceptorList(vm, state, network: false))
         case "networkInterceptors":
-            return .object(DVLCollections.newList(vm, state.networkInterceptors.map { DVValue.object($0) }))
+            return .object(platformClientInterceptorList(vm, state, network: true))
         case "cache", "proxy", "sslSocketFactory", "hostnameVerifier", "authenticator", "proxyAuthenticator", "connectionSpecs", "protocols", "eventListener", "dns", "connectionPool", "dispatcher", "certificatePinner":
             return .object(receiver)
         default:

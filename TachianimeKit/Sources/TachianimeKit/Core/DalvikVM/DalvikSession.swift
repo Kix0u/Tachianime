@@ -15,6 +15,12 @@ private struct DalvikMethodInfo {
     let name: String
     let signature: String
     let flags: Int32
+
+    /// True when the method carries executable bytecode in the extension DEX
+    /// (neither abstract nor native).
+    var isExecutable: Bool {
+        (flags & 0x0400) == 0 && (flags & 0x0100) == 0
+    }
 }
 
 private struct DalvikClassInfo {
@@ -454,20 +460,51 @@ final class DalvikSession: @unchecked Sendable {
 
     // MARK: Source discovery
 
+    /// Public SDK interfaces that identify a source or a factory independently of
+    /// any R8 class renaming.
+    private static let sdkSourceInterfaces: [String] = [
+        SourceABI.animeSource,
+        SourceABI.animeCatalogueSource,
+        SourceABI.configurableAnimeSource
+    ]
+
+    private static let sdkFactoryInterfaces: [String] = [
+        SourceABI.animeSourceFactory,
+        SourceABI.sourceFactory
+    ]
+
+    /// Public SDK base classes supplied by the host. Their implemented interfaces
+    /// are not present in the DEX metadata, so reaching one of these descriptors
+    /// is equivalent to implementing the public SDK source interfaces.
+    private static let sdkBaseSourceClasses: [String] = [
+        SourceABI.animeHttpSource,
+        SourceABI.parsedAnimeHttpSource,
+        SourceABI.httpAnimeSource,
+        SourceABI.resolvableAnimeSource,
+        SourceABI.legacyParsedSource
+    ]
+
+    private func sdkConforms(_ descriptor: String, interfaces: [String], baseClasses: [String]) -> Bool {
+        let all = allDescriptors(of: descriptor)
+        return all.contains { candidate in
+            interfaces.contains(candidate) || baseClasses.contains(candidate)
+        }
+    }
+
     private func findFactoryClass() -> String? {
         let packagePrefix = packageClassPrefix(expectedPackage)
         var scored: [(score: Int, descriptor: String)] = []
         for info in classes.values {
             guard !info.isAbstract, !info.isInterface, !info.descriptor.hasPrefix("[") else { continue }
             let all = allDescriptors(of: info.descriptor)
-            let creates = info.methods.contains { $0.name == "createSources" }
-            let implementsFactory = all.contains { $0.hasSuffix("AnimeSourceFactory;") || $0.hasSuffix("SourceFactory;") }
+            let creates = info.methods.contains { $0.name == "createSources" && $0.isExecutable }
+            let implementsFactory = all.contains { Self.sdkFactoryInterfaces.contains($0) }
             guard creates || implementsFactory else { continue }
             var score = 0
             if creates { score += 4 }
-            if all.contains(where: { $0.hasSuffix("AnimeSourceFactory;") }) {
+            if all.contains(SourceABI.animeSourceFactory) {
                 score += 5
-            } else if all.contains(where: { $0.hasSuffix("SourceFactory;") }) {
+            } else if all.contains(SourceABI.sourceFactory) {
                 score += 3
             }
             if !packagePrefix.isEmpty, info.descriptor.hasPrefix(packagePrefix) { score += 8 }
@@ -481,27 +518,34 @@ final class DalvikSession: @unchecked Sendable {
 
     private func findSourceClass() -> String? {
         let packagePrefix = packageClassPrefix(expectedPackage)
-        let baseSuffixes = [
-            "AnimeHttpSource;", "ParsedAnimeHttpSource;", "HttpAnimeSource;",
-            "AnimeSource;", "AnimeCatalogueSource;", "ParsedAnimeHttpLegacySource;"
+        let highLevelNames: Set<String> = [
+            "getPopularAnime", "fetchPopularAnime", "getLatestUpdates", "getLatestAnime",
+            "fetchLatestUpdates", "fetchLatestAnime", "getSearchAnime", "fetchSearchAnime",
+            "getAnimeDetails", "fetchAnimeDetails", "getEpisodeList", "fetchEpisodeList",
+            "getVideoList", "fetchVideoList"
+        ]
+        let metadataGetterNames: Set<String> = ["getName", "getLang", "getBaseUrl", "getId", "getVersionId"]
+        let legacyRequestNames: Set<String> = [
+            "popularAnimeRequest", "popularAnimeParse", "latestUpdatesRequest", "latestUpdatesParse",
+            "latestAnimeRequest", "latestAnimeParse", "searchAnimeRequest", "searchAnimeParse"
         ]
         var scored: [(score: Int, descriptor: String)] = []
         for info in classes.values {
             guard !info.isAbstract, !info.isInterface, !info.descriptor.hasPrefix("[") else { continue }
-            if info.descriptor.hasSuffix("SourceFactory;") || info.descriptor.hasSuffix("Factory;") { continue }
             let all = allDescriptors(of: info.descriptor)
-            let matches = all.contains { descriptor in
-                baseSuffixes.contains(where: { descriptor.hasSuffix($0) })
-            }
-            guard matches else { continue }
+            if all.contains(where: { Self.sdkFactoryInterfaces.contains($0) }) { continue }
+            if info.methods.contains(where: { $0.name == "createSources" && $0.isExecutable }) { continue }
+            guard sdkConforms(info.descriptor, interfaces: Self.sdkSourceInterfaces, baseClasses: Self.sdkBaseSourceClasses) else { continue }
             var score = 0
             if !packagePrefix.isEmpty, info.descriptor.hasPrefix(packagePrefix) { score += 8 }
             if info.descriptor.contains("$") { score -= 3 }
-            if info.methods.contains(where: {
-                ["popularAnimeRequest", "popularAnimeSelector", "getPopularAnime", "fetchPopularAnime", "popularAnimeParse"].contains($0.name)
-            }) {
-                score += 4
-            }
+            let ownNames = Set(info.methods.filter { $0.isExecutable }.map { $0.name })
+            let declaresHighLevel = !ownNames.isDisjoint(with: highLevelNames)
+            let declaresMetadata = !ownNames.isDisjoint(with: metadataGetterNames)
+            let declaresLegacyRequest = !ownNames.isDisjoint(with: legacyRequestNames)
+            if declaresHighLevel { score += 6 }
+            if declaresMetadata { score += 3 }
+            if declaresLegacyRequest && !declaresHighLevel && !declaresMetadata { score -= 2 }
             scored.append((score, info.descriptor))
         }
         return scored.sorted { lhs, rhs in
@@ -667,18 +711,17 @@ final class DalvikSession: @unchecked Sendable {
         try ensureReady()
         let vm = try requireVM()
         let host = try requireHost()
-        let screen = DalvikPreferencesSupport.makePreferenceScreen(vm, host: host)
-        do {
-            _ = try vm.invokeRef(
-                receiver: sourceRef,
-                method: "setupPreferenceScreen",
-                signature: "(Landroidx/preference/PreferenceScreen;)V",
-                args: [.object(screen)]
-            )
-        } catch {
-            if isDalvikMissingImplementation(error) { return [] }
-            throw error
+        let runtimeClass = vm.className(sourceRef) ?? ""
+        guard hasExecutableMethod(classDesc: runtimeClass, name: "setupPreferenceScreen") else {
+            return []
         }
+        let screen = DalvikPreferencesSupport.makePreferenceScreen(vm, host: host)
+        _ = try vm.invokeRef(
+            receiver: sourceRef,
+            method: "setupPreferenceScreen",
+            signature: "(Landroidx/preference/PreferenceScreen;)V",
+            args: [.object(screen)]
+        )
         return DalvikPreferencesSupport.fields(from: screen, vm: vm)
     }
 
@@ -918,18 +961,14 @@ final class DalvikSession: @unchecked Sendable {
         case .search: parseMethod = "searchAnimeParse"
         }
         // High-level entry points first: Kotlin suspend method, then rx.Observable/Single.
-        // The legacy request/parse pair is only used when neither high-level form exists.
-        do {
-            if let direct = try fetchAnimePageHighLevel(kind: kind, page: page, query: query, filters: filters, runtimeClass: runtimeClass) {
-                guard direct.kind == DVKind.object, direct.ref != 0 else {
-                    throw DalvikError.runtime("La source n'a pas renvoyé de page pour \(page).")
-                }
-                return try animePageJSON(from: direct.ref, baseUrl: baseUrl)
+        // The legacy request/parse pair is only used when neither high-level form exists
+        // in the extension bytecode. Any error raised by an existing high-level method
+        // propagates unchanged (no silent fallback capable of masking the real cause).
+        if let direct = try fetchAnimePageHighLevel(kind: kind, page: page, query: query, filters: filters, runtimeClass: runtimeClass) {
+            guard direct.kind == DVKind.object, direct.ref != 0 else {
+                throw DalvikError.runtime("La source n'a pas renvoyé de page pour \(page).")
             }
-        } catch {
-            if !isDalvikMissingImplementation(error) {
-                throw error
-            }
+            return try animePageJSON(from: direct.ref, baseUrl: baseUrl)
         }
         var requestRef: UInt32 = 0
         do {
@@ -1069,6 +1108,13 @@ final class DalvikSession: @unchecked Sendable {
             }
         }
 
+        // A high-level entry point is present in extension bytecode but none of its
+        // signatures matched a supported form: never fall back silently to the legacy
+        // request/parse pair when the extension provides its own override.
+        for name in suspendNames + observableNames where !dexMethods(classDesc: runtimeClass, name: name).isEmpty {
+            throw DalvikError.runtime("Surcharge \(name) de l'extension non prise en charge (signature incompatible).")
+        }
+
         return nil
     }
 
@@ -1152,7 +1198,7 @@ final class DalvikSession: @unchecked Sendable {
         var seen = Set<String>()
         for descriptor in allDescriptors(of: classDesc) {
             guard let info = classes[descriptor] else { continue }
-            for method in info.methods where method.name == name {
+            for method in info.methods where method.name == name && method.isExecutable {
                 let key = descriptor + "|" + method.name + "|" + method.signature
                 if seen.insert(key).inserted {
                     result.append(method)
@@ -1160,6 +1206,11 @@ final class DalvikSession: @unchecked Sendable {
             }
         }
         return result
+    }
+
+    /// True when the extension DEX hierarchy declares executable bytecode for `name`.
+    private func hasExecutableMethod(classDesc: String, name: String) -> Bool {
+        !dexMethods(classDesc: classDesc, name: name).isEmpty
     }
 
     private func parameterDescriptors(_ signature: String) -> [String] {
@@ -1233,20 +1284,14 @@ final class DalvikSession: @unchecked Sendable {
         let title = argument["title"]?.stringValue ?? ""
         let animeRef = makeSAnimeRef(url: url, title: title, baseUrl: baseUrl)
         let runtimeClass = vm.className(sourceRef) ?? ""
-        do {
-            if let direct = try invokeHighLevel(
-                suspendNames: ["getAnimeDetails"],
-                observableNames: ["fetchAnimeDetails"],
-                baseArgs: [.object(animeRef)],
-                runtimeClass: runtimeClass
-            ) {
-                let value = resolvedDetailsValue(vm: vm, direct: direct, fallbackRef: animeRef)
-                return try animeDetailsJSON(value, baseUrl: baseUrl, fallbackURL: url, fallbackTitle: title)
-            }
-        } catch {
-            if !isDalvikMissingImplementation(error) {
-                throw error
-            }
+        if let direct = try invokeHighLevel(
+            suspendNames: ["getAnimeDetails"],
+            observableNames: ["fetchAnimeDetails"],
+            baseArgs: [.object(animeRef)],
+            runtimeClass: runtimeClass
+        ) {
+            let value = resolvedDetailsValue(vm: vm, direct: direct, fallbackRef: animeRef)
+            return try animeDetailsJSON(value, baseUrl: baseUrl, fallbackURL: url, fallbackTitle: title)
         }
         let requestValue = try vm.invokeRef(
             receiver: sourceRef,
@@ -1309,19 +1354,13 @@ final class DalvikSession: @unchecked Sendable {
         let animeRef = makeSAnimeRef(url: url, title: title, baseUrl: baseUrl)
         let runtimeClass = vm.className(sourceRef) ?? ""
         var listValue: DVValue?
-        do {
-            if let direct = try invokeHighLevel(
-                suspendNames: ["getEpisodeList"],
-                observableNames: ["fetchEpisodeList"],
-                baseArgs: [.object(animeRef)],
-                runtimeClass: runtimeClass
-            ) {
-                listValue = direct
-            }
-        } catch {
-            if !isDalvikMissingImplementation(error) {
-                throw error
-            }
+        if let direct = try invokeHighLevel(
+            suspendNames: ["getEpisodeList"],
+            observableNames: ["fetchEpisodeList"],
+            baseArgs: [.object(animeRef)],
+            runtimeClass: runtimeClass
+        ) {
+            listValue = direct
         }
         if listValue == nil {
             let requestValue = try vm.invokeRef(
@@ -1365,31 +1404,25 @@ final class DalvikSession: @unchecked Sendable {
         let episodeRef = makeSEpisodeRef(url: url, title: title, number: number, baseUrl: baseUrl)
         let hosterRef = makeHosterRef(url: url, title: title, baseUrl: baseUrl)
         let runtimeClass = vm.className(sourceRef) ?? ""
-        do {
-            if let direct = try invokeHighLevel(
-                suspendNames: ["getVideoList"],
-                observableNames: ["fetchVideoList"],
-                baseArgs: [.object(episodeRef)],
-                runtimeClass: runtimeClass,
-                argumentProvider: { method in
-                    let params = self.parameterDescriptors(method.signature)
-                    guard let first = params.first else { return nil }
-                    if first.hasSuffix("/Hoster;") {
-                        if hosterRef == 0 { return nil }
-                        return [.object(hosterRef)]
-                    }
-                    if first.hasSuffix("/SEpisode;") {
-                        return [.object(episodeRef)]
-                    }
-                    return nil
+        if let direct = try invokeHighLevel(
+            suspendNames: ["getVideoList"],
+            observableNames: ["fetchVideoList"],
+            baseArgs: [.object(episodeRef)],
+            runtimeClass: runtimeClass,
+            argumentProvider: { method in
+                let params = self.parameterDescriptors(method.signature)
+                guard let first = params.first else { return nil }
+                if first.hasSuffix("/Hoster;") {
+                    if hosterRef == 0 { return nil }
+                    return [.object(hosterRef)]
                 }
-            ) {
-                return try videosJSON(direct, baseUrl: baseUrl)
+                if first.hasSuffix("/SEpisode;") {
+                    return [.object(episodeRef)]
+                }
+                return nil
             }
-        } catch {
-            if !isDalvikMissingImplementation(error) {
-                throw error
-            }
+        ) {
+            return try videosJSON(direct, baseUrl: baseUrl)
         }
         let requestValue = try vm.invokeRef(
             receiver: sourceRef,
@@ -1618,7 +1651,8 @@ final class DalvikSession: @unchecked Sendable {
         if filtersLoaded { return }
         let vm = try requireVM()
         var refs: [UInt32] = []
-        do {
+        let runtimeClass = vm.className(sourceRef) ?? ""
+        if hasExecutableMethod(classDesc: runtimeClass, name: "getFilterList") {
             let value = try vm.invokeRef(
                 receiver: sourceRef,
                 method: "getFilterList",
@@ -1627,11 +1661,6 @@ final class DalvikSession: @unchecked Sendable {
             if value.kind == DVKind.object, value.ref != 0 {
                 refs = try objectRefs(from: value.ref)
             }
-        } catch {
-            if !isDalvikMissingImplementation(error) {
-                throw error
-            }
-            refs = []
         }
         var collected: [DalvikFilterHandle] = []
         collectFilters(from: refs, into: &collected)
